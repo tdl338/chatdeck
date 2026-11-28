@@ -17,7 +17,7 @@ A chat-first layout for [Herdr](https://herdr.dev). Claude Code conversations re
 - Node.js 18+ on PATH: the mod runs its helper scripts in `mods/chatdeck/bin` with `node`.
 - Optional:
   - Jev (`TYPESAFE_API_KEY` in the environment), for teams. See [Running without Jev](#running-without-jev): everything works without it.
-  - The Frugal Claude Code plugin, for the Frugal readout in the status bar. Without it, that part stays empty.
+  - The [Frugal](https://github.com/tdl338/frugal) Claude Code plugin, for the Frugal readout in the status bar (`/plugin install frugal --marketplace tdl338/frugal`). Without it, that part stays empty.
 
 What it touches:
 - It runs programs: `node` and `hc`.
