@@ -8,7 +8,7 @@ A chat-first layout for [Herdr](https://herdr.dev). Claude Code conversations re
 - **Status bar:** model, context and usage limits.
 - **Coordination:** teams of agents (a lead plus workers), with a "While you were away" digest.
 
-![Chatdeck](layouts/chatdeck.svg)
+![A Chatdeck team in Coordination: the lead in the middle, workers around it, and the messages between them](preview.png)
 
 ## What it needs
 
@@ -75,6 +75,16 @@ No request leaves your machine when Jev is off.
 | ctrl-alt-1 / 2 / 3 | Chat, Split or Terminal view |
 | ctrl-shift-b | toggle the sidebar |
 | ctrl-shift-j | toggle the panel |
+
+## Install from GitHub
+
+```powershell
+git clone https://github.com/tdl338/chatdeck
+cd chatdeck
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+Then follow steps 4–6 above.
 
 ## Remove
 
