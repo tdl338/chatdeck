@@ -86,6 +86,10 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 Then follow steps 4–6 above.
 
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Please report security problems privately, as [SECURITY.md](SECURITY.md) describes.
+
 ## Remove
 
 Delete the files you copied: the layout and both mods, the skills and the `team` shims. Undo the status line change, and optionally delete `~/.config/herdr-app/chatdeck-data`.

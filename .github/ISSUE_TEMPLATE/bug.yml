@@ -1,0 +1,40 @@
+name: Bug report
+description: Something in Chatdeck doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a conversation in Chat view
+        2. ...
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Herdr (herdr-app --version), Claude Code (claude --version), Node (node --version), and your OS.
+    validations:
+      required: true
+  - type: dropdown
+    id: optional
+    attributes:
+      label: Optional pieces in use
+      multiple: true
+      options:
+        - Jev (TYPESAFE_API_KEY set)
+        - Frugal plugin
+        - Coordination teams
+  - type: textarea
+    id: logs
+    attributes:
+      label: Errors
+      description: Output of herdr-app check and herdr-app status, if relevant. Remove anything private first.
+      render: text
