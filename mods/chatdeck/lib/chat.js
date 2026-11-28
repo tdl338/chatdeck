@@ -390,7 +390,7 @@ export class Chat extends View {
     const me = who(terminals().find((x) => x.address === this.addr)?.labels?.["chatdeck.name"] || "you");
     const tag = (label, color) => div().flex_none().h(18).px(7).rounded(9).border(1).border_color(color).flex().items_center().text_size(10.5).text_color(color).child(label);
     return v_flex().w_full().gap(8).children(segs.map((s, i) => {
-      if (s.kind === "text") return div().self_end().max_w("78%").rounded(14).rounded_br(4).bg(t.raised).py(10).px(14).text_size(14).line_height(1.5).text_color(t.foreground).child(s.body);
+      if (s.kind === "text") return div().self_end().max_w("78%").rounded(14).rounded_br(4).bg(t.raised).py(10).px(14).text_size(14).line_height(1.5).text_color(t.foreground).child(this.plainText("rct-" + it.id + "-" + i, s.body));
       const from = who(s.from) || "Herdr", to = s.kind === "team" ? who(s.to) || me : me;
       const relay = s.kind === "team" && s.to && who(s.to) !== me;
       return v_flex().id("rc-" + it.id + "-" + i).w_full().max_w(720).min_w(0).rounded(10).border(1).border_color(s.urgent ? t.blocked : t.border).bg(t.surface).overflow_hidden()
@@ -404,6 +404,12 @@ export class Chat extends View {
         .child(div().px(14).py(10).min_w(0).text_size(13.5).line_height(1.55).text_color(t.foreground).child(TextView.markdown("rcm-" + it.id + "-" + i, s.body).selectable(true)))
         .when(Boolean(s.note), (e) => e.child(div().px(14).pb(10).text_size(12).italic().text_color(t.dim).child(s.note)));
     }));
+  }
+
+  // Your own words, shown exactly as typed (no Markdown) but selectable like the agent's replies.
+  plainText(id, text) {
+    const esc = String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\r?\n/g, "<br>");
+    return TextView.html(id, esc).selectable(true);
   }
 
   userBubble(t, it, last) {
@@ -424,7 +430,7 @@ export class Chat extends View {
     return v_flex().id("ub-" + it.id).self_end().max_w("78%").items_end().gap(4)
       .on_hover((on, cx) => { this.hover = on ? it.id : (this.hover === it.id ? null : this.hover); cx.notify(); })
       .when(Boolean(from), (e) => e.child(div().max_w_full().truncate().text_size(11).text_color(t.dim).child("from " + from)))
-      .child(div().max_w_full().min_w(0).overflow_hidden().rounded_tl(14).rounded_tr(14).rounded_bl(14).rounded_br(4).bg(t.raised).py(10).px(14).text_size(14).line_height(1.5).text_color(t.foreground).child(text))
+      .child(div().max_w_full().min_w(0).overflow_hidden().rounded_tl(14).rounded_tr(14).rounded_bl(14).rounded_br(4).bg(t.raised).py(10).px(14).text_size(14).line_height(1.5).text_color(t.foreground).child(this.plainText("ubt-" + it.id, text)))
       .child(h_flex().flex_wrap().justify_end().gap(6).items_center().min_h(28)
         .when(showActs, (e) => e.child(h_flex().p(2).gap(0).rounded(8).border(1).border_color(t.border).bg(t.surface)
           .child(act("rw-", "rewind", "Rewind", (_e, cx) => { this.rewindFor = { id: it.id, item: it }; cx.notify(); }))
