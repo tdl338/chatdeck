@@ -1,0 +1,312 @@
+// The left sidebar: next-that-needs-you, Coordination and its teams, then spaces as
+// folding sections with their agents (newest update first), unread counts and drafts.
+import { View, div, svg } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { spaces, terminals, theme, run, exec, checking, settings, openOverlay, readTextFile, writeTextFile, setAgentOrder } from "herdr";
+import { S, setS, patchS, convos, currentAddress, openConvo, openCoord, statusColor, statusWord, dot, ago, iconBtn, ICON, viewOf, railFolded, toggleRail, setRailFolded, BIN, DATA, readJson, isCoord, CLAUDE, encodeCwd, transcriptPath, isPast, openPast, btn } from "./common.js";
+
+const ROW = 44;
+// The sidebar runs the window's full height under the 37 px header: that's how the other parts learn the height.
+const noteH = (s, z) => { const h = Math.round(s.height / z) + 37; if (Math.abs(h - S("winH", 0)) > 3) setS("winH", h); };
+
+export class Rail extends View {
+  init(_p, cx) {
+    this.attI = 0;
+    this.teams = [];
+    this.last = {};
+    this.drag = null;
+    if (checking()) return;
+    this.hist = [];
+    this.histOpen = {};
+    this.loadTeams(cx);
+    this.loadHistory(cx);
+    cx.timer.every(30000, (cx) => this.loadHistory(cx));
+    cx.timer.every(500, (cx) => this.track(cx));
+    cx.timer.every(10000, (cx) => this.loadTeams(cx));
+  }
+
+  // Counts updates for conversations you're not looking at: each status change is one.
+  track(cx) {
+    // A conversation started or ended, or the spaces changed (they arrive a moment after the app starts): list the past ones again.
+    const key = convos().map((c) => c.address).join(",") + "|" + spaces().map((s) => s.id + ":" + (s.folder || "")).join(",");
+    if (key !== this.liveKey) { this.liveKey = key; this.loadHistory(cx); }
+    const cur = !isCoord() ? currentAddress() : null;
+    if (cur !== this.lastCur) { this.lastCur = cur; cx.notify(); }
+    const unread = { ...S("unread", {}) };
+    let dirty = false;
+    for (const c of convos()) {
+      const prev = this.last[c.address];
+      this.last[c.address] = c.status;
+      if (prev === undefined || prev === c.status) continue;
+      if (c.address === cur) continue;
+      unread[c.address] = (unread[c.address] || 0) + 1;
+      dirty = true;
+    }
+    if (cur && unread[cur]) { delete unread[cur]; dirty = true; }
+    if (dirty) setS("unread", unread);
+  }
+
+  // Past conversations: every Claude Code session log for the spaces' folders that no live terminal is using.
+  // Each live one is remembered with its space and name, so once it ends it's listed in the space it ran in.
+  loadHistory(cx) {
+    if (this.histBusy) { this.histAgain = true; return; }
+    this.histBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const norm = (p) => String(p || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+        const live = new Set();
+        const rec = { ...S("sessSpace", {}) };
+        let dirty = false;
+        for (const c of convos()) {
+          if (!c.isClaude) continue;
+          const p = await transcriptPath(c.address).catch(() => null);
+          if (!p) continue;
+          live.add(norm(p));
+          const sess = p.replace(/\\/g, "/").split("/").pop().replace(/\.jsonl$/, "");
+          const task = c.task && c.task !== "New conversation" ? c.task : rec[sess]?.task;
+          if (rec[sess]?.space !== c.space || rec[sess]?.task !== task || rec[sess]?.path !== p) { rec[sess] = { space: c.space, task, path: p }; dirty = true; }
+        }
+        if (dirty) setS("sessSpace", rec);
+        const sp = spaces();
+        const dirs = [...new Set(sp.filter((s) => s.folder && !s.machine).map((s) => CLAUDE() + "/projects/" + encodeCwd(s.folder)))];
+        const files = Object.values(rec).map((r) => r.path).filter(Boolean);
+        const reqPath = DATA() + "/history-req.json";
+        // Herdr's own write (atomic; it needs the current contents, so read them first and retry once if they changed).
+        const req = JSON.stringify({ dirs, files, cache: DATA() + "/history-cache.json" });
+        for (let i = 0; i < 2; i++) { try { const old = await readTextFile(reqPath).catch(() => null); if (old !== req) await writeTextFile(reqPath, req, old); break; } catch {} }
+        const r = await exec("node", [BIN() + "/history.mjs", reqPath], { timeout: 60000 });
+        const items = JSON.parse(r.stdout || "{}").items || [];
+        const byFolder = new Map(sp.filter((s) => s.folder).map((s) => [norm(s.folder), s.id]));
+        const ids = new Set(sp.map((s) => s.id));
+        this.hist = items.filter((it) => !live.has(norm(it.path))).map((it) => {
+          const k = rec[it.session];
+          const space = k?.space && ids.has(k.space) ? k.space : byFolder.get(norm(it.cwd));
+          return { ...it, space, name: k?.task || it.title || it.first || "Untitled conversation" };
+        }).filter((it) => it.space);
+      } catch {}
+      this.histBusy = false;
+      if (this.histAgain) { this.histAgain = false; this.loadHistory(cx); }
+      cx.notify();
+    });
+  }
+
+  // Right-click on a conversation (running or ended): open, resume, archive, delete.
+  menu(spec) { openOverlay({ mod: "chatdeck", props: { part: "rowmenu", ...spec }, kind: "popup", width: 250, height: 200 }); }
+
+  pastRow(t, it, cur, archived) {
+    const sel = cur === "past:" + it.session;
+    return h_flex().id("past-" + it.session).flex_none().h(40).pl(30).pr(8).gap(10).items_center().rounded(8).cursor_pointer()
+      .when(sel, (e) => e.bg(t.raised)).hover((h) => h.bg(sel ? t.raised : t.hover))
+      .tooltip(it.name + " · ended" + (archived ? ", archived" : "") + " · right-click for more")
+      .on_click(() => openPast(it))
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.menu({ kind: "past", item: { session: it.session, path: it.path, cwd: it.cwd, space: it.space, title: it.title, mtime: it.mtime } }); })
+      .child(div().size(8).rounded_full().flex_none().border(1).border_color(t.dim))
+      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(sel ? t.foreground : t.dim).child(S("sessSpace", {})[it.session]?.task || it.name))
+      .child(div().text_size(11).font_family("JetBrains Mono").text_color(t.dim).child(ago(it.mtime)));
+  }
+
+  async loadTeams(cx) {
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("node", [BIN() + "/team.mjs", "teams"]);
+        const list = JSON.parse(r.stdout || "[]");
+        for (const tm of list) {
+          const log = await exec("node", [BIN() + "/team.mjs", "log", "--json", "--team", tm.id]).catch(() => null);
+          try { tm.log = JSON.parse(log?.stdout || "[]"); } catch { tm.log = []; }
+        }
+        this.teams = list;
+      } catch { this.teams = []; }
+      cx.notify();
+    });
+  }
+
+  attention() {
+    const items = [];
+    for (const c of convos()) {
+      if (c.status === "blocked") items.push({ kind: "convo", addr: c.address, label: c.task + " · needs you", n: 1 });
+      else if (c.status === "done") items.push({ kind: "convo", addr: c.address, label: c.task + " · done", n: 1 });
+    }
+    const listed = new Set(convos().map((c) => c.address));
+    for (const tm of terminals()) {
+      if (tm.state !== "live" || !tm.labels?.team || listed.has(tm.address)) continue;
+      if (tm.status === "blocked") items.push({ kind: "team", team: tm.labels.team, addr: tm.address, label: (tm.labels["chatdeck.name"] || tm.address) + " · needs you", n: 1 });
+    }
+    return items;
+  }
+
+  goNext(items) {
+    if (!items.length) return;
+    const cur = currentAddress();
+    let i = this.attI % items.length;
+    for (let k = 0; k < items.length; k++) { const j = (this.attI + k) % items.length; if (items[j].addr !== cur) { i = j; break; } }
+    const it = items[i];
+    this.attI = i + 1;
+    if (it.kind === "team") { setS("teamSel", it.addr); openCoord(it.team); } else openConvo(it.addr);
+  }
+
+  teamUnread(tm) { const seen = S("teamSeen", {})[tm.id] || ""; return (tm.log || []).filter((e) => e.t > seen).length; }
+
+  render(cx) {
+    const t = theme();
+    const folded = railFolded();
+    const all = convos();
+    const cur = !isCoord() ? currentAddress() : null;
+    const unread = S("unread", {});
+    const drafts = S("draftFlags", {});
+    const att = this.attention().filter((x) => x.addr !== cur);
+    const attN = att.length;
+    const teamMembers = terminals().filter((x) => x.state === "live" && x.labels?.team);
+    const sp = spaces();
+    const open = S("open", {});
+    const arranging = !!this.arranging;
+
+    if (folded) {
+      return v_flex().id("rail").size_full().bg(t.chrome).items_center()
+        .on_size_change((s, cx) => { const z = Number(settings().zoom) || 1; if (s.width / z >= 160 && railFolded()) setS("railFold", false); noteH(s, z); })
+        .child(v_flex().id("rail-strip").flex_1().min_h(0).w_full().items_center().gap(10).py(10).overflow_y_scroll()
+        .when(attN > 0, (e) => e.child(div().id("att-strip").flex_none().min_w(24).h(24).px(6).rounded(12).bg(t.blocked).text_color("#1a1205").text_size(12).font_semibold().flex().items_center().justify_center().cursor_pointer().tooltip("Next: " + att[0].label).on_click(() => this.goNext(att)).child(String(attN))))
+        .child(iconBtn(t, "coord-strip", svg(ICON("coord")).size(15).text_color(t.accent), "Coordination", () => openCoord()))
+        .child(div().flex_none().w(24).h(1).bg(t.border))
+        .children(sp.map((s) => v_flex().id("strip-" + s.id).flex_none().w(40).py(6).gap(4).items_center().rounded(8).cursor_pointer().hover((h) => h.bg(t.hover)).tooltip(s.name)
+          .on_click(() => { patchS("open", s.id, true); setRailFolded(false); })
+          .child(div().text_size(11).font_semibold().text_color(t.muted).child(s.name.slice(0, 3)))
+          .child(h_flex().flex_wrap().justify_center().gap(3).max_w(30).children(all.filter((c) => c.space === s.id).map((c) => dot(statusColor(t, c.status), 7)))))))
+        .child(div().flex_none().py(8).child(iconBtn(t, "settings-strip", svg(ICON("settings")).size(15).text_color(t.muted), "Herdr settings", () => run("app.settings"))));
+    }
+
+    // Herdr's own settings, always at the bottom of the sidebar.
+    const settingsRow = v_flex().flex_none().px(4).pb(6)
+      .child(div().flex_none().h(1).mx(8).my(6).bg(t.border))
+      .child(h_flex().id("settings").h(36).pl(10).pr(8).gap(8).items_center().rounded(8).cursor_pointer().hover((h) => h.bg(t.hover))
+        .on_click(() => run("app.settings"))
+        .child(svg(ICON("settings")).size(15).flex_none().text_color(t.muted))
+        .child(div().flex_1().truncate().text_size(13).text_color(t.muted).child("Settings")));
+
+    // Next that needs you: same width, height and padding as the rows under it.
+    const next = attN ? h_flex().id("att").flex_none().h(40).px(10).gap(8).items_center().rounded(8).bg(t.blocked + "1f").cursor_pointer().hover((h) => h.bg(t.blocked + "33"))
+      .on_click(() => this.goNext(att))
+      .child(div().min_w(20).h(20).px(6).rounded(10).bg(t.blocked).text_color("#1a1205").text_size(11.5).font_semibold().flex().items_center().justify_center().child(String(attN)))
+      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child("Next: " + att[this.attI % attN].label))
+      .child(div().text_color(t.blocked).child("→")) : null;
+
+    const coordNeeds = teamMembers.filter((x) => x.status === "blocked").length;
+    const coordRow = h_flex().id("coord").flex_none().h(40).pl(10).pr(4).gap(8).items_center().rounded(8).cursor_pointer()
+      .when(isCoord(), (e) => e.bg(t.raised)).hover((h) => h.bg(t.hover))
+      .on_click(() => openCoord())
+      .child(svg(ICON("coord")).size(15).text_color(t.accent))
+      .child(div().flex_1().text_size(13.5).font_semibold().text_color(t.foreground).child("Coordination"))
+      .when(coordNeeds > 0, (e) => e.child(div().text_size(11).text_color(t.blocked).child(coordNeeds + " need you")))
+      .child(h_flex().gap(3).children(teamMembers.slice(0, 6).map((m) => dot(statusColor(t, m.status), 7))))
+      .child(iconBtn(t, "new-team", ICON("plus"), "New team", () => { setS("newTeam", Date.now()); openCoord(); }));
+
+    // Same look as the Coordination row: icon, title, then its actions.
+    const spacesHead = h_flex().id("spaces-head").flex_none().h(40).pl(10).pr(4).gap(8).items_center()
+      .child(svg(ICON("spaces")).size(15).text_color(t.accent))
+      .child(div().flex_1().text_size(13.5).font_semibold().text_color(t.foreground).child("Spaces"))
+      .child(div().id("arrange").h(24).px(8).rounded(6).flex().items_center().text_size(12).cursor_pointer()
+        .when(arranging, (e) => e.bg(t.accent).text_color("#ffffff")).when(!arranging, (e) => e.text_color(t.dim).hover((h) => h.bg(t.hover)))
+        .on_click((_e, cx) => { this.arranging = !arranging; this.drag = null; cx.notify(); })
+        .child(arranging ? "Done" : "Rearrange"))
+      .child(iconBtn(t, "new-space", ICON("plus"), "New space", () => run("space.new")));
+
+    const teamRows = this.teams.map((tm) => {
+      const n = this.teamUnread(tm);
+      const on = isCoord() && S("team", null) === tm.id;
+      const mem = teamMembers.filter((m) => m.labels.team === tm.id);
+      return h_flex().id("team-" + tm.id).flex_none().h(34).pl(32).pr(8).gap(6).items_center().rounded(8).cursor_pointer().when(on, (e) => e.bg(t.raised)).hover((h) => h.bg(t.hover))
+        .on_click(() => openCoord(tm.id))
+        .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(on ? t.foreground : t.muted).child(tm.name || tm.id))
+        .child(h_flex().gap(3).children(mem.slice(0, 5).map((m) => dot(statusColor(t, m.status), 7))))
+        .when(n > 0, (e) => e.child(div().id("tu-" + tm.id).min_w(22).h(20).px(6).rounded(10).bg(t.accent).text_color("#ffffff").text_size(11).font_semibold().flex().items_center().justify_center()
+          .tooltip(n + " updates since you left: catch me up")
+          .on_click((_e, cx) => { cx.stop_propagation(); setS("digest", { team: tm.id, mode: "big", at: Date.now() }); openCoord(tm.id); })
+          .child(String(n))));
+    });
+
+    // Herdr's next/previous agent keys go in the order shown here: spaces top to bottom, newest update first.
+    const order = sp.flatMap((s) => all.filter((c) => c.space === s.id).sort((a, b) => (b.changed || 0) - (a.changed || 0) || b.seq - a.seq).map((c) => c.address));
+    const orderKey = order.join(",");
+    if (orderKey !== this.orderKey && !checking()) { this.orderKey = orderKey; setAgentOrder(order); }
+
+    const spaceList = sp.map((s, si) => {
+      const mine = all.filter((c) => c.space === s.id).sort((a, b) => (b.changed || 0) - (a.changed || 0) || b.seq - a.seq);
+      const isOpen = open[s.id] ?? true;
+      const dragging = this.drag?.id === s.id;
+      const head = h_flex().id("sp-" + s.id).flex_none().h(ROW).pr(4).items_center().gap(4).rounded(8)
+        .when(Boolean(this.drag) && this.drag.over === si && !dragging, (e) => e.border_t(2).border_color(t.accent))
+        .when(dragging, (e) => e.opacity(0.4))
+        .when(arranging, (e) => e.child(div().id("grip-" + s.id).w(18).h(ROW).flex().items_center().justify_center().text_color(t.dim).cursor_pointer()
+          .on_mouse_down("left", (ev, cx) => { cx.stop_propagation(); this.drag = { id: s.id, from: si, over: si, y0: ev.position.y }; cx.notify(); })
+          .child(svg(ICON("grip")).w(10).h(14))))
+        .child(h_flex().id("sph-" + s.id).flex_1().min_w(0).h(ROW).pl(arranging ? 0 : 8).gap(8).items_center().rounded(8).cursor_pointer().hover((h) => h.bg(t.hover))
+          .on_click(() => patchS("open", s.id, !isOpen))
+          .child(svg(ICON(isOpen && !arranging ? "chevron-down" : "chevron")).size(12).flex_none().text_color(t.dim))
+          .child(v_flex().flex_1().min_w(0)
+            .child(div().truncate().text_size(13.5).font_semibold().text_color(t.foreground).child(s.name))
+            .child(div().truncate().text_size(11).font_family("JetBrains Mono").text_color(t.dim).child([s.machine, s.folder?.replace(/\\/g, "/").replace(/^.*\/(?=[^/]+\/[^/]+$)/, "…/"), s.branch].filter(Boolean).join(" · "))))
+          .child(h_flex().gap(3).children(mine.map((c) => dot(statusColor(t, c.status), 7)))))
+        .child(iconBtn(t, "new-" + s.id, ICON("plus"), "New agent in " + s.name, () => run("tab.new", { space: s.id, argv: ["claude"] })));
+      const rows = isOpen && !arranging ? mine.map((c) => {
+        const sel = c.address === cur;
+        const n = unread[c.address];
+        const glyph = { chat: "", split: "◧", terminal: ">_" }[viewOf(c.address)];
+        return h_flex().id("cv-" + c.address).flex_none().h(46).pl(30).pr(10).gap(10).items_center().rounded(8).cursor_pointer()
+          .when(sel, (e) => e.bg(t.raised)).hover((h) => h.bg(sel ? t.raised : t.hover))
+          .on_click(() => {
+            if (n) setS("digest", { addr: c.address, mode: "big", at: Date.now() });
+            openConvo(c.address);
+          })
+          .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.menu({ kind: "live", addr: c.address }); })
+          .child(dot(statusColor(t, c.status), 8))
+          .child(v_flex().flex_1().min_w(0)
+            .child(div().truncate().text_size(13).text_color(sel ? t.foreground : t.muted).child(c.task))
+            .child(h_flex().gap(4).text_size(11.5).text_color(t.dim).child(c.app + " ·").child(div().text_color(statusColor(t, c.status)).child(statusWord(c.status)))
+              .when(Boolean(drafts[c.address]) && !sel, (e) => e.child(div().italic().text_color("#c9a96e").child("· Draft")))))
+          .when(Boolean(n) && !sel, (e) => e.child(div().min_w(18).h(18).px(5).rounded(9).bg(t.accent).text_color("#ffffff").text_size(10.5).font_semibold().flex().items_center().justify_center().child(String(n))))
+          .child(div().text_size(11).font_family("JetBrains Mono").text_color(t.dim).child(ago(c.changed)))
+          .child(div().w(16).text_size(10.5).font_family("JetBrains Mono").text_color(t.dim).child(glyph));
+      }) : [];
+      // Ended conversations: the five most recent, then "Show more"; archived ones behind their own row.
+      const archived = S("archived", {});
+      const pastAll = isOpen && !arranging ? this.hist.filter((it) => it.space === s.id) : [];
+      const past = pastAll.filter((it) => !archived[it.session]);
+      const arch = pastAll.filter((it) => archived[it.session]);
+      const ho = this.histOpen[s.id] ?? {};
+      const shown = ho.more ? past : past.slice(0, 5);
+      const toggle = (key) => (_e, cx) => { this.histOpen[s.id] = { ...ho, [key]: !ho[key] }; cx.notify(); };
+      const small = (id, label, onClick) => h_flex().id(id + s.id).flex_none().h(28).pl(34).pr(8).items_center().rounded(8).cursor_pointer().hover((h) => h.bg(t.hover))
+        .on_click(onClick).child(div().text_size(12).text_color(t.dim).child(label));
+      return v_flex().flex_none().child(head).children(rows)
+        .when(isOpen && !arranging && !mine.length && !past.length, (e) => e.child(div().pl(34).py(4).text_size(12).text_color(t.dim).child("No agents yet")))
+        .children(shown.map((it) => this.pastRow(t, it, cur, false)))
+        .when(past.length > 5, (e) => e.child(small("pm-", ho.more ? "Show fewer" : "Show " + (past.length - 5) + " more", toggle("more"))))
+        .when(arch.length > 0, (e) => e.child(small("pa-", (ho.arch ? "Hide archived" : "Archived") + " (" + arch.length + ")", toggle("arch"))))
+        .when(Boolean(ho.arch), (e) => e.children(arch.map((it) => this.pastRow(t, it, cur, true))));
+    });
+
+    return v_flex().id("rail").size_full().bg(t.chrome)
+      .on_size_change((s, cx) => { const z = Number(settings().zoom) || 1; if (s.width / z < 120 && !railFolded()) setS("railFold", true); noteH(s, z); })
+      .on_window_mouse_move((ev, cx) => {
+        if (!this.drag) return;
+        if (ev.pressed_button !== "left") { this.drag = null; cx.notify(); return; }
+        const z = Number(settings().zoom) || 1;
+        const over = Math.max(0, Math.min(sp.length - 1, this.drag.from + Math.round((ev.position.y - this.drag.y0) / z / ROW)));
+        if (over !== this.drag.over) { this.drag.over = over; cx.notify(); }
+      })
+      .on_window_mouse_up("left", (_ev, cx) => {
+        if (!this.drag) return;
+        const d = this.drag; this.drag = null;
+        if (d.over !== d.from) run("space.move", { id: d.id, index: d.over + 1 });
+        cx.notify();
+      })
+      .child(v_flex().id("rail-list").flex_1().min_h(0).px(4).py(6).gap(2).overflow_y_scroll()
+        .when(Boolean(next), (e) => e.child(next))
+        .child(coordRow)
+        .children(teamRows)
+        .child(div().flex_none().h(1).mx(8).my(6).bg(t.border))
+        .child(spacesHead)
+        .children(spaceList)
+        .when(!sp.length, (e) => e.child(div().px(10).py(8).text_size(12.5).text_color(t.dim).child("No spaces yet. Press + to start one."))))
+      .child(settingsRow);
+  }
+}

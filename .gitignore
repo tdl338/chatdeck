@@ -1,0 +1,4 @@
+*.d.ts
+chatdeck-data/
+*.zip
+node_modules/

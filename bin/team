@@ -1,0 +1,2 @@
+#!/bin/sh
+exec node "$HOME/.config/herdr-app/mods/chatdeck/bin/team.mjs" "$@"

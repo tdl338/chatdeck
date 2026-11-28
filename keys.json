@@ -1,0 +1,10 @@
+{
+  "layout:chatdeck": {
+    "ctrl-shift-k": "chatdeck.search",
+    "ctrl-shift-b": "chatdeck.toggle-rail",
+    "ctrl-alt-1": "chatdeck.view-chat",
+    "ctrl-alt-2": "chatdeck.view-split",
+    "ctrl-alt-3": "chatdeck.view-terminal",
+    "ctrl-shift-j": "chatdeck.toggle-panel"
+  }
+}

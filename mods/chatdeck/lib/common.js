@@ -1,0 +1,508 @@
+// Shared by every Chatdeck part: state, data loaders and small UI pieces.
+import { div, svg } from "gpui-kit";
+import { h_flex } from "gpui-base";
+import { agents, spaces, terminals, panes, shared, setShared, exec, hc, home, appHome, run, layout, theme, readTextFile } from "herdr";
+
+export const MOD = "mods/chatdeck";
+export const BIN = () => appHome().replace(/\\/g, "/") + "/" + MOD + "/bin";
+export const DATA = () => appHome().replace(/\\/g, "/") + "/chatdeck-data";
+export const CLAUDE = () => home().replace(/\\/g, "/") + "/.claude";
+export const mono = "JetBrains Mono";
+
+// ---------- shared state (persisted, every part re-renders on change) ----------
+export const S = (k, d) => { const v = shared("chatdeck." + k); return v === undefined || v === null ? d : v; };
+export const setS = (k, v) => setShared("chatdeck." + k, v);
+export const patchS = (k, key, v) => { const o = { ...(S(k, {}) || {}) }; if (v === undefined) delete o[key]; else o[key] = v; setS(k, o); };
+
+// ---------- status colors ----------
+export const statusColor = (t, st) => st === "blocked" ? t.blocked : st === "working" ? t.working : st === "done" ? t.done : t.dim;
+export const statusWord = (st) => st === "blocked" ? "needs you" : st === "working" ? "working" : st === "done" ? "done" : "idle";
+export const dot = (c, s = 8) => div().size(s).rounded_full().flex_none().bg(c);
+
+export function ago(ms) {
+  if (!ms) return "";
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 45) return "now";
+  const m = Math.round(s / 60);
+  if (m < 60) return m + "m";
+  const h = Math.round(m / 60);
+  if (h < 24) return h + "h";
+  return Math.round(h / 24) + "d";
+}
+
+// ---------- conversations: one per agent terminal ----------
+export function clean(s) { return (s ?? "").replace(/^(?:\[ [!.] \] |[^\p{L}\p{N}\p{Ps}\p{Pi}~/])+/u, "").trim(); }
+// Every pane running an agent program (Claude Code, Codex…), reporting a status or not.
+export function convos() {
+  const sp = spaces();
+  const tabs = new Map();
+  for (const s of sp) for (const t of s.tabs) tabs.set(t.id, { s, t });
+  const ag = new Map(agents().map((a) => [a.address, a]));
+  const terms = new Map(terminals().map((x) => [x.address, x]));
+  const out = [];
+  for (const p of panes()) {
+    if (!p.terminal) continue;
+    const a = ag.get(p.terminal);
+    const tm = terms.get(p.terminal);
+    const fg = (tm?.foreground?.name || "").toLowerCase();
+    const isAgent = !!a || p.program?.agent || /claude|codex|aider|gemini/.test(fg);
+    if (!isAgent) continue;
+    const where = tabs.get(p.tab);
+    if (!where) continue;
+    const prog = a?.program ?? p.program;
+    const title = clean(a?.title ?? p.title);
+    const task = p.name || a?.pane_name || (where.t.named ? where.t.name : "") || (title && title !== prog?.name && !/^[A-Za-z]:\\|^[~/]/.test(title) ? title : "") || (tm?.title && tm.title !== prog?.name && !/^claude$/i.test(tm.title) ? tm.title : "") || (where.t.named ? where.t.name : "") || "New conversation";
+    const word = a?.status ?? p.status ?? (typeof tm?.status === "string" ? tm.status : tm?.status?.state) ?? "idle";
+    const status = word === "error" ? "blocked" : ["working", "blocked", "done", "idle"].includes(word) ? word : "idle";
+    const isClaude = (a?.app || p.app || "").startsWith("claude") || prog?.key === "claude" || fg.includes("claude");
+    out.push({ address: p.terminal, app: isClaude ? "claude" : (prog?.key || "agent"), appName: prog?.name ?? "Agent", status, space: where.s.id, tab: p.tab, task,
+      changed: where.t.changed_at ?? tm?.status_ms ?? 0, seq: a?.seq ?? 0, isClaude });
+  }
+  return out;
+}
+// ---------- past conversations (ended sessions, listed in the sidebar) ----------
+// One is opened as the address "past:<session>", read-only, with Resume. It stays current until another
+// conversation is picked, or the shown tab changes (the header watches for that).
+export const isPast = (a) => typeof a === "string" && a.startsWith("past:");
+export const pastOf = (a) => { const p = S("past", null); return isPast(a) && p?.id === a ? p : null; };
+export const activeTab = () => spaces().find((s) => s.active)?.tabs.find((t) => t.active)?.id ?? null;
+export function openPast(item) {
+  const id = "past:" + item.session;
+  setS("past", { id, session: item.session, path: item.path, cwd: item.cwd, space: item.space, title: item.title, mtime: item.mtime, tab: activeTab() });
+  setS("cur", id);
+  setS("mode", "convo");
+  run("layout.select", { stack: "main", child: "convo" });
+  applyView("chat");
+}
+// Picks it up again with claude --resume, in a new tab of its space, in the folder it ran in.
+export function resumePast(p) {
+  if (!p) return;
+  run("tab.new", { space: p.space, folder: p.cwd || undefined, argv: ["claude", "--resume", p.session], focus: true });
+  setS("past", null); setS("cur", null);
+}
+export const archivePast = (session, on) => patchS("archived", session, on ? true : undefined);
+// Deleting moves the log (and its folder of attachments, if any) to chatdeck-data/trash, so it can be brought back by hand.
+export async function deletePast(item) {
+  const js = "const fs=require('fs'),p=require('path');const [f,t]=process.argv.slice(1);fs.mkdirSync(t,{recursive:true});fs.renameSync(f,p.join(t,p.basename(f)));const d=f.replace(/\\.jsonl$/,'');if(fs.existsSync(d))fs.renameSync(d,p.join(t,p.basename(d)));";
+  try { const r = await exec("node", ["-e", js, item.path, DATA() + "/trash/" + item.session]); if (r.code !== 0) return false; } catch { return false; }
+  archivePast(item.session, false);
+  if (S("cur", null) === "past:" + item.session) { setS("past", null); setS("cur", null); }
+  return true;
+}
+
+export function currentAddress() {
+  const cur0 = S("cur", null);
+  if (isPast(cur0) && pastOf(cur0)) return cur0;
+  const list = convos();
+  // The picked conversation while its tab is the one on screen; when focus moves elsewhere
+  // (a key, a notification, another client), follow the tab that's shown.
+  const sp = spaces().find((s) => s.active);
+  const tab = sp?.tabs.find((t) => t.active);
+  const cur = S("cur", null);
+  const picked = list.find((a) => a.address === cur);
+  if (picked && (!tab || picked.tab === tab.id || !list.some((a) => a.tab === tab.id))) return cur;
+  // A team member has no tab: it stays current (opened full screen from Coordination) until another is picked.
+  if (!picked && cur && terminals().some((x) => x.address === cur && x.state === "live" && x.labels?.team)) return cur;
+  const here = list.find((a) => a.tab === tab?.id) ?? list[0];
+  return here?.address ?? null;
+}
+export function currentConvo() { const a = currentAddress(); return convos().find((c) => c.address === a) ?? null; }
+
+// ---------- the main area: conversation (chat/split/terminal) or coordination ----------
+export function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const c of node?.children ?? []) { const f = findNode(c, id); if (f) return f; }
+  return null;
+}
+// Coordination is showing: the stack's own state wins (a key or command can switch it too).
+export const isCoord = () => { const m = findNode(layout(), "main"); return m?.active ? m.active === "coord" : S("mode", "convo") === "coord"; };
+export const viewOf = (addr) => (S("views", {})[addr]) || "chat";
+// Room for the side terminal in Split: what the window leaves after the sidebar and the chat's minimum width.
+// The header reports the window's width (winW, logical px); before it has, anything fits.
+export function splitRoom() {
+  const w = S("winW", 0);
+  if (!w) return 9999;
+  // The sidebar's width as it is about to be: its layout width lags a fold or unfold by a moment.
+  const px = findNode(layout(), "rail")?.size?.px;
+  const rail = railFolded() ? 52 : px && px >= 160 ? px : Math.max(200, S("railW", 280));
+  return Math.floor(w - rail - 320 - 26);
+}
+export const canSplit = () => splitRoom() >= 280;
+// With the terminal on screen (Split or Terminal view) the "While you were away" card floats over the bottom
+// right of the whole conversation area; in Chat view it sits in the chat's own corner.
+export const digestFloats = (addr) => { const v = viewOf(addr); return v === "terminal" || (v === "split" && canSplit()); };
+export function applyView(view) {
+  // The terminal beside the chat belongs to a running agent. With none (nothing open yet, an ended chat, or an
+  // agent that didn't come back after a restart) the tab on screen may be a bare shell: show the chat alone.
+  const cur = currentAddress();
+  if (view !== "chat" && !(cur && convos().some((c) => c.address === cur))) view = "chat";
+  const lay = layout();
+  const term = findNode(lay, "term");
+  const room = splitRoom();
+  // Remember a width the person dragged to, not one narrowed here to fit the window.
+  const px = term?.size?.px;
+  if (view !== "terminal" && px && px !== S("termFit", null) && px !== S("termPx", 460)) setS("termPx", px);
+  const split = view === "split" && room >= 280;
+  // Split in a window too narrow for two panes shows the chat alone until there's room again.
+  if (view === "chat" || (view === "split" && !split)) { run("layout.show", { id: "chat" }); run("layout.hide", { id: "term" }); }
+  if (split) {
+    const fit = Math.max(280, Math.min(S("termPx", 460), room));
+    if (S("termFit", null) !== fit) setS("termFit", fit);
+    run("layout.show", { id: "chat" }); run("layout.show", { id: "term" }); run("layout.resize", { id: "term", px: fit });
+  }
+  if (view === "terminal") { run("layout.hide", { id: "chat" }); run("layout.show", { id: "term" }); run("layout.resize", { id: "term", weight: 1 }); }
+}
+export function setView(addr, view) { if (addr) patchS("views", addr, view); applyView(view); }
+export function openConvo(addr) {
+  if (!addr) return;
+  setS("cur", addr);
+  setS("mode", "convo");
+  run("layout.select", { stack: "main", child: "convo" });
+  run("agent.focus", { terminal: addr });
+  applyView(viewOf(addr));
+}
+export function openCoord(team) {
+  setS("mode", "coord");
+  if (team) setS("team", team);
+  run("layout.select", { stack: "main", child: "coord" });
+}
+// Folding keeps its own flag (every part re-renders on it); the width alone can lag behind a resize.
+export function toggleRail() { if (S("railAuto", false)) setS("railAuto", false); setRailFolded(!railFolded()); }
+export function setRailFolded(fold) {
+  if (fold) {
+    const w = findNode(layout(), "rail")?.size?.px ?? 280;
+    if (w >= 160) setS("railW", w);
+    setS("railFold", true);
+    run("layout.resize", { id: "rail", px: 52 });
+  } else {
+    setS("railFold", false);
+    run("layout.resize", { id: "rail", px: Math.max(200, S("railW", 280)) });
+  }
+}
+export const railFolded = () => S("railFold", false) === true;
+
+// ---------- sessions: the status bridge's files and Claude Code's logs ----------
+const cache = new Map();
+export async function readJson(path) {
+  try { const t = await readTextFile(path); return t ? JSON.parse(t) : null; } catch { return null; }
+}
+// Usage limits are the account's, not one conversation's, but Claude Code only reports them once a conversation
+// has had a reply. Until then (a new or just-resumed chat, right after a restart) use the newest report any
+// conversation saved, leaving out windows that have reset since.
+let limitsCache = { at: 0, v: null };
+export async function latestLimits() {
+  if (Date.now() - limitsCache.at < 20000) return limitsCache.v;
+  let v = null;
+  try {
+    const js = "const fs=require('fs'),p=require('path');const d=process.argv[1];let best=null;for(const n of fs.readdirSync(d)){if(!n.endsWith('.json'))continue;try{const j=JSON.parse(fs.readFileSync(p.join(d,n),'utf8'));if(j.rate_limits&&(!best||j.at>best.at))best={at:j.at,rate_limits:j.rate_limits}}catch{}}process.stdout.write(JSON.stringify(best))";
+    const r = await exec("node", ["-e", js, DATA() + "/sessions"]);
+    v = JSON.parse(r.stdout || "null");
+  } catch {}
+  limitsCache = { at: Date.now(), v };
+  return v;
+}
+export function liveLimits(rl) {
+  if (!rl) return null;
+  const now = Date.now() / 1000, out = {};
+  for (const [k, w] of Object.entries(rl)) if (w && (!w.resets_at || w.resets_at > now)) out[k] = w;
+  return Object.keys(out).length ? out : null;
+}
+export async function bridge(addr) { return addr ? await readJson(DATA() + "/sessions/" + addr + ".json") : null; }
+export const encodeCwd = (cwd) => (cwd || "").replace(/[^A-Za-z0-9]/g, "-");
+// Whether a terminal runs Claude Code, with a pane or not (team members have none).
+export function isClaudeTerm(addr) {
+  if (isPast(addr)) return true;
+  const c = convos().find((x) => x.address === addr);
+  if (c) return c.isClaude;
+  const tm = terminals().find((x) => x.address === addr);
+  if (!tm) return false;
+  const isC = (s) => /(^|[\\/])claude(\.\w+)?$/i.test(String(s ?? ""));
+  const app = String(tm.agent || tm.app || tm.report?.app || tm.status?.app || "");
+  return app.startsWith("claude") || tm.program?.key === "claude" || isC(tm.foreground?.name) || isC(tm.foreground?.argv?.[0]) || (tm.argv || []).some(isC);
+}
+// The session log for an agent: from the status bridge. Before the bridge has written anything, the
+// newest log in its folder, but never one that belongs to another live conversation or that was last
+// written before this terminal started (several conversations often share a folder).
+export async function transcriptPath(addr) {
+  if (isPast(addr)) return pastOf(addr)?.path ?? null;
+  const b = await bridge(addr);
+  if (b?.transcript_path) return b.transcript_path;
+  if (!isClaudeTerm(addr)) return null;
+  const t = terminals().find((x) => x.address === addr);
+  const cwd = t?.foreground?.cwd || t?.cwd;
+  if (!cwd) return null;
+  const k = "tp:" + addr;
+  if (cache.has(k) && Date.now() - cache.get(k).at < 15000) return cache.get(k).v;
+  let v = null;
+  try {
+    const norm = (p) => String(p).replace(/\\/g, "/").toLowerCase();
+    const taken = new Set();
+    for (const o of terminals()) {
+      if (o.address === addr || o.state !== "live") continue;
+      const ob = await bridge(o.address);
+      if (ob?.transcript_path) taken.add(norm(ob.transcript_path));
+    }
+    const r = await exec("node", ["-e", "const fs=require('fs'),p=require('path');const d=process.argv[1];try{const f=fs.readdirSync(d).filter(n=>n.endsWith('.jsonl')).map(n=>({p:p.join(d,n),m:fs.statSync(p.join(d,n)).mtimeMs})).sort((a,b)=>b.m-a.m).slice(0,20);process.stdout.write(JSON.stringify(f))}catch{process.stdout.write('[]')}", CLAUDE() + "/projects/" + encodeCwd(cwd)]);
+    const since = (t?.created_ms || 0) - 5000;
+    v = JSON.parse(r.stdout || "[]").find((f) => !taken.has(norm(f.p)) && f.m >= since)?.p ?? null;
+  } catch {}
+  cache.set(k, { at: Date.now(), v });
+  return v;
+}
+// The reader keeps a cache (chatdeck-data/cache) and only reads what the log gained since last time. When
+// nothing was added it says so, and the copy from last time is handed back as it is.
+const lastRead = new Map();
+export async function transcript(path, turns = 40) {
+  if (!path) return null;
+  const k = path + "|" + turns, had = lastRead.get(k);
+  try {
+    const args = [BIN() + "/transcript.mjs", path, "--turns", String(turns), "--cache", DATA() + "/cache"];
+    if (had) args.push("--have", String(had.size));
+    const r = await exec("node", args, { timeout: 20000 });
+    const d = JSON.parse(r.stdout);
+    if (d?.same) { if (had) return had; lastRead.delete(k); return transcript(path, turns); }
+    if (d && !d.error && d.size) { lastRead.delete(k); lastRead.set(k, d); if (lastRead.size > 8) lastRead.delete(lastRead.keys().next().value); }
+    return d;
+  } catch (e) { return { error: String(e) }; }
+}
+// Frugal's per-session status (status, verdict, stats) and its per-prompt verdict history.
+export async function frugal(session) {
+  if (!session) return null;
+  return await readJson(CLAUDE() + "/frugal/status/" + session + ".json");
+}
+export async function verdicts(session) {
+  if (!session) return [];
+  try {
+    const t = await readTail(CLAUDE() + "/frugal/status/" + session + ".verdicts.jsonl");
+    return (t || "").split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  } catch { return []; }
+}
+
+// ---------- talking to agents ----------
+// Typing a message into an agent's terminal. hc waits for a quiet moment first (and for an unsent draft typed
+// in the terminal itself, up to a minute), so it gets far longer than hc()'s default 30 s: cut short, the
+// message was lost. Resolves { ok, why, blocked } and never throws.
+export async function send(addr, text) {
+  if (!addr) return { ok: false, why: "no conversation" };
+  let r = null;
+  try { r = await exec("hc", ["send", "--json", addr, text], { timeout: 150000 }); }
+  catch { try { r = await hc(["send", "--json", addr, text]); } catch (e) { return { ok: false, why: String(e?.message ?? e) }; } }
+  if (r && r.code === 0) { let res = null; try { res = JSON.parse(r.stdout); } catch {} return { ok: true, res }; }
+  let why = String(r?.stderr || r?.stdout || "hc didn't answer").trim();
+  try { const j = JSON.parse(why); why = j?.error?.message || j?.error?.kind || why; } catch {}
+  why = why.split("\n")[0].slice(0, 160);
+  return { ok: false, why, blocked: /blocked/i.test(why) };
+}
+
+// A message you sent from the chat: while it's on its way it shows as "Sending…"; one that doesn't get there
+// goes back to the front of the queue, marked, so it's never lost silently. One at a time per conversation.
+const SEND_STALE = 180000;
+export const sendingOf = (addr) => { const s = S("sending", {})[addr]; return s && Date.now() - s.at < SEND_STALE ? s : null; };
+export function sendMessage(addr, text, opts = {}) {
+  if (!addr || !text) return;
+  if (sendingOf(addr) && !opts.force) { patchS("queue", addr, [...(S("queue", {})[addr] || []), { id: String(Date.now()), text }]); return; }
+  const id = opts.id ?? String(Date.now());
+  patchS("sending", addr, { id, text, at: Date.now() });
+  (async () => {
+    // Stop the turn first, then let it settle (hc wait returns once it stops working).
+    if (opts.interrupt) { try { await interrupt(addr); await exec("hc", ["wait", addr, "--timeout", "5"], { timeout: 10000 }); } catch {} }
+    const r = await send(addr, text);
+    if (S("sending", {})[addr]?.id === id) patchS("sending", addr, undefined);
+    if (!r.ok) {
+      const q = S("queue", {})[addr] || [];
+      patchS("queue", addr, [{ id, text, failed: r.blocked ? "the agent is waiting on a question" : r.why }, ...q.filter((x) => x.id !== id)]);
+    }
+  })();
+}
+export const keysTo = (addr, ...k) => hc(["keys", addr, ...k]);
+export const interrupt = (addr) => hc(["interrupt", addr]);
+// Claude Code's live activity line while it works, e.g. "✽ Wandering… (4m 10s · ↓ 25.4k tokens · deep in thought)":
+// { verb, parts } read from the bottom of the screen, or null.
+export function parseActivity(text) {
+  const lines = (text || "").split("\n");
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 25); i--) {
+    const m = /^\s*\S\s+([A-Z][^()…]{0,40}…)\s*(?:\((.*)\))?\s*$/.exec(lines[i]);
+    if (m) return { verb: m[1], parts: (m[2] || "").split(" · ").map((s) => s.trim()).filter((s) => s && !/esc to interrupt/i.test(s)) };
+  }
+  return null;
+}
+// Messages Herdr or a teammate typed into a session arrive wrapped: <hc from="t2d team-docs">…</hc> (Herdr's own notes,
+// sometimes with no sender) around <team-message from="clinical" to="verifier" urgent="true">…</team-message>, often
+// followed by an instruction ("Relay it to verifier…"). Returns the pieces, or null for a plain message.
+export function parseRelay(text) {
+  const attrs = (s) => { const o = {}; for (const m of (s || "").matchAll(/([\w-]+)="([^"]*)"/g)) o[m[1]] = m[2]; return o; };
+  const out = [];
+  const addText = (s, viaFrom) => {
+    s = s.trim(); if (!s) return;
+    const prev = out.at(-1);
+    // A short line right after a relayed message is its instruction, not a separate message.
+    if (prev && prev.kind === "team" && !prev.note && s.length < 400) prev.note = s;
+    else out.push(viaFrom ? { kind: "hc", from: viaFrom, body: s } : { kind: "text", body: s });
+  };
+  const re = /<(hc|team-message)((?:\s+[\w-]+="[^"]*")*)\s*>([\s\S]*?)<\/\1>/g;
+  const walk = (s, viaFrom) => {
+    let last = 0, m;
+    re.lastIndex = 0;
+    const found = [...s.matchAll(re)];
+    for (m of found) {
+      addText(s.slice(last, m.index), viaFrom);
+      const a = attrs(m[2]);
+      if (m[1] === "team-message") out.push({ kind: "team", from: a.from || viaFrom || null, to: a.to || null, urgent: a.urgent === "true", body: m[3].trim() });
+      else if (/<team-message\b/.test(m[3])) walk(m[3], a.from || "herdr");
+      else out.push({ kind: "hc", from: a.from || null, body: m[3].trim() });
+      last = m.index + m[0].length;
+    }
+    addText(s.slice(last), viaFrom);
+  };
+  walk(text || "", null);
+  return out.some((x) => x.kind !== "text") ? out : null;
+}
+export async function screen(addr) { try { const r = await hc(["read", addr, "--lines", "0"]); return r.stdout; } catch { return ""; } }
+// What sits in Claude Code's input box (between the two rules at the bottom of its screen): after a reply it's
+// usually Claude Code's suggested next prompt, the grey text Tab accepts. Text alone can't tell that apart from
+// something typed into the terminal and not sent; either way it's what Enter would send there.
+export function parseSuggestion(text) {
+  const lines = (text || "").split("\n");
+  const isRule = (l) => /^\s*─{8,}\s*$/.test(l);
+  let b = -1;
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 30); i--) if (isRule(lines[i])) { b = i; break; }
+  if (b < 0) return null;
+  let a = -1;
+  for (let i = b - 1; i >= Math.max(0, b - 12); i--) if (isRule(lines[i])) { a = i; break; }
+  if (a < 0 || !/^\s*❯/.test(lines[a + 1] || "")) return null;
+  const s = lines.slice(a + 1, b).map((l, i) => (i === 0 ? l.replace(/^\s*❯\s?/, "") : l).trim()).filter(Boolean).join(" ").trim();
+  // An empty box shows Claude Code's placeholder hint (Try "…"): that's not a suggestion.
+  if (/^Try ".*"$/.test(s)) return null;
+  return s || null;
+}
+// A Claude Code question or permission dialog on screen: its question and numbered options.
+export function parseDialog(text) {
+  const lines = (text || "").split("\n").map((l) => l.replace(/[│╭╮╰╯]/g, " ").replace(/\s+$/, ""));
+  const isSep = (l) => /^\s*[─━]{3,}\s*$/.test(l);
+  const num = (l) => /^\s*(?:[❯›]\s*)?(\d)\.\s+(.+?)\s*$/.exec(l);
+  // Only the menu with the selector (❯) counts, read from the bottom of the screen: numbered text in the
+  // agent's reply above it is never taken for choices.
+  let sel = -1;
+  for (let i = lines.length - 1; i >= 0; i--) if (/^\s*[❯›]\s*\S/.test(lines[i]) && !/^\s*[❯›]\s*$/.test(lines[i])) { sel = i; break; }
+  if (sel < 0) return null;
+  const opts = [];
+  let first = sel;
+  const m0 = num(lines[sel]);
+  if (m0) {
+    // The numbered block around the selector: consecutive numbers, allowing descriptions and separators between them.
+    const found = new Map([[sel, m0]]);
+    let want = Number(m0[1]) - 1, gap = 0;
+    for (let i = sel - 1; i >= 0 && want >= 1 && gap <= 3; i--) { const m = num(lines[i]); if (m && Number(m[1]) === want) { found.set(i, m); want--; gap = 0; first = i; } else if (m) break; else gap++; }
+    want = Number(m0[1]) + 1; gap = 0;
+    for (let i = sel + 1; i < lines.length && gap <= 3; i++) { const m = num(lines[i]); if (m && Number(m[1]) === want) { found.set(i, m); want++; gap = 0; } else if (m) break; else if (/^(Enter to|Esc to)/.test(lines[i].trim())) break; else gap++; }
+    [...found.keys()].sort((a, b) => a - b).forEach((i) => { const m = found.get(i); opts.push({ key: m[1], label: m[2].trim(), selected: i === sel }); });
+  } else {
+    // A plain list (one line marked ❯, its neighbours indented the same): answer by moving the marker.
+    const indent = lines[sel].search(/[❯›]/);
+    const same = (l) => l.trim() && !isSep(l) && l.search(/\S/) >= indent && l.search(/\S/) <= indent + 2;
+    let a = sel, b = sel;
+    while (a > 0 && same(lines[a - 1])) a--;
+    while (b < lines.length - 1 && same(lines[b + 1])) b++;
+    first = a;
+    for (let i = a; i <= b; i++) opts.push({ key: null, steps: i - sel, label: lines[i].replace(/^\s*[❯›]?\s*/, "").trim(), selected: i === sel });
+  }
+  if (opts.length < 2) return null;
+  const before = lines.slice(Math.max(0, first - 12), first).map((l) => l.trim().replace(/^[☐☒✔✓□■●◯○•·]\s*/, ""))
+    .filter((l) => l && !isSep(l) && !/^(Enter to|Esc to|Tab to|←|→)/.test(l) && !/^[✻✽✶✳✢*·⏺◐◓◑◒]?\s*(Working|Thinking|Brewing|Churning|Crunching|Pondering)\b/i.test(l) && !/\(\d+s\b|· \d+s/.test(l));
+  const q = [...before].reverse().find((l) => /\?\s*$/.test(l));
+  return { question: q ?? before.slice(-2).join(" "), options: opts.slice(0, 6) };
+}
+// Picks an option from parseDialog: its number, or arrow keys then Enter.
+export async function answerDialog(addr, o) {
+  if (o.key) return keysTo(addr, o.key);
+  const n = Math.abs(o.steps || 0);
+  const k = (o.steps || 0) < 0 ? "up" : "down";
+  if (n) await keysTo(addr, ...Array(n).fill(k));
+  return keysTo(addr, "enter");
+}
+
+// ---------- small widgets ----------
+export function btn(t, id, label, onClick, kind = "plain") {
+  const primary = kind === "primary", amber = kind === "amber";
+  return div().id(id).flex_none().h(28).px(11).rounded(7).flex().items_center().justify_center().text_size(12.5).cursor_pointer()
+    .when(primary, (e) => e.bg(t.solid ?? t.accent).text_color(t.solid_foreground ?? "#ffffff").hover((s) => s.opacity(0.9)))
+    .when(amber, (e) => e.bg(t.blocked).text_color("#1a1205").font_semibold())
+    .when(!primary && !amber, (e) => e.border(1).border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover)))
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); })
+    .child(label);
+}
+export function iconBtn(t, id, icon, tip, onClick, size = 28) {
+  return div().id(id).size(size).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).cursor_pointer()
+    .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip)
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); })
+    .child(typeof icon === "string" && icon.endsWith(".svg") ? svg(icon).size(15) : icon);
+}
+export const ICON = (n) => MOD + "/icons/" + n + ".svg";
+export function pill(t, text, fg, bg) { return div().flex_none().h(22).px(9).rounded_full().flex().items_center().text_size(11.5).text_color(fg).bg(bg).child(text); }
+export function sectionLabel(t, text, color) { return div().text_size(11).text_color(color ?? t.dim).child(text.toUpperCase()); }
+export function kv(t, k, v) { return h_flex().justify_between().gap(12).text_size(12.5).child(div().text_color(t.muted).child(k)).child(div().font_family(mono).text_size(12).text_color(t.foreground).child(String(v))); }
+export const effortName = (e) => e ? e[0].toUpperCase() + e.slice(1) : "Default";
+export function fmtTokens(n) { if (n == null) return "?"; if (n >= 1e6) return (n / 1e6).toFixed(1) + "M"; if (n >= 1e3) return Math.round(n / 1e3) + "k"; return String(n); }
+
+// A wait in minutes as "45m", "3h 2m" or "6d 23h".
+export function span(mins) {
+  const m = Math.max(0, Math.round(mins));
+  if (m < 60) return m + "m";
+  if (m < 48 * 60) return Math.floor(m / 60) + "h " + (m % 60) + "m";
+  return Math.floor(m / 1440) + "d " + Math.floor((m % 1440) / 60) + "h";
+}
+// What to call a terminal: its conversation's name, its team name, else its address.
+export function nameOf(addr) {
+  const c = convos().find((x) => x.address === addr);
+  if (c) return c.task;
+  const tm = terminals().find((x) => x.address === addr);
+  return tm?.labels?.["chatdeck.name"] || tm?.name || addr;
+}
+// "5:13 PM" today, "Yesterday 5:13 PM", else "Nov 24" (with the year when it isn't this one).
+export function when(ts) {
+  const d = new Date(ts);
+  if (isNaN(d)) return "";
+  const now = new Date();
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(now) - day(d)) / 86400000);
+  if (diff === 0) return hhmm(ts);
+  if (diff === 1) return "Yesterday " + hhmm(ts);
+  const mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()];
+  return mon + " " + d.getDate() + (d.getFullYear() !== now.getFullYear() ? ", " + d.getFullYear() : "");
+}
+export function hhmm(ts) { const d = new Date(ts); if (isNaN(d)) return ""; let h = d.getHours(); const m = String(d.getMinutes()).padStart(2, "0"); const ap = h >= 12 ? "PM" : "AM"; h = h % 12 || 12; return h + ":" + m + " " + ap; }
+
+// The end of a text file of any size (readTextFile stops at 1 MiB): whole lines, at most maxBytes.
+export async function readTail(path, maxBytes = 768 * 1024) {
+  try {
+    const r = await exec("node", ["-e", "const fs=require('fs');const p=process.argv[1],n=+process.argv[2];try{const s=fs.statSync(p).size;const fd=fs.openSync(p,'r');const len=Math.min(s,n);const b=Buffer.alloc(len);fs.readSync(fd,b,0,len,s-len);let t=b.toString('utf8');if(len<s)t=t.slice(t.indexOf('\\n')+1);process.stdout.write(t)}catch{}", path, String(maxBytes)]);
+    return r.stdout;
+  } catch { return null; }
+}
+// Status word for any terminal, with a pane or not (team members have none).
+export function statusOf(addr) {
+  const c = convos().find((x) => x.address === addr);
+  if (c) return c.status;
+  const tm = terminals().find((x) => x.address === addr && x.state === "live");
+  const w = typeof tm?.status === "string" ? tm.status : tm?.status?.state;
+  return w === "error" ? "blocked" : ["working", "blocked", "done", "idle"].includes(w) ? w : null;
+}
+// Queued messages, for every conversation (shown or not): the next one goes out when its agent stops working.
+const dispatching = new Set();
+export function dispatchQueues() {
+  const all = S("queue", {});
+  for (const [addr, q] of Object.entries(all)) {
+    if (!q?.length || dispatching.has(addr) || sendingOf(addr)) continue;
+    const st = statusOf(addr);
+    if (!st) continue; // its terminal is gone (or not reported yet): keep the messages, the chat shows them
+    if (st === "working" || st === "blocked") continue;
+    const [first, ...rest] = q;
+    if (first.failed) continue; // waits for you: Send now, edit or remove
+    dispatching.add(addr);
+    patchS("queue", addr, rest.length ? rest : undefined);
+    sendMessage(addr, first.text, { id: first.id, force: true }); // marks it "sending" at once, which holds the rest
+    dispatching.delete(addr);
+  }
+}

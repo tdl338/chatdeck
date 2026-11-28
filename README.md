@@ -1,0 +1,81 @@
+# Chatdeck
+
+A chat-first layout for [Herdr](https://herdr.dev). Claude Code conversations read like a chat app instead of a terminal:
+
+- **Sidebar:** your spaces and conversations, including ended ones, which you can resume, rename, archive or delete from the right-click menu.
+- **Views:** Chat, Split (chat beside the terminal) or Terminal.
+- **Chat:** finished turns fold into one-line summaries, and compactions show as a single line you can open.
+- **Status bar:** model, context and usage limits.
+- **Coordination:** teams of agents (a lead plus workers), with a "While you were away" digest.
+
+![Chatdeck](layouts/chatdeck.svg)
+
+## What it needs
+
+- Herdr (herdr-app with herdr-core, `hc`, on PATH)
+- Claude Code
+- Node.js 18+ on PATH: the mod runs its helper scripts in `mods/chatdeck/bin` with `node`.
+- Optional:
+  - Jev (`TYPESAFE_API_KEY` in the environment), for teams. See [Running without Jev](#running-without-jev): everything works without it.
+  - The Frugal Claude Code plugin, for the Frugal readout in the status bar. Without it, that part stays empty.
+
+What it touches:
+- It runs programs: `node` and `hc`.
+- It reads Claude Code's logs in `~/.claude/projects`.
+- It keeps its own state in `~/.config/herdr-app/chatdeck-data`.
+- Deleting a conversation moves its log to `chatdeck-data/trash` rather than erasing it.
+- The only network use is the optional Jev call above, and none when Jev is off.
+
+## Install
+
+On Windows, run `install.ps1` from this folder (`powershell -ExecutionPolicy Bypass -File install.ps1`). It copies everything below and never overwrites existing files. Then do steps 4–6.
+
+To install by hand:
+
+1. Copy `layouts/chatdeck.json` and `layouts/chatdeck.svg` to `~/.config/herdr-app/layouts/`.
+2. Copy `mods/chatdeck` and `mods/chatdeck-toast` to `~/.config/herdr-app/mods/`.
+3. Copy `claude/skills/*` to `~/.claude/skills/`, and `bin/team` and `bin/team.cmd` to a folder on PATH (for example `~/.local/bin`). These are only needed for Coordination teams.
+4. Merge `keys.json` into `~/.config/herdr-app/keys.json`, adding the `layout:chatdeck` section.
+5. Point Claude Code's status line at Chatdeck's bridge in `~/.claude/settings.json`, replacing any status line you already have:
+   ```json
+   "statusLine": { "type": "command", "command": "node \"~/.config/herdr-app/mods/chatdeck/bin/statusline.mjs\"", "padding": 0 }
+   ```
+   Use the full path to your home folder in place of `~`, for example `C:/Users/you/...`.
+
+   The bridge prints nothing, so the status moves to Chatdeck's bar. Set `CHATDECK_STATUSLINE_TEXT=1` to keep a short line in the terminal too.
+6. Run `herdr-app check ~/.config/herdr-app/mods/chatdeck`, then switch to the layout with **ctrl-shift-l** (or `herdr-app do layout.switch --name chatdeck`).
+
+## Running without Jev
+
+Jev is an optional judge that Coordination teams use to pick each member's model and effort and to route messages. Chatdeck uses it only when `TYPESAFE_API_KEY` is set. To turn it off while a key is set, set `CHATDECK_JEV=off` before starting Herdr.
+
+Without Jev:
+
+- **Models and effort:** the lead chooses them for each worker with `--model` and `--effort` (its prompt tells it to). Otherwise a default by role applies:
+
+  | Role | Model | Effort |
+  | --- | --- | --- |
+  | lead | opus | high |
+  | implementer | sonnet | medium |
+  | reviewer | sonnet | high |
+  | tester, writer, helper | haiku | medium |
+
+  In the Add member form, pick Model and Effort yourself, or leave them on **Auto** for that default. A member's chat header says where its settings came from: (Jev), (set by you) or (default).
+- **Messages between workers** go through the lead, which relays them. `team send <name> "..." --direct` sends a plain fact straight to the member.
+- **Idle workers** aren't reused automatically. The lead is told to check `team ls` and hand new work to a free worker itself.
+- **Status bar:** without the Frugal plugin, the first line shows the session's effort. Click it to change the level.
+
+No request leaves your machine when Jev is off.
+
+## Keys
+
+| Key | Action |
+| --- | --- |
+| ctrl-shift-k | search all chats |
+| ctrl-alt-1 / 2 / 3 | Chat, Split or Terminal view |
+| ctrl-shift-b | toggle the sidebar |
+| ctrl-shift-j | toggle the panel |
+
+## Remove
+
+Delete the files you copied: the layout and both mods, the skills and the `team` shims. Undo the status line change, and optionally delete `~/.config/herdr-app/chatdeck-data`.

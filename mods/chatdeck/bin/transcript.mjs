@@ -1,0 +1,198 @@
+#!/usr/bin/env node
+// Turns a Claude Code session log (JSONL) into the compact list the chat view draws.
+// Usage: node transcript.mjs <session.jsonl> [--turns 40] [--cache <folder>] [--have <size>]
+// Prints JSON: { session, cwd, model, title, compactions, updated, size, total, items: [...] }.
+// With --cache it keeps what it worked out in that folder and, next time, reads only what the log gained
+// since (the log is only ever added to). With --have <size>, the size the caller's copy was made at, it
+// prints { same: true } when nothing was added.
+import { openSync, readSync, closeSync, fstatSync, readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { join } from 'node:path'
+
+const [path, ...rest] = process.argv.slice(2)
+const opt = (k) => { const i = rest.indexOf(k); return i >= 0 ? rest[i + 1] : undefined }
+const turnsWanted = Number(opt('--turns')) || 40
+const cacheDir = opt('--cache') || null
+const have = opt('--have') != null ? Number(opt('--have')) : null
+if (!path) { console.log(JSON.stringify({ error: 'no path' })); process.exit(0) }
+
+const clip = (s, n) => (s.length > n ? s.slice(0, n) + '…' : s)
+const lines = (s) => (s ? String(s).split('\n').length : 0)
+const textOf = (content) => {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.filter((c) => c && c.type === 'text').map((c) => c.text).join('\n')
+}
+const resultText = (content) => {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.map((c) => (c.type === 'text' ? c.text : c.type === 'image' ? '[image]' : '')).join('\n')
+}
+const short = (p) => (p ? String(p).replace(/\\/g, '/').split('/').slice(-2).join('/') : '')
+
+// One line saying what a tool call did, plus what it changed.
+function describe(name, input = {}) {
+  const i = input || {}
+  switch (name) {
+    case 'Read': return { verb: 'Read', what: short(i.file_path), icon: 'read' }
+    case 'Edit': return { verb: 'Edited', what: short(i.file_path), icon: 'edit', add: lines(i.new_string), del: lines(i.old_string) }
+    case 'MultiEdit': return { verb: 'Edited', what: short(i.file_path), icon: 'edit', add: (i.edits || []).reduce((a, e) => a + lines(e.new_string), 0), del: (i.edits || []).reduce((a, e) => a + lines(e.old_string), 0) }
+    case 'Write': return { verb: 'Wrote', what: short(i.file_path), icon: 'edit', add: lines(i.content), del: 0 }
+    case 'NotebookEdit': return { verb: 'Edited', what: short(i.notebook_path), icon: 'edit' }
+    case 'Bash': case 'PowerShell': return { verb: 'Ran', what: clip(String(i.command || '').split('\n')[0], 90), icon: 'run' }
+    case 'Grep': return { verb: 'Searched', what: clip(String(i.pattern || ''), 60), icon: 'read' }
+    case 'Glob': return { verb: 'Listed', what: clip(String(i.pattern || ''), 60), icon: 'read' }
+    case 'WebFetch': return { verb: 'Fetched', what: clip(String(i.url || ''), 70), icon: 'read' }
+    case 'WebSearch': return { verb: 'Searched the web', what: clip(String(i.query || ''), 60), icon: 'read' }
+    case 'Task': case 'Agent': return { verb: 'Started agent', what: clip(String(i.description || ''), 60), icon: 'agent' }
+    case 'TodoWrite': return { verb: 'Updated the plan', what: '', icon: 'plan' }
+    case 'AskUserQuestion': return { verb: 'Asked you', what: clip(String((i.questions && i.questions[0] && i.questions[0].question) || ''), 80), icon: 'ask' }
+    case 'REPL': return { verb: 'Ran a script', what: clip(String(i.description || ''), 70), icon: 'run' }
+    default: return { verb: name.replace(/^mcp__/, '').replace(/__/g, ' · '), what: '', icon: 'tool' }
+  }
+}
+
+// What a step was given, readable: a script or command as it was written, anything else as "name: value"
+// lines (text values as they are, not as escaped JSON).
+function detailOf(name, input) {
+  const i = input || {}
+  if (name === 'REPL' && typeof i.code === 'string') return i.code
+  if ((name === 'Bash' || name === 'PowerShell') && typeof i.command === 'string') return i.command
+  const out = []
+  for (const [k, v] of Object.entries(i)) {
+    if (typeof v === 'string') out.push(v.includes('\n') ? k + ':\n' + v : k + ': ' + v)
+    else out.push(k + ': ' + JSON.stringify(v, null, 1))
+  }
+  return out.join('\n')
+}
+// Waiting on a running script is not a step of its own.
+const SKIP = new Set(['Poll'])
+
+// ---- what's been worked out so far: kept between runs when there's a cache folder ----
+const VERSION = 2
+const KEEP = Math.max(turnsWanted, 60) // turns kept in the cache (a turn starts at a person's message)
+const fresh = () => ({ v: VERSION, offset: 0, head: '', tail: '', keep: KEEP, trimmed: false, total: 0,
+  meta: { session: null, cwd: null, branch: null, model: null, title: null, compactions: 0, updated: null }, items: [] })
+
+let fd
+try { fd = openSync(path, 'r') } catch (e) { console.log(JSON.stringify({ error: 'unreadable: ' + e.message })); process.exit(0) }
+const size = fstatSync(fd).size
+const bytes = (pos, len) => { const b = Buffer.alloc(len); const n = len ? readSync(fd, b, 0, len, pos) : 0; return b.subarray(0, n) }
+const mark = (pos, len) => createHash('sha1').update(bytes(pos, len)).digest('hex')
+const headOf = (offset) => mark(0, Math.min(256, offset))
+const tailOf = (offset) => mark(Math.max(0, offset - 64), Math.min(64, offset))
+
+const cacheFile = cacheDir ? join(cacheDir, createHash('sha1').update(path.replace(/\\/g, '/').toLowerCase()).digest('hex').slice(0, 20) + '.json') : null
+let st = fresh()
+if (cacheFile) {
+  try {
+    const c = JSON.parse(readFileSync(cacheFile, 'utf8'))
+    // Usable when it's this log (same start, same bytes where it stopped) and it kept enough turns.
+    const ok = c && c.v === VERSION && c.offset <= size && c.head === headOf(c.offset) && c.tail === tailOf(c.offset) && !(c.trimmed && c.keep < turnsWanted)
+    if (ok) st = c
+  } catch {}
+}
+if (have != null && st.offset > 0 && have === size && st.size === size) { closeSync(fd); console.log(JSON.stringify({ same: true, size })); process.exit(0) }
+
+const byTool = new Map()
+for (const it of st.items) if (it.k === 'tool' && it.result === null) byTool.set(it.id, it)
+const m = st.meta
+const add = (it) => { st.items.push(it); st.total++ }
+function feed(o) {
+  if (o.sessionId) m.session = o.sessionId
+  if (o.cwd) m.cwd = o.cwd
+  if (o.gitBranch) m.branch = o.gitBranch
+  if (o.timestamp) m.updated = o.timestamp
+  if (o.type === 'ai-title' && o.aiTitle) m.title = o.aiTitle
+  if (o.type === 'ai-title' && o.title) m.title = o.title
+  if (o.type === 'system' && (o.subtype === 'compact_boundary' || /compact/i.test(o.subtype || ''))) { m.compactions++; const cm = o.compactMetadata || {}; add({ k: 'compact', id: o.uuid, ts: o.timestamp, trigger: cm.trigger || null, pre: cm.preTokens || null, post: cm.postTokens || null, summary: null }); return }
+  if (o.type === 'file-history-snapshot') { add({ k: 'checkpoint', ts: o.timestamp || m.updated, id: o.messageId || o.snapshot?.messageId || null }); return }
+  if (o.isSidechain) return
+  if (o.type === 'user' && o.message) {
+    const c = o.message.content
+    if (Array.isArray(c) && c.some((x) => x && x.type === 'tool_result')) {
+      for (const r of c) {
+        if (r.type !== 'tool_result') continue
+        const t = byTool.get(r.tool_use_id)
+        if (t) { t.result = clip(resultText(r.content), 1500); t.error = !!r.is_error }
+      }
+      return
+    }
+    if (o.isMeta) return
+    // The summary Claude Code writes after compacting: kept on the compaction marker, without the preamble and the closing instructions.
+    if (o.isCompactSummary) {
+      let s = textOf(c)
+      const at = s.search(/^Summary:\s*$/m)
+      if (at >= 0) s = s.slice(at).replace(/^Summary:\s*/, '')
+      s = s.split(/\n\s*If you need specific details from before compaction/)[0].replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim()
+      const last = st.items.at(-1)
+      if (last && last.k === 'compact' && !last.summary) last.summary = clip(s, 20000)
+      else add({ k: 'compact', id: o.uuid, ts: o.timestamp, trigger: null, pre: null, post: null, summary: clip(s, 20000) })
+      return
+    }
+    const text = textOf(c).trim()
+    if (!text) return
+    const cmd = /<command-name>([^<]*)<\/command-name>/.exec(text)
+    if (cmd) { add({ k: 'system', ts: o.timestamp, text: 'Ran ' + cmd[1].trim() }); return }
+    if (/^<(local-command|system-reminder|bash-|task-notification)/.test(text)) return
+    add({ k: 'user', id: o.uuid, ts: o.timestamp, text: clip(text, 6000) })
+    return
+  }
+  if (o.type === 'assistant' && o.message && Array.isArray(o.message.content)) {
+    if (o.message.model && !o.message.model.startsWith('<')) m.model = o.message.model
+    for (const c of o.message.content) {
+      if (c.type === 'text' && c.text && c.text.trim()) add({ k: 'text', id: o.uuid, ts: o.timestamp, text: clip(c.text.trim(), 12000) })
+      else if (c.type === 'tool_use') {
+        if (SKIP.has(c.name)) continue
+        const d = describe(c.name, c.input)
+        const t = { k: 'tool', id: c.id, ts: o.timestamp, name: c.name, ...d, detail: clip(detailOf(c.name, c.input), 2500), result: null, error: false }
+        byTool.set(c.id, t)
+        add(t)
+      }
+    }
+  }
+}
+// The turn that starts `turns` messages from the end.
+const cutAt = (items, turns) => { let seen = 0; for (let i = items.length - 1; i >= 0; i--) if (items[i].k === 'user' && ++seen === turns) return i; return 0 }
+
+// Read what the log gained, whole lines only: a line still being written waits for the next run.
+const start = st.offset
+let carry = Buffer.alloc(0)
+const CHUNK = 4 * 1024 * 1024
+for (let pos = st.offset; pos < size;) {
+  const got = bytes(pos, Math.min(CHUNK, size - pos))
+  if (!got.length) break
+  pos += got.length
+  const buf = carry.length ? Buffer.concat([carry, got]) : got
+  const nl = buf.lastIndexOf(10)
+  if (nl < 0) { carry = buf; continue }
+  for (const line of buf.toString('utf8', 0, nl).split('\n')) { if (!line) continue; try { feed(JSON.parse(line)) } catch {} }
+  st.offset += nl + 1
+  carry = buf.subarray(nl + 1)
+}
+// A last line with no line break yet counts once it's complete.
+if (carry.length) { try { feed(JSON.parse(carry.toString('utf8'))); st.offset += carry.length } catch {} }
+
+if (cacheFile && (st.offset !== start || st.size !== size)) {
+  const cut = cutAt(st.items, KEEP)
+  if (cut > 0) { st.items = st.items.slice(cut); st.trimmed = true }
+  st.keep = st.trimmed ? Math.min(st.keep, KEEP) : KEEP
+  st.size = size
+  st.head = headOf(st.offset); st.tail = tailOf(st.offset)
+  try {
+    mkdirSync(cacheDir, { recursive: true })
+    const tmp = cacheFile + '.' + process.pid + '.tmp'
+    writeFileSync(tmp, JSON.stringify(st))
+    try { renameSync(tmp, cacheFile) } catch { try { unlinkSync(tmp) } catch {} }
+    // Now and then, drop caches of conversations not opened for two weeks.
+    if (Math.random() < 0.02) for (const n of readdirSync(cacheDir)) { const p = join(cacheDir, n); try { if (Date.now() - statSync(p).mtimeMs > 14 * 86400000) unlinkSync(p) } catch {} }
+  } catch {}
+}
+closeSync(fd)
+
+// Print the last N turns. Stay well under the 8 MiB a mod can read back: drop the oldest until it fits.
+let keep = st.items.slice(cutAt(st.items, turnsWanted))
+const pack = () => JSON.stringify({ session: m.session, cwd: m.cwd, branch: m.branch, model: m.model, title: m.title, compactions: m.compactions, updated: m.updated, size, total: st.total, items: keep })
+let out = pack()
+while (out.length > 4 * 1024 * 1024 && keep.length > 20) { keep = keep.slice(Math.ceil(keep.length / 4)); out = pack() }
+console.log(out)

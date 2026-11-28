@@ -1,0 +1,28 @@
+{
+  "place": "none",
+  "title": "Chatdeck",
+  "palette": [
+    {
+      "title": "Search all chats",
+      "command": "chatdeck.search",
+      "words": "find conversations"
+    },
+    {
+      "title": "Chat view",
+      "command": "chatdeck.view-chat",
+      "words": "conversation"
+    },
+    {
+      "title": "Split view: chat and terminal",
+      "command": "chatdeck.view-split"
+    },
+    {
+      "title": "Terminal view",
+      "command": "chatdeck.view-terminal"
+    },
+    {
+      "title": "Toggle sidebar",
+      "command": "chatdeck.toggle-rail"
+    }
+  ]
+}
