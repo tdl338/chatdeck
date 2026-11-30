@@ -4,7 +4,7 @@
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, terminals, spaces, exec, readTextFile, checking, hc, run, settings, pickFolder } from "herdr";
-import { S, setS, patchS, readTail, currentConvo, BIN, DATA, statusColor, statusWord, dot, btn, iconBtn, ICON, send, mono, hhmm, railFolded } from "./common.js";
+import { S, setS, patchS, readTail, currentConvo, BIN, DATA, statusColor, statusWord, dot, btn, iconBtn, ICON, send, mono, hhmm, railFolded, span } from "./common.js";
 
 // Narrower than this (logical px) and Coordination shows one thing at a time: the team, a member's chat, or the log.
 const NARROW = 720;
@@ -40,6 +40,13 @@ export class Coord extends View {
     this.mNameIn = InputState.new({ placeholder: "Name, e.g. qa-lead" });
     this.mRoleIn = InputState.new({ placeholder: "Role, e.g. QA lead" });
     this.mTaskIn = InputState.new({ placeholder: "What it's responsible for" });
+    // Questions the lead collected for you, held commands, and the permissions review.
+    this.board = { tasks: [] }; this.tab = S("coordTab", "graph"); this.taskFor = null;
+    this.taskIn = InputState.new({ placeholder: "New task, e.g. Review the dose keypad on a small phone" });
+    this.taskIn.on("submit", (_e, cx) => { if (cx) this.addTask(cx); });
+    this.answerIn = InputState.new({ placeholder: "Your answer…" }); this.answering = null;
+    this.answerIn.on("submit", (_e, cx) => { if (cx && this.answering) this.answerQ(this.answering, this.answerIn.value().trim(), cx); });
+    this.questions = []; this.holds = []; this.panel = null; this.qIns = {}; this.perms = null; this.permSel = new Set(); this.watched = {};
     this.msgIn.on("submit", (_e, cx) => this.sendMsg(cx));
     if (checking()) return;
     this.load(cx);
@@ -58,9 +65,20 @@ export class Coord extends View {
         if (id) {
           const raw = await readTail(DATA() + "/teams/" + id + "/log.jsonl");
           this.log = (raw || "").split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+          const rj = async (f, d) => { const s = await readTextFile(DATA() + "/teams/" + id + "/" + f).catch(() => null); try { return s ? JSON.parse(s) : d; } catch { return d; } };
+          this.board = await rj("board.json", { tasks: [] });
+          this.questions = (await rj("questions.json", [])).filter((q) => q.status === "open");
+          this.holds = (await rj("holds.json", [])).filter((h) => h.status === "held");
+          // The team's watchdog runs while it has live members (it ends by itself once they're gone).
+          if (!this.watched[id] && this.members().length) { this.watched[id] = true; exec("node", [BIN() + "/team.mjs", "watch", "--team", id]).catch(() => {}); }
           const dg = await readTextFile(DATA() + "/teams/" + id + "/digest.json").catch(() => null);
           try { this.digest = dg ? JSON.parse(dg) : null; } catch { this.digest = null; }
         } else this.log = [];
+        // Members stuck in one long tool call: checked every other refresh, in one process for all of them.
+        const busy = this.members().filter((m) => m.status === "working").map((m) => m.address);
+        this.runTick = (this.runTick || 0) + 1;
+        if (!busy.length) this.running = {};
+        else if (this.runTick % 2 === 1) { try { this.running = JSON.parse((await exec("node", [BIN() + "/running.mjs", ...busy])).stdout || "{}"); } catch {} }
         let sel = S("teamSel", null);
         // A member that ended is no longer selected: its chat closes and the status bar stops showing its leftovers.
         if (sel && terminals().length && !terminals().some((x) => x.address === sel && x.state === "live")) { setS("teamSel", null); sel = null; this.status = null; }
@@ -73,6 +91,23 @@ export class Coord extends View {
     });
   }
 
+  // A working member that has been in one tool call for a minute or more: messages to it wait until that ends.
+  longRun(m) {
+    const r = m.status === "working" && this.running?.[m.address];
+    if (!r?.since) return null;
+    const secs = Math.round((Date.now() - Date.parse(r.since)) / 1000);
+    return secs >= 60 ? { ...r, secs, label: "running " + (secs >= 3600 ? Math.floor(secs / 3600) + "h " + Math.floor((secs % 3600) / 60) + "m" : Math.floor(secs / 60) + "m") } : null;
+  }
+  waitingOn(m) {
+    if (m.role !== "lead" || !(m.status === "idle" || m.status === "done")) return [];
+    return this.members().filter((x) => x.role !== "lead" && x.status === "working").map((x) => x.name);
+  }
+  statusText(m) {
+    // An idle lead whose members are still working is waiting for their reports, not stuck: say on whom.
+    // The names go in a label under the lead's circle (waitingOn), so the circle itself stays short.
+    if (this.waitingOn(m).length) return "waiting";
+    return this.longRun(m)?.label ?? statusWord(m.status);
+  }
   members() {
     const id = this.teamId();
     return terminals().filter((x) => x.state === "live" && x.labels?.team === id).map((x) => ({
@@ -121,6 +156,142 @@ export class Coord extends View {
       } else this.adding = "Couldn't start it: " + String(r.stderr || r.stdout || "").trim().replace(/^team: /, "").slice(0, 200);
       cx.notify();
     });
+  }
+  // The task board (Board A): five columns of cards; switched with the graph above the team's main area.
+  addTask(cx) {
+    const title = this.taskIn.value().trim(); if (!title) return;
+    this.taskIn.set_value("");
+    this.teamCmd(["task", "add", title, ...(this.taskFor ? ["--for", this.taskFor] : [])], cx, (r) => { this.boardErr = r.code === 0 ? null : String(r.stderr || "").replace(/^team: /, "").trim().slice(0, 200); });
+  }
+  boardView(t, ms) {
+    const COLS = [["todo", "To do", t.dim], ["doing", "Doing", t.working], ["review", "Review", PURPLE], ["blocked", "Blocked", t.blocked], ["done", "Done", t.done]];
+    const tasks = this.board?.tasks || [];
+    const doneIds = new Set(tasks.filter((x) => x.status === "done").map((x) => x.id));
+    const byName = Object.fromEntries(ms.map((m) => [m.name, m]));
+    const ago = (iso) => iso ? span((Date.now() - Date.parse(iso)) / 60000) : "";
+    const meta = (x) => x.status === "todo" && x.after && !doneIds.has(x.after) ? "after " + x.after
+      : x.status === "done" ? (x.result ? x.result : "done " + ago(x.updated) + " ago")
+      : x.status === "blocked" ? ((x.history || []).filter((h) => /moved to blocked/.test(h.what)).pop()?.what.replace(/^moved to blocked:?\s*/, "") || "blocked " + ago(x.updated))
+      : ago(x.updated);
+    const ownerChip = (x) => {
+      if (!x.owner) return div().h(20).px(8).rounded(10).border(1).border_dashed().border_color(t.border).flex().items_center().text_size(11.5).text_color(t.dim).child("anyone free");
+      const m = byName[x.owner];
+      return h_flex().h(20).px(8).gap(5).rounded(10).bg(t.raised).items_center().text_size(11.5).text_color(t.muted)
+        .child(dot(m ? statusColor(t, m.status) : t.dim, 6)).child(x.owner);
+    };
+    const card = (x) => v_flex().id("tk-" + x.id).gap(7).py(10).px(11).rounded(10).border(1).border_color(x.status === "blocked" ? t.blocked : t.border).bg(t.background)
+      .when(Boolean(byName[x.owner]), (e) => e.cursor_pointer().hover((h) => h.bg(t.hover)).on_click((_e, cx) => this.select(byName[x.owner].address, cx)))
+      .tooltip(x.id + " · " + x.title + (x.notes ? "\n" + x.notes : "") + "\nAdded by " + (x.by || "?") + (x.owner && byName[x.owner] ? " · click for " + x.owner + "'s chat" : ""))
+      .child(h_flex().gap(6).items_center().child(div().font_family(mono).text_size(11).text_color(t.dim).child(x.id)).child(div().flex_1())
+        .child(div().max_w(150).truncate().text_size(11).text_color(x.status === "blocked" ? t.blocked : t.dim).child(meta(x))))
+      .child(div().text_size(12.5).line_height(1.4).text_color(x.status === "done" ? t.dim : t.foreground).child(x.title))
+      .child(h_flex().child(ownerChip(x)));
+    const counts = { done: tasks.filter((x) => x.status === "done").length, blocked: tasks.filter((x) => x.status === "blocked").length };
+    const names = ms.filter((m) => m.role !== "lead").map((m) => m.name);
+    return v_flex().size_full()
+      .child(h_flex().flex_wrap().py(8).px(14).gap(8).items_center().border_b(1).border_color(t.border)
+        .child(div().text_size(12).text_color(t.dim).child(tasks.length + (tasks.length === 1 ? " task" : " tasks") + " · " + counts.done + " done" + (counts.blocked ? " · " + counts.blocked + " blocked" : "")))
+        .child(div().flex_1().min_w(220).child(field(t, Input.new(this.taskIn))))
+        .child(h_flex().flex_wrap().gap(4).children([[null, "Anyone"], ...names.map((n) => [n, n])].map(([v, label]) =>
+          btn(t, "tf-" + (v ?? "any"), label, (_e, cx) => { this.taskFor = v; cx.notify(); }, this.taskFor === v ? "primary" : "plain"))))
+        .child(btn(t, "tk-add", "Add task", (_e, cx) => this.addTask(cx), "primary")))
+      .when(Boolean(this.boardErr), (e) => e.child(div().px(14).pt(6).text_size(12).text_color(t.blocked).child(this.boardErr)))
+      .child(h_flex().id("board-cols").flex_1().min_h(0).gap(10).py(12).px(14).items_start()
+        .children(COLS.map(([k, label, c]) => { const list = tasks.filter((x) => x.status === k); return v_flex().id("col-" + k).flex_1().min_w(0).h_full().gap(8)
+          .child(h_flex().gap(7).items_center().px(2).pb(2).child(dot(c, 8)).child(div().text_size(12).font_semibold().text_color(t.foreground).child(label)).child(div().font_family(mono).text_size(11).text_color(t.dim).child(String(list.length))))
+          .child(v_flex().id("colb-" + k).flex_1().min_h(0).gap(8).overflow_y_scroll().children((k === "done" ? list.slice().reverse() : list).map(card))
+            .when(!list.length, (e) => e.child(div().py(10).text_center().text_size(11.5).text_color(t.dim).child(k === "todo" ? "Nothing waiting" : "None")))); })));
+  }
+  teamCmd(args, cx, after) {
+    const id = this.teamId(); if (!id) return;
+    cx.spawn(async (cx) => {
+      const r = await exec("node", [BIN() + "/team.mjs", ...args, "--team", id], { timeout: 120000 }).catch((e) => ({ code: 1, stderr: String(e) }));
+      if (after) after(r, cx);
+      this.load(cx); cx.notify();
+    });
+  }
+  answerQ(qid, text, cx) {
+    if (!text) return;
+    if (this.answering === qid) { this.answering = null; this.answerIn.set_value(""); }
+    this.teamCmd(["answer", qid, text], cx, (r) => { this.panelErr = r.code === 0 ? null : String(r.stderr || "").replace(/^team: /, "").trim(); });
+  }
+  loadPerms(cx) {
+    this.perms = { loading: true }; cx.notify();
+    this.teamCmd(["perms"], cx, (r) => { try { this.perms = JSON.parse(r.stdout); } catch { this.perms = { error: String(r.stderr || r.stdout || "").replace(/^team: /, "").trim().slice(0, 200) }; } });
+  }
+  changePerms(add, remove, cx) {
+    const args = ["perms"]; if (add.length) args.push("--apply", add.join(",")); if (remove.length) args.push("--remove", remove.join(","));
+    this.teamCmd(args, cx, (_r, cx) => { this.permSel = new Set(); this.loadPerms(cx); });
+  }
+  // The panel under the header: questions the lead collected for you, or the permission rules to review.
+  panelView(t) {
+    const id = this.teamId(); if (!id || !this.panel) return null;
+    // Questions take the place of the graph or board (the whole main area); the other panels sit under the header.
+    const box = this.panel === "questions" || this.panel === "perms" ? v_flex().id("team-panel").size_full().p(16).gap(10).overflow_y_scroll()
+      : v_flex().id("team-panel").p(16).gap(10).border_b(1).border_color(t.border).max_h(420).overflow_y_scroll();
+    const head = (title, sub) => v_flex().gap(3).child(h_flex().items_center().gap(8).child(div().flex_1().text_size(13.5).font_semibold().text_color(t.foreground).child(title)).child(iconBtn(t, "panel-x", ICON("close"), "Close", (_e, cx) => { this.panel = null; cx.notify(); }, 24)))
+      .child(div().text_size(12).line_height(1.5).text_color(t.dim).child(sub));
+    const tag = (label, color) => div().flex_none().h(18).px(7).rounded(9).border(1).border_color(color).flex().items_center().text_size(10.5).text_color(color).child(label);
+    if (this.panel === "more") {
+      const ms = this.members(), lead = ms.find((m) => m.role === "lead");
+      return h_flex().flex_wrap().py(8).px(16).gap(6).items_center().border_b(1).border_color(t.border)
+        .child(btn(t, "ng", "New goal", (_e, cx) => { this.panel = null; if (lead) this.select(lead.address, cx, true); }))
+        .child(btn(t, "ps", "Pause team", (_e, cx) => { this.panel = null; if (lead) send(lead.address, "Pause the team: ask every worker to stop after its current step and wait."); cx.notify(); }))
+        .child(div().id("stop-h").tooltip("Ends every session. Resume team brings them back where they left off.").child(btn(t, "sp", "Stop team", (_e, cx) => { this.panel = null; for (const m of ms) hc(["kill", m.address]); cx.notify(); }, "amber")))
+        // Deleting asks once more in place: it stops every session and moves the team's files to chatdeck-data/trash/teams.
+        .child(this.confirmDel
+          ? h_flex().gap(6).items_center().child(div().text_size(12).text_color(t.blocked).child("Delete this team" + (ms.length ? " and stop its " + ms.length + " sessions" : "") + "?"))
+            .child(btn(t, "dt-yes", "Delete", (_e, cx) => { const id = this.teamId(); this.confirmDel = false; this.panel = null; cx.spawn(async (cx) => { await exec("node", [BIN() + "/team.mjs", "delete", "--team", id, "--force"], { timeout: 60000 }).catch(() => {}); setS("team", null); this.load(cx); cx.notify(); }); }, "amber"))
+            .child(btn(t, "dt-no", "Cancel", (_e, cx) => { this.confirmDel = false; cx.notify(); }))
+          : btn(t, "dt", "Delete team…", (_e, cx) => { this.confirmDel = true; cx.notify(); }))
+        .child(div().flex_1()).child(iconBtn(t, "more-x", ICON("close"), "Close", (_e, cx) => { this.panel = null; cx.notify(); }, 24));
+    }
+    if (this.panel === "questions") {
+      box.child(head("Questions for you", "The lead collected these because only you can answer them. The team carries on meanwhile; your answer goes back to the lead."));
+      if (!this.questions.length) box.child(div().text_size(12.5).text_color(t.muted).child("No open questions."));
+      for (const q of this.questions) box.child(v_flex().gap(8).p(12).rounded(10).border(1).border_color(t.border).bg(t.background)
+        .child(h_flex().gap(8).items_center().child(div().font_family(mono).text_size(11).text_color(t.accent).child(q.id)).child(div().text_size(11).text_color(t.dim).child("from " + (q.from || "lead") + (q.at ? " · " + hhmm(q.at) : ""))))
+        .child(div().text_size(13.5).line_height(1.5).text_color(t.foreground).child(q.q))
+        .when((q.options || []).length > 0, (e) => e.child(h_flex().flex_wrap().gap(6).children(q.options.map((o, i) => btn(t, "qo-" + q.id + "-" + i, o, (_e, cx) => this.answerQ(q.id, o, cx))))))
+        // One answer box, shared: it opens under the question you're writing to.
+        .child(this.answering === q.id
+          ? h_flex().gap(8).items_center().child(div().flex_1().child(field(t, Input.new(this.answerIn))))
+            .child(btn(t, "qa-" + q.id, "Send answer", (_e, cx) => this.answerQ(q.id, this.answerIn.value().trim(), cx), "primary"))
+            .child(btn(t, "qc-" + q.id, "Cancel", (_e, cx) => { this.answering = null; cx.notify(); }))
+          : h_flex().gap(8).items_center()
+            .child(btn(t, "qw-" + q.id, "Write an answer", (_e, cx) => { this.answering = q.id; this.answerIn.set_value(""); this.answerIn.focus?.(); cx.notify(); }, (q.options || []).length ? "plain" : "primary"))
+            .child(btn(t, "qd-" + q.id, "Dismiss", (_e, cx) => this.teamCmd(["drop-question", q.id], cx)))));
+      if (this.panelErr) box.child(div().text_size(12).text_color(t.blocked).child(this.panelErr));
+      return box;
+    }
+    // Permissions
+    const p = this.perms;
+    box.child(head("Permissions for this team's folder", "Commands your team ran, offered as rules. An allowed command runs without asking. Nothing changes until you allow it, and you can remove a rule any time."));
+    if (!p || p.loading) return box.child(div().text_size(12.5).text_color(t.muted).child("Reading what the team ran…"));
+    if (p.error) return box.child(div().text_size(12.5).text_color(t.blocked).child(p.error));
+    box.child(div().truncate().font_family(mono).text_size(11).text_color(t.dim).child("Rules file: " + p.file));
+    const sel = this.permSel;
+    const pending = p.proposals.filter((r) => !r.applied);
+    box.child(h_flex().flex_wrap().gap(6).items_center()
+      .child(btn(t, "pm-apply", "Allow selected (" + sel.size + ")", (_e, cx) => { if (sel.size) this.changePerms([...sel], [], cx); }, sel.size ? "primary" : "plain"))
+      .child(btn(t, "pm-low", "Select low-risk", (_e, cx) => { for (const r of pending) if (r.risk === "low") sel.add(r.rule); cx.notify(); }))
+      .child(btn(t, "pm-none", "Clear", (_e, cx) => { sel.clear(); cx.notify(); }))
+      .child(div().flex_1()).child(div().text_size(11.5).text_color(t.dim).child(p.applied.length + " allowed now")));
+    const riskColor = { low: t.done, medium: t.muted, high: t.blocked };
+    const row = (r, applied) => h_flex().id("pm-" + r.rule).min_w(0).h(32).px(10).gap(8).items_center().rounded(8).border(1)
+      .border_color(sel.has(r.rule) ? t.accent : t.border).bg(sel.has(r.rule) ? t.raised : t.background).cursor_pointer()
+      .tooltip(applied ? "Allowed. Click Remove to ask again for this command." : "Ran " + r.count + " times" + (r.denied ? ", refused " + r.denied : "") + ". For example: " + r.examples.join("  ·  "))
+      .on_click((_e, cx) => { if (applied) return; if (sel.has(r.rule)) sel.delete(r.rule); else sel.add(r.rule); cx.notify(); })
+      .child(div().w(16).flex_none().text_size(13).text_color(applied ? t.done : sel.has(r.rule) ? t.accent : t.dim).child(applied ? "✓" : sel.has(r.rule) ? "●" : "○"))
+      .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12).text_color(t.foreground).child(r.rule))
+      .when(Boolean(r.count), (e) => e.child(div().flex_none().font_family(mono).text_size(11).text_color(t.dim).child(r.count + "×")))
+      .when(Boolean(r.denied), (e) => e.child(tag("refused " + r.denied, t.blocked)))
+      .when(Boolean(r.risk), (e) => e.child(tag(r.risk + " risk", riskColor[r.risk] || t.muted)))
+      .when(applied, (e) => e.child(btn(t, "pm-rm-" + r.rule, "Remove", (_e, cx) => this.changePerms([], [r.rule], cx))));
+    if (p.applied.length) box.child(div().pt(4).text_size(11).text_color(t.dim).child("ALLOWED")).children(p.applied.map((rule) => row(p.proposals.find((x) => x.rule === rule) || { rule }, true)));
+    box.child(div().pt(4).text_size(11).text_color(t.dim).child("PROPOSED, MOST RUN FIRST")).children(pending.map((r) => row(r, false)));
+    if (p.rarelyRun) box.child(div().text_size(11.5).text_color(t.dim).child(p.rarelyRun + " more commands ran only once or twice and aren't listed."));
+    return box;
   }
   // Members who ended (Herdr restarted, or Stop team) and can come back into their own conversations.
   // Same rules as "team resume": the latest start per name; "team stop" keeps one ended; short helpers stay ended.
@@ -293,23 +464,30 @@ export class Coord extends View {
       const on = sel === m.address, col = statusColor(t, m.status);
       if (m.role === "lead") return v_flex().id("n-" + m.address).absolute().left(Math.round(x - L / 2)).top(Math.round(y - L / 2)).size(L).rounded_full().border(2).border_color(on ? t.accent : "#4c3f7a").bg(on ? t.raised : t.background)
         .items_center().justify_center().gap(2).cursor_pointer().on_click((_e, cx) => this.select(m.address, cx))
-        .child(dot(col, 9)).child(div().text_size(compact ? 13 : 15).font_semibold().text_color(t.foreground).child("lead")).when(!compact, (e) => e.child(div().font_family(mono).text_size(10.5).text_color(t.dim).child(m.model + " · " + m.effort))).child(div().text_size(11).text_color(col).child(statusWord(m.status)));
+        .child(dot(col, 9)).child(div().text_size(compact ? 13 : 15).font_semibold().text_color(t.foreground).child("lead")).when(!compact, (e) => e.child(div().font_family(mono).text_size(10.5).text_color(t.dim).child(m.model + " · " + m.effort))).child(div().text_size(11).text_color(col).child(this.statusText(m)));
       if (compact && !helpers.includes(m)) return h_flex().id("n-" + m.address).absolute().left(Math.round(x - 56)).top(Math.round(y - 15)).w(112).h(30).px(10).gap(6).items_center().rounded_full().border(1).border_color(on ? t.accent : t.border).bg(on ? t.raised : t.background).cursor_pointer()
-        .tooltip(m.name + " · " + statusWord(m.status) + " · " + m.model + " · " + m.effort).on_click((_e, cx) => this.select(m.address, cx))
+        .tooltip(m.name + " · " + this.statusText(m) + (this.longRun(m) ? ": " + this.longRun(m).what : "") + " · " + m.model + " · " + m.effort).on_click((_e, cx) => this.select(m.address, cx))
         .child(dot(col, 8)).child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(m.name));
       if (helpers.includes(m)) return h_flex().id("n-" + m.address).absolute().left(Math.round(x - 60)).top(Math.round(y - 14)).h(28).px(10).gap(6).items_center().rounded_full().border(1).border_dashed().border_color("#4a4f57").bg(t.background).cursor_pointer()
         .tooltip(m.name + ": helper · " + m.model + " · " + m.effort).on_click((_e, cx) => this.select(m.address, cx))
         .child(dot(col, 6)).child(div().text_size(11.5).text_color(t.muted).child(m.name)).child(div().text_size(11).text_color(t.dim).child(m.life === "short" ? "short-lived" : "long-lived"));
       return v_flex().id("n-" + m.address).absolute().left(Math.round(x - 80)).top(Math.round(y - 22)).w(160).py(6).px(10).rounded(14).border(1).border_color(on ? t.accent : t.border).bg(on ? t.raised : t.background).shadow_lg().cursor_pointer()
-        .tooltip(m.name + " · " + m.role + (m.task ? " · " + m.task : "") + " · model and effort " + PICKED(m.picked))
+        .tooltip(m.name + " · " + m.role + (this.longRun(m) ? " · " + this.longRun(m).label + ": " + this.longRun(m).what + " (messages to it wait until this ends)" : "") + (m.task ? " · " + m.task : "") + " · model and effort " + PICKED(m.picked))
         .on_click((_e, cx) => this.select(m.address, cx))
-        .child(h_flex().gap(7).items_center().child(dot(col, 9)).child(div().text_size(13).font_semibold().text_color(t.foreground).child(m.name)).child(div().flex_1().truncate().text_size(11).text_color(col).child(statusWord(m.status))))
+        .child(h_flex().gap(7).items_center().child(dot(col, 9)).child(div().text_size(13).font_semibold().text_color(t.foreground).child(m.name)).child(div().flex_1().truncate().text_size(11).text_color(col).child(this.statusText(m))))
         .child(div().pl(16).truncate().font_family(mono).text_size(10.5).text_color(t.dim).child(m.model + " · " + m.effort));
     };
     return div().id("graph").size_full().relative().overflow_hidden()
       .on_size_change((s, cx) => { const z = Number(settings().zoom) || 1; const w = s.width / z, h = s.height / z; if (Math.abs(w - this.size.width) > 2 || Math.abs(h - this.size.height) > 2) { this.size = { width: w, height: h }; cx.notify(); } })
       // Counts are drawn last so a node never hides one, even where a small panel leaves them no clear spot.
       .children(layers).children(ms.map(node)).children(chips)
+      // Under an idle lead: who it is waiting on, as a label outside the circle (the circle only says "waiting").
+      .children(ms.filter((m) => this.waitingOn(m).length).map((m) => { const [x, y] = pos.get(m.name) ?? [cx0, cy0]; const w = this.waitingOn(m);
+        return h_flex().id("wait-" + m.address).absolute().left(Math.round(x - 160)).top(Math.round(y + L / 2 + 8)).w(320).justify_center()
+          .child(h_flex().id("wait-p-" + m.address).max_w(320).h(22).px(10).gap(6).items_center().rounded_full().border(1).border_color(t.border).bg(t.surface)
+            .tooltip("The lead is idle while these members work: " + w.join(", "))
+            .child(div().flex_none().text_size(11).text_color(t.dim).child("waiting on"))
+            .child(div().min_w(0).truncate().text_size(11).font_semibold().text_color(t.foreground).child(w.length > 3 ? w.slice(0, 3).join(", ") + " +" + (w.length - 3) : w.join(", ")))); }))
       .when(!ms.length, (e) => e.child(v_flex().size_full().px(24).items_center().justify_center().gap(6).child(div().text_center().text_size(14).text_color(t.foreground).child("This team has no live sessions"))
         .child(div().max_w(420).text_center().text_size(12.5).line_height(1.5).text_color(t.dim).child(this.resumeMsg || this.releadErr || (this.resumable(ms).length ? "Herdr restarted or the team was stopped. Resume brings every member back into its own conversation, where it left off." : "Its lead has ended. Start it again to pick the team back up; the team's log stays.")))
         .child(h_flex().pt(6).gap(8)
@@ -338,7 +516,7 @@ export class Coord extends View {
         .children(L.map((e, i) => v_flex().id("le-" + i).py(9).px(10).gap(4).rounded(8).hover((h) => h.bg(t.hover)).cursor_pointer()
           .on_click((_e, cx) => { const m = ms.find((x) => x.name === (e.from === "you" ? e.to : e.from)); if (m) this.select(m.address, cx); })
           .child(h_flex().flex_wrap().gap(6).items_center().text_size(11.5)
-            .child(div().font_semibold().text_color(who(e.from)).child(e.from)).child(div().text_color(t.dim).child(e.kind === "start" ? "started" : e.kind === "reuse" ? "gave the next task to" : e.kind === "stop" ? "stopped" : "→"))
+            .child(div().font_semibold().text_color(who(e.from)).child(e.from)).child(div().text_color(t.dim).child({ start: "started", reuse: "gave the next task to", stop: "stopped", resume: "resumed", watch: "→", task: "· board ·", ask: "asked", answer: "answered", hold: "held for after the reset ·", fyi: "FYI →", perms: "changed permissions ·" }[e.kind] ?? "→"))
             .when(e.route?.choice === "lead" || e.route?.choice === "unsure", (x) => x.child(div().text_color(PURPLE).child("lead →")))
             .child(div().text_color(who(e.to)).child(e.to)).child(div().flex_1()).child(div().font_family(mono).text_color(t.dim).child(hhmm(e.t))))
           .when(Boolean(e.text), (x) => x.child(div().text_size(12.5).line_height(1.45).text_color(t.muted).child(e.kind === "start" ? e.text + " (" + e.model + ", " + e.effort + ")" : e.text)))
@@ -407,17 +585,19 @@ export class Coord extends View {
     // The card's header belongs to the shown team. With no team there is none: the empty state says what to do.
     const header = !team ? null : h_flex().flex_wrap().py(12).px(16).gap_x(12).gap_y(8).items_center().border_b(1).border_color(t.border)
       .child(v_flex().flex_1().min_w(160).gap(3)
-        .child(h_flex().min_w(0).gap(10).items_end().child(div().flex_shrink_1().min_w(0).truncate().text_size(16).font_semibold().text_color(t.foreground).child(team.name ?? id)).child(div().flex_none().text_size(12).text_color(t.dim).child(ms.length + (ms.length === 1 ? " session" : " sessions"))))
+        .child(h_flex().min_w(0).gap(10).items_end().child(div().flex_shrink_1().min_w(0).truncate().text_size(16).font_semibold().text_color(t.foreground).child(team.name ?? id)).child(div().flex_none().text_size(12).text_color(t.dim).child(ms.length + (ms.length === 1 ? " session" : " sessions")))
+          .when(this.holds.length > 0, (e) => e.child(div().id("held-n").flex_none().text_size(12).text_color(t.blocked).tooltip("Held until the 5-hour usage limit resets, then sent by the watchdog: " + this.holds.map((h) => h.id + " " + h.cmd + " " + (h.args[0] || "")).join(", ")).child("· " + this.holds.length + " held until the limit resets"))))
         .when(Boolean(team?.goal), (e) => e.child(div().truncate().text_size(12.5).text_color(t.muted).child(team.goal))))
       .when(Boolean(team), (e) => e.child(h_flex().flex_wrap().gap(6)
         // Some members ended (Herdr restarted, or they were stopped with the team): bring them all back at once.
         .when(ms.length > 0 && this.resumable(ms).length > 0, (e) => e.child(div().id("resume-h").tooltip("Back into their own conversations: " + this.resumable(ms).join(", "))
           .child(btn(t, "rs", this.resuming ? "Resuming…" : "Resume " + this.resumable(ms).length + (this.resumable(ms).length === 1 ? " member" : " members"), (_e, cx) => this.resume(cx), "primary"))))
+        .when(this.questions.length > 0, (e) => e.child(btn(t, "qs", "Questions (" + this.questions.length + ")", (_e, cx) => { this.panel = this.panel === "questions" ? null : "questions"; cx.notify(); }, "amber")))
         .child(btn(t, "ck", "Check in", () => { const l = ms.find((m) => m.role === "lead"); if (l) send(l.address, "Check in with every worker and tell me where things stand."); }))
-        .child(btn(t, "ng", "New goal", (_e, cx) => { const l = ms.find((m) => m.role === "lead"); if (l) this.select(l.address, cx, true); }))
-        .child(btn(t, "ps", "Pause", () => { const l = ms.find((m) => m.role === "lead"); if (l) send(l.address, "Pause the team: ask every worker to stop after its current step and wait."); }))
         .child(btn(t, "am", "Add member", (_e, cx) => { this.adding = this.adding ? false : true; cx.notify(); }))
-        .child(div().id("stop-h").tooltip("Ends every session. Resume team brings them back where they left off.").child(btn(t, "sp", "Stop team", () => { for (const m of ms) hc(["kill", m.address]); })))))
+        .child(btn(t, "pm", "Permissions", (_e, cx) => { if (this.panel === "perms") { this.panel = null; cx.notify(); } else { this.panel = "perms"; this.loadPerms(cx); } }))
+        // Less used: New goal, Pause and Stop team open from here as a row under the header.
+        .child(iconBtn(t, "more", div().text_size(15).child("⋯"), "More: new goal, pause, stop team", (_e, cx) => { this.panel = this.panel === "more" ? null : "more"; cx.notify(); }))))
       // New team lives on the sidebar's + next to Coordination; with the sidebar folded it's offered here.
       .when(railFolded(), (e) => e.child(iconBtn(t, "nt", ICON("plus"), "New team", toggleForm)));
     const form = this.creating ? v_flex().p(16).gap(10).border_b(1).border_color(t.border)
@@ -445,7 +625,15 @@ export class Coord extends View {
 
     const main = v_flex().flex_1().min_w(280).h_full().rounded(12).border(1).border_color(t.border).bg(t.surface).overflow_hidden()
       .when(Boolean(header), (e) => e.child(header)).when(Boolean(form), (e) => e.child(form)).when(Boolean(addForm), (e) => e.child(addForm))
-      .child(div().flex_1().min_h(0).relative().child(team ? this.graph(t, ms) : v_flex().size_full().px(24).items_center().justify_center().gap(10)
+      .when(Boolean(team && this.panel && this.panel !== "questions" && this.panel !== "perms"), (e) => e.child(this.panelView(t)))
+      // Graph or Board: the team's main area switches between the two; the log stays in the right sidebar.
+      .when(Boolean(team), (e) => e.child(h_flex().py(6).px(14).gap(8).items_center().border_b(1).border_color(t.border)
+        .child(h_flex().p(2).gap(2).rounded(8).border(1).border_color(t.border).bg(t.background)
+          .children([["graph", "Graph"], ["board", "Board" + ((this.board?.tasks || []).filter((x) => x.status !== "done").length ? " (" + (this.board.tasks.filter((x) => x.status !== "done").length) + ")" : "")]].map(([k, label]) =>
+            div().id("tab-" + k).h(24).px(12).rounded(6).flex().items_center().text_size(12).cursor_pointer()
+              .when(this.tab === k, (x) => x.bg(t.raised).font_semibold().text_color(t.foreground)).when(this.tab !== k, (x) => x.text_color(t.dim).hover((h) => h.text_color(t.foreground)))
+              .on_click((_e, cx) => { this.tab = k; setS("coordTab", k); if (this.panel === "questions" || this.panel === "perms") this.panel = null; cx.notify(); }).child(label))))))
+      .child(div().flex_1().min_h(0).relative().child(team && (this.panel === "questions" || this.panel === "perms") ? this.panelView(t) : team && this.tab === "board" ? this.boardView(t, ms) : team ? this.graph(t, ms) : v_flex().size_full().px(24).items_center().justify_center().gap(10)
         .child(svg(ICON("coord")).size(22).text_color(t.accent))
         .child(div().text_center().text_size(15).text_color(t.foreground).child("No teams yet"))
         .child(div().max_w(380).text_center().text_size(12.5).line_height(1.5).text_color(t.dim).child("A team is a lead session that plans the work and runs long-lived workers. You talk to the lead; the graph here shows who is messaging whom."))
