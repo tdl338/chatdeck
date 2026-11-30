@@ -2,7 +2,7 @@
 // folding sections with their agents (newest update first), unread counts and drafts.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { spaces, terminals, theme, run, exec, checking, settings, openOverlay, readTextFile, writeTextFile, setAgentOrder } from "herdr";
+import { spaces, terminals, theme, run, exec, checking, settings, openOverlay, readTextFile, writeTextFile, setAgentOrder, pickFolder } from "herdr";
 import { S, setS, patchS, convos, currentAddress, openConvo, openCoord, statusColor, statusWord, dot, ago, iconBtn, ICON, viewOf, railFolded, toggleRail, setRailFolded, BIN, DATA, readJson, isCoord, CLAUDE, encodeCwd, transcriptPath, isPast, openPast, btn } from "./common.js";
 
 const ROW = 44;
@@ -91,6 +91,13 @@ export class Rail extends View {
   }
 
   // Right-click on a conversation (running or ended): open, resume, archive, delete.
+  // A new space starts where you choose: a folder picker first; cancelling it makes nothing.
+  newSpace(cx) {
+    cx.spawn(async () => {
+      const folder = await pickFolder({ prompt: "Start the space here" }).catch(() => null);
+      if (folder) run("space.new", { folder });
+    });
+  }
   menu(spec) { openOverlay({ mod: "chatdeck", props: { part: "rowmenu", ...spec }, kind: "popup", width: 250, height: 200 }); }
 
   pastRow(t, it, cur, archived) {
@@ -207,7 +214,7 @@ export class Rail extends View {
         .when(arranging, (e) => e.bg(t.accent).text_color("#ffffff")).when(!arranging, (e) => e.text_color(t.dim).hover((h) => h.bg(t.hover)))
         .on_click((_e, cx) => { this.arranging = !arranging; this.drag = null; cx.notify(); })
         .child(arranging ? "Done" : "Rearrange"))
-      .child(iconBtn(t, "new-space", ICON("plus"), "New space", () => run("space.new")));
+      .child(iconBtn(t, "new-space", ICON("plus"), "New space: choose its folder", (_e, cx) => this.newSpace(cx)));
 
     const teamRows = this.teams.map((tm) => {
       const n = this.teamUnread(tm);
@@ -239,7 +246,9 @@ export class Rail extends View {
           .on_mouse_down("left", (ev, cx) => { cx.stop_propagation(); this.drag = { id: s.id, from: si, over: si, y0: ev.position.y }; cx.notify(); })
           .child(svg(ICON("grip")).w(10).h(14))))
         .child(h_flex().id("sph-" + s.id).flex_1().min_w(0).h(ROW).pl(arranging ? 0 : 8).gap(8).items_center().rounded(8).cursor_pointer().hover((h) => h.bg(t.hover))
+          .tooltip((s.folder || s.name) + " · right-click to rename or delete")
           .on_click(() => patchS("open", s.id, !isOpen))
+          .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.menu({ kind: "space", space: s.id, name: s.name, live: mine.length }); })
           .child(svg(ICON(isOpen && !arranging ? "chevron-down" : "chevron")).size(12).flex_none().text_color(t.dim))
           .child(v_flex().flex_1().min_w(0)
             .child(div().truncate().text_size(13.5).font_semibold().text_color(t.foreground).child(s.name))
