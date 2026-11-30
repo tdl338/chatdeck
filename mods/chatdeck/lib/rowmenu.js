@@ -2,7 +2,7 @@
 // Archiving or deleting a running one closes its tab first (that ends the agent), so both ask before doing it.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, props, closeOverlay, run, terminals, checking } from "herdr";
+import { theme, props, closeOverlay, run, terminals, spaces, checking } from "herdr";
 import { S, setS, btn, ICON, openConvo, openPast, resumePast, archivePast, deletePast, transcriptPath, convos } from "./common.js";
 
 export class RowMenu extends View {
@@ -16,6 +16,7 @@ export class RowMenu extends View {
   }
   currentName() {
     const p = this.p;
+    if (p.kind === "space") return spaces().find((s) => s.id === p.space)?.name ?? p.name ?? "";
     if (p.kind === "live") return convos().find((c) => c.address === p.addr)?.task ?? "";
     return S("sessSpace", {})[p.item?.session]?.task || p.item?.title || "";
   }
@@ -24,7 +25,8 @@ export class RowMenu extends View {
     const name = this.nameIn.value().trim();
     const p = this.p;
     if (name === this.currentName()) { this.close(); return; } // unchanged: don't pin the shown name as a fixed one
-    if (p.kind === "live") {
+    if (p.kind === "space") run("space.rename", { id: p.space, name });
+    else if (p.kind === "live") {
       const tab = convos().find((c) => c.address === p.addr)?.tab;
       if (tab) run("tab.rename", { id: tab, name });
     } else if (p.item?.session) {
@@ -65,17 +67,35 @@ export class RowMenu extends View {
       this.close();
     });
   }
+  // A space: start a conversation in it, rename it, or delete it (which ends its running terminals).
+  spaceMenu(t, box) {
+    const p = this.p;
+    if (this.ask === "space") {
+      const n = p.live || 0;
+      const text = "Delete the space \"" + this.currentName() + "\"?" + (n ? " Its " + (n === 1 ? "running conversation stops" : n + " running conversations stop") + "." : "") + " Chat logs are kept, and search still finds them.";
+      return box.child(div().px(8).pt(6).pb(4).text_size(12.5).line_height(1.4).text_color(t.foreground).child(text))
+        .child(h_flex().px(6).pb(6).pt(2).gap(6).justify_end()
+          .child(btn(t, "sp-no", "Cancel", () => this.close()))
+          .child(btn(t, "sp-yes", "Delete", () => { run("space.close", { id: p.space, confirmed: true }); this.close(); }, "amber")));
+    }
+    return box
+      .child(this.item(t, "sp-new", "plus", "New conversation", () => { run("tab.new", { space: p.space, argv: ["claude"] }); this.close(); }))
+      .child(this.item(t, "sp-rename", "edit", "Rename…", (cx) => { this.renaming = true; this.nameIn.set_value(this.currentName()); this.nameIn.focus?.(); cx.notify(); }))
+      .child(div().h(1).mx(6).my(2).bg(t.border))
+      .child(this.item(t, "sp-del", "trash", "Delete space…", (cx) => { this.ask = "space"; cx.notify(); }, true));
+  }
   render(cx) {
     const t = theme();
     const p = this.p, live = p.kind === "live";
     const archived = !live && !!S("archived", {})[p.item?.session];
     const box = v_flex().id("rowmenu").w_full().p(4).gap(2).bg(t.popover ?? t.surface);
     if (this.busy) return box.child(div().px(10).py(8).text_size(13).text_color(t.muted).child(this.busy));
-    if (this.renaming) return box.child(div().px(8).pt(6).pb(4).text_size(12.5).text_color(t.foreground).child("Rename this conversation"))
+    if (this.renaming) return box.child(div().px(8).pt(6).pb(4).text_size(12.5).text_color(t.foreground).child(p.kind === "space" ? "Rename this space" : "Rename this conversation"))
       .child(div().mx(6).py(4).px(8).rounded(7).border(1).border_color(t.border).bg(t.background).text_size(13).child(Input.new(this.nameIn)))
       .child(h_flex().px(6).pb(6).pt(4).gap(6).justify_end()
         .child(btn(t, "rn-no", "Cancel", () => this.close()))
         .child(btn(t, "rn-yes", "Rename", () => this.rename(), "primary")));
+    if (p.kind === "space") return this.spaceMenu(t, box);
     if (this.ask) {
       const del = this.ask === "delete";
       const text = live
