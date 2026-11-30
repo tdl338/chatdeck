@@ -222,6 +222,7 @@ export class Rail extends View {
       const mem = teamMembers.filter((m) => m.labels.team === tm.id);
       return h_flex().id("team-" + tm.id).flex_none().h(34).pl(32).pr(8).gap(6).items_center().rounded(8).cursor_pointer().when(on, (e) => e.bg(t.raised)).hover((h) => h.bg(t.hover))
         .on_click(() => openCoord(tm.id))
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.menu({ kind: "team", team: tm.id, name: tm.name || tm.id, live: mem.length }); })
         .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(on ? t.foreground : t.muted).child(tm.name || tm.id))
         .child(h_flex().gap(3).children(mem.slice(0, 5).map((m) => dot(statusColor(t, m.status), 7))))
         .when(n > 0, (e) => e.child(div().id("tu-" + tm.id).min_w(22).h(20).px(6).rounded(10).bg(t.accent).text_color("#ffffff").text_size(11).font_semibold().flex().items_center().justify_center()

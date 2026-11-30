@@ -24,12 +24,14 @@
 //   team questions [--all] | team answer <id> "<answer>"
 //   team perms [--apply <rule,...>] [--remove <rule,...>]   permission rules proposed from what members ran
 //   team watch                        make sure the team's watchdog runs
+//   team delete --team <id> [--force] stop its sessions and watchdog; its files move to chatdeck-data/trash/teams
+//   team rename --team <id> "<name>"
 //   team reload [<name>...] [--force] restart members in their own conversations (picks up the task-board gate)
 //   team ls | team log [--json] | team digest [--since <iso>] [--write]
 //
 // The team comes from --team, $CHATDECK_TEAM, or the calling terminal's team label.
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -226,7 +228,32 @@ async function main() {
   if (cmd === 'teams') {
     let ids = []
     try { ids = readdirSync(ROOT) } catch {}
-    out(ids.map((id) => ({ id, ...(teamInfo(id) || {}) })))
+    out(ids.map((id) => ({ id, name: id, ...(teamInfo(id) || {}) })))
+    return
+  }
+  // Delete a team: stop its sessions (only with --force when any run) and its watchdog, and move its folder
+  // (log, board, questions) to chatdeck-data/trash/teams, so it can still be recovered by hand.
+  if (cmd === 'delete') {
+    const id = explicitTeam || argv.shift()
+    if (!id || !existsSync(dirOf(id))) fail('no team ' + (id || '') + ': give --team <id>')
+    const force = has('--force')
+    const live = membersDetailed(id)
+    if (live.length && !force) fail(id + ' still has ' + live.length + ' running session(s): ' + live.map(nameOf).join(', ') + '. Add --force to stop them and delete the team.')
+    for (const m of live) hc(['kill', m.address])
+    const wname = (id + '-watch').toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 32)
+    hc(['kill', wname])
+    const dest = join(HOME, 'chatdeck-data', 'trash', 'teams', id + '-' + now().replace(/[:.]/g, '-'))
+    mkdirSync(join(HOME, 'chatdeck-data', 'trash', 'teams'), { recursive: true })
+    renameSync(dirOf(id), dest)
+    out({ deleted: id, stopped: live.map(nameOf), movedTo: dest })
+    return
+  }
+  if (cmd === 'rename') {
+    const id = explicitTeam; const name = argv.join(' ').trim()
+    const info = id && teamInfo(id)
+    if (!info || !name) fail('rename needs --team <id> and a new name')
+    info.name = name; writeFileSync(join(dirOf(id), 'team.json'), JSON.stringify(info, null, 2))
+    out({ renamed: id, name })
     return
   }
   if (cmd === 'new') {

@@ -2,8 +2,8 @@
 // Archiving or deleting a running one closes its tab first (that ends the agent), so both ask before doing it.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, props, closeOverlay, run, terminals, spaces, checking } from "herdr";
-import { S, setS, btn, ICON, openConvo, openPast, resumePast, archivePast, deletePast, transcriptPath, convos } from "./common.js";
+import { theme, props, closeOverlay, run, terminals, spaces, checking, exec } from "herdr";
+import { S, setS, BIN, openCoord, btn, ICON, openConvo, openPast, resumePast, archivePast, deletePast, transcriptPath, convos } from "./common.js";
 
 export class RowMenu extends View {
   init() {
@@ -17,6 +17,7 @@ export class RowMenu extends View {
   currentName() {
     const p = this.p;
     if (p.kind === "space") return spaces().find((s) => s.id === p.space)?.name ?? p.name ?? "";
+    if (p.kind === "team") return p.name ?? "";
     if (p.kind === "live") return convos().find((c) => c.address === p.addr)?.task ?? "";
     return S("sessSpace", {})[p.item?.session]?.task || p.item?.title || "";
   }
@@ -25,7 +26,8 @@ export class RowMenu extends View {
     const name = this.nameIn.value().trim();
     const p = this.p;
     if (name === this.currentName()) { this.close(); return; } // unchanged: don't pin the shown name as a fixed one
-    if (p.kind === "space") run("space.rename", { id: p.space, name });
+    if (p.kind === "team") { if (name) exec("node", [BIN() + "/team.mjs", "rename", name, "--team", p.team]).catch(() => {}); }
+    else if (p.kind === "space") run("space.rename", { id: p.space, name });
     else if (p.kind === "live") {
       const tab = convos().find((c) => c.address === p.addr)?.tab;
       if (tab) run("tab.rename", { id: tab, name });
@@ -84,18 +86,35 @@ export class RowMenu extends View {
       .child(div().h(1).mx(6).my(2).bg(t.border))
       .child(this.item(t, "sp-del", "trash", "Delete space…", (cx) => { this.ask = "space"; cx.notify(); }, true));
   }
+  // A Coordination team: open it, rename it, or delete it (stops its sessions; its files go to chatdeck-data/trash/teams).
+  teamMenu(t, box) {
+    const p = this.p;
+    if (this.ask === "team") {
+      const n = p.live || 0;
+      return box.child(div().px(8).pt(6).pb(4).text_size(12.5).line_height(1.4).text_color(t.foreground).child("Delete the team \"" + this.currentName() + "\"?" + (n ? " Its " + (n === 1 ? "running session stops" : n + " running sessions stop") + "." : "") + " Its log, board and questions move to chatdeck-data\\trash."))
+        .child(h_flex().px(6).pb(6).pt(2).gap(6).justify_end()
+          .child(btn(t, "tm-no", "Cancel", () => this.close()))
+          .child(btn(t, "tm-yes", "Delete", (_e, cx) => { this.busy = "Deleting…"; cx.notify(); cx.spawn(async () => { await exec("node", [BIN() + "/team.mjs", "delete", "--team", p.team, "--force"], { timeout: 60000 }).catch(() => {}); if (S("team", null) === p.team) setS("team", null); this.close(); }); }, "amber")));
+    }
+    return box
+      .child(this.item(t, "tm-open", "coord", "Open", () => { openCoord(p.team); this.close(); }))
+      .child(this.item(t, "tm-rename", "edit", "Rename…", (cx) => { this.renaming = true; this.nameIn.set_value(this.currentName()); this.nameIn.focus?.(); cx.notify(); }))
+      .child(div().h(1).mx(6).my(2).bg(t.border))
+      .child(this.item(t, "tm-del", "trash", "Delete team…", (cx) => { this.ask = "team"; cx.notify(); }, true));
+  }
   render(cx) {
     const t = theme();
     const p = this.p, live = p.kind === "live";
     const archived = !live && !!S("archived", {})[p.item?.session];
     const box = v_flex().id("rowmenu").w_full().p(4).gap(2).bg(t.popover ?? t.surface);
     if (this.busy) return box.child(div().px(10).py(8).text_size(13).text_color(t.muted).child(this.busy));
-    if (this.renaming) return box.child(div().px(8).pt(6).pb(4).text_size(12.5).text_color(t.foreground).child(p.kind === "space" ? "Rename this space" : "Rename this conversation"))
+    if (this.renaming) return box.child(div().px(8).pt(6).pb(4).text_size(12.5).text_color(t.foreground).child(p.kind === "space" ? "Rename this space" : p.kind === "team" ? "Rename this team" : "Rename this conversation"))
       .child(div().mx(6).py(4).px(8).rounded(7).border(1).border_color(t.border).bg(t.background).text_size(13).child(Input.new(this.nameIn)))
       .child(h_flex().px(6).pb(6).pt(4).gap(6).justify_end()
         .child(btn(t, "rn-no", "Cancel", () => this.close()))
         .child(btn(t, "rn-yes", "Rename", () => this.rename(), "primary")));
     if (p.kind === "space") return this.spaceMenu(t, box);
+    if (p.kind === "team") return this.teamMenu(t, box);
     if (this.ask) {
       const del = this.ask === "delete";
       const text = live

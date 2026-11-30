@@ -24,6 +24,7 @@
 - **`team send --fyi`:** a message that needs no reply, delivered with the recipient's next real message.
 - **Long commands:** `team ls` and the graph show a member stuck in one long command ("running 6m").
 - **An idle lead** shows who it's waiting on, in a label under its circle.
+- **Delete or rename a team:** from the ⋯ row or by right-clicking it in the sidebar (`team delete`, `team rename`). Its files move to `chatdeck-data/trash/teams`.
 - **Cleaner header:** Questions, Check in, Add member and Permissions, with New goal, Pause and Stop team under ⋯. Questions and Permissions take the place of the graph while open.
 
 - First public version: the Chatdeck layout, the `chatdeck` and `chatdeck-toast` mods, Coordination teams, and an installer.
