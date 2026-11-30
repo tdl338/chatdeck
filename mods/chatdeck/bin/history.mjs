@@ -44,7 +44,7 @@ function scan(path, st) {
         if (!first && o.type === 'user' && !o.isMeta && !o.isSidechain && o.message) {
           const c = o.message.content
           if (Array.isArray(c) && c.some((x) => x && x.type === 'tool_result')) continue
-          let t = textOf(c).trim()
+          let t = textOf(c).replace(/<\/?pasted_content(?:\s+id="[^"]*")?\s*>/g, '').trim()
           if (!t || /^<(command|local-command|system-reminder|bash-|task-notification)/.test(t)) continue
           t = t.replace(/<\/?(?:hc|team-message)\b[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
           if (t) first = t.slice(0, 160)

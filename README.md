@@ -6,7 +6,7 @@ A chat-first layout for [Herdr](https://herdr.dev). Claude Code conversations re
 - **Views:** Chat, Split (chat beside the terminal) or Terminal.
 - **Chat:** finished turns fold into one-line summaries, and compactions show as a single line you can open.
 - **Status bar:** model, context and usage limits.
-- **Coordination:** teams of agents (a lead plus workers), with a "While you were away" digest.
+- **Coordination:** teams of agents (a lead plus workers), with a "While you were away" digest. Members work from a shared task board, the lead collects questions only you can answer, and a watchdog keeps the team moving through idle stretches and usage limits.
 
 ![A Chatdeck team in Coordination: the lead in the middle, workers around it, and the messages between them](preview.png)
 
