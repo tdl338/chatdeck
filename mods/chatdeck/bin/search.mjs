@@ -45,7 +45,7 @@ for (const f of files) {
     const c = o.message && o.message.content
     if (Array.isArray(c) && c.some((x) => x && x.type === 'tool_result')) continue
     // Relayed messages arrive wrapped in <hc from="…"> or <team-message …>: search and show what they say.
-    const t = textOf(c).replace(/<\/?(?:hc|team-message)\b[^>]*>/g, ' ').replace(/\*\*|`/g, '')
+    const t = textOf(c).replace(/<\/?(?:hc|team-message|pasted_content)\b[^>]*>/g, ' ').replace(/\*\*|`/g, '')
     const i = t.toLowerCase().indexOf(q)
     if (i < 0 || /^<(command|local-command|system-reminder)/.test(t)) continue
     const start = Math.max(0, i - 60)

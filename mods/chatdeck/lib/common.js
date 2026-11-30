@@ -339,7 +339,7 @@ export function parseRelay(text) {
     if (prev && prev.kind === "team" && !prev.note && s.length < 400) prev.note = s;
     else out.push(viaFrom ? { kind: "hc", from: viaFrom, body: s } : { kind: "text", body: s });
   };
-  const re = /<(hc|team-message)((?:\s+[\w-]+="[^"]*")*)\s*>([\s\S]*?)<\/\1>/g;
+  const re = /<(hc|team-message|team-fyi)((?:\s+[\w-]+="[^"]*")*)\s*>([\s\S]*?)<\/\1>/g;
   const walk = (s, viaFrom) => {
     let last = 0, m;
     re.lastIndex = 0;
@@ -347,7 +347,8 @@ export function parseRelay(text) {
     for (m of found) {
       addText(s.slice(last, m.index), viaFrom);
       const a = attrs(m[2]);
-      if (m[1] === "team-message") out.push({ kind: "team", from: a.from || viaFrom || null, to: a.to || null, urgent: a.urgent === "true", body: m[3].trim() });
+      if (m[1] === "team-fyi") out.push({ kind: "fyi", from: null, body: m[3].replace(/^For your information, no reply needed:\s*/, "").trim() });
+      else if (m[1] === "team-message") out.push({ kind: "team", from: a.from || viaFrom || null, to: a.to || null, urgent: a.urgent === "true", body: m[3].trim() });
       else if (/<team-message\b/.test(m[3])) walk(m[3], a.from || "herdr");
       else out.push({ kind: "hc", from: a.from || null, body: m[3].trim() });
       last = m.index + m[0].length;

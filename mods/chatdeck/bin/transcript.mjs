@@ -69,7 +69,9 @@ function detailOf(name, input) {
 const SKIP = new Set(['Poll'])
 
 // ---- what's been worked out so far: kept between runs when there's a cache folder ----
-const VERSION = 2
+const VERSION = 3
+// Text pasted into Claude Code (hc send pastes every message) is stored wrapped in <pasted_content id="x"> tags.
+const unwrapPasted = (s) => String(s || '').replace(/<\/?pasted_content(?:\s+id="[^"]*")?\s*>/g, '').trim()
 const KEEP = Math.max(turnsWanted, 60) // turns kept in the cache (a turn starts at a person's message)
 const fresh = () => ({ v: VERSION, offset: 0, head: '', tail: '', keep: KEEP, trimmed: false, total: 0,
   meta: { session: null, cwd: null, branch: null, model: null, title: null, compactions: 0, updated: null }, items: [] })
@@ -108,6 +110,12 @@ function feed(o) {
   if (o.type === 'system' && (o.subtype === 'compact_boundary' || /compact/i.test(o.subtype || ''))) { m.compactions++; const cm = o.compactMetadata || {}; add({ k: 'compact', id: o.uuid, ts: o.timestamp, trigger: cm.trigger || null, pre: cm.preTokens || null, post: cm.postTokens || null, summary: null }); return }
   if (o.type === 'file-history-snapshot') { add({ k: 'checkpoint', ts: o.timestamp || m.updated, id: o.messageId || o.snapshot?.messageId || null }); return }
   if (o.isSidechain) return
+  // A message that arrived while the agent was working: Claude Code hands it over between tool calls.
+  if (o.type === 'attachment' && o.attachment && o.attachment.type === 'queued_command' && o.attachment.commandMode !== 'bash') {
+    const text = unwrapPasted(typeof o.attachment.prompt === 'string' ? o.attachment.prompt : textOf(o.attachment.prompt))
+    if (text && !/^<(local-command|system-reminder|bash-|task-notification)/.test(text)) add({ k: 'user', id: o.uuid, ts: o.timestamp || o.attachment.timestamp, text: clip(text, 6000), mid: true })
+    return
+  }
   if (o.type === 'user' && o.message) {
     const c = o.message.content
     if (Array.isArray(c) && c.some((x) => x && x.type === 'tool_result')) {
@@ -130,7 +138,7 @@ function feed(o) {
       else add({ k: 'compact', id: o.uuid, ts: o.timestamp, trigger: null, pre: null, post: null, summary: clip(s, 20000) })
       return
     }
-    const text = textOf(c).trim()
+    const text = unwrapPasted(textOf(c))
     if (!text) return
     const cmd = /<command-name>([^<]*)<\/command-name>/.exec(text)
     if (cmd) { add({ k: 'system', ts: o.timestamp, text: 'Ran ' + cmd[1].trim() }); return }

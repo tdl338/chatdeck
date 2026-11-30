@@ -395,8 +395,9 @@ export class Chat extends View {
       const relay = s.kind === "team" && s.to && who(s.to) !== me;
       return v_flex().id("rc-" + it.id + "-" + i).w_full().max_w(720).min_w(0).rounded(10).border(1).border_color(s.urgent ? t.blocked : t.border).bg(t.surface).overflow_hidden()
         .child(h_flex().px(14).py(8).gap(8).items_center().border_b(1).border_color(t.border)
-          .child(svg(ICON(s.kind === "team" ? "coord" : "terminal")).size(13).flex_none().text_color(t.muted))
-          .child(div().flex_shrink_1().min_w(0).truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(from + " → " + to))
+          .child(svg(ICON(s.kind === "hc" ? "terminal" : "coord")).size(13).flex_none().text_color(t.muted))
+          .child(div().flex_shrink_1().min_w(0).truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(s.kind === "fyi" ? "FYI for " + me : from + " → " + to))
+          .when(s.kind === "fyi", (e) => e.child(tag("no reply needed", t.dim)))
           .when(relay, (e) => e.child(tag("via you", t.accent)))
           .when(Boolean(s.urgent), (e) => e.child(tag("urgent", t.blocked)))
           .child(div().flex_1())
@@ -408,8 +409,9 @@ export class Chat extends View {
 
   // Your own words, shown exactly as typed (no Markdown) but selectable like the agent's replies.
   plainText(id, text) {
-    const esc = String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\r?\n/g, "<br>");
-    return TextView.html(id, esc).selectable(true);
+    // Markdown with every formatting character escaped: shown exactly as typed, and each line break kept as a hard break.
+    const esc = String(text ?? "").replace(/\r\n?/g, "\n").replace(/([\\`*_{}\[\]()#+\-.!|<>~&])/g, "\\$1").replace(/([^\n])\n(?!\n)/g, "$1  \n");
+    return TextView.markdown(id, esc).selectable(true);
   }
 
   userBubble(t, it, last) {
