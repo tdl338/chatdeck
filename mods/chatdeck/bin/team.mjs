@@ -11,6 +11,9 @@
 //   team send <to> "<message>" --now  lead only: stop its current turn and deliver the message at once
 //   team report "<message>"           tell your lead (done, stuck, a question)
 //   team stop <name>                  end a member (workers otherwise stay for the next task)
+//   team resume [<name>...] [--dry]   bring ended members back into their own conversations
+//                                     (after Herdr restarts, or "Stop team"); members ended
+//                                     with "team stop" and short-lived helpers stay ended
 //   team ls | team log [--json] | team digest [--since <iso>] [--write]
 //
 // The team comes from --team, $CHATDECK_TEAM, or the calling terminal's team label.
@@ -18,6 +21,7 @@ import { spawnSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
+import { randomUUID } from 'node:crypto'
 import { ask, jevOn, readChoice, readScore, EFFORT_RUBRIC, MODEL_CRITERIA } from './jev.mjs'
 
 const HOME = process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app')
@@ -112,18 +116,39 @@ function workerPrompt(id, info, name, role, task, lead) {
     SKILL_NOTE,
   ].join('\n\n')
 }
-function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive, parent, picked }) {
+// The Claude conversation a member's terminal last ran: the status-line bridge saves it per terminal
+// (it follows /clear), and members started since this version also carry it as a label.
+function sessionOf(address, labels) {
+  try { const j = JSON.parse(readFileSync(join(HOME, 'chatdeck-data', 'sessions', address + '.json'), 'utf8')); if (j.session_id) return j.session_id } catch {}
+  return labels['chatdeck.session'] || null
+}
+
+// Everyone the team has started, by name, from its log: the latest start wins; "team stop" marks them stopped.
+function formerMembers(id) {
+  const byName = new Map(), stopped = new Set()
+  for (const e of readLog(id)) {
+    if (e.kind === 'start' || e.kind === 'resume') { if (e.address) byName.set(e.to, { ...(byName.get(e.to) || {}), ...e }); stopped.delete(e.to) }
+    if (e.kind === 'stop') stopped.add(e.to)
+  }
+  return { byName, stopped }
+}
+
+function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive, parent, picked, resume, task }) {
+  const session = resume || randomUUID()
   const args = ['run', '--bg', '--name', (id + '-' + name).toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 32)]
   if (cwd) args.push('--cwd', cwd)
   args.push('--label', 'team=' + id, '--label', 'role=' + role, '--label', 'chatdeck.name=' + name, '--label', 'chatdeck.model=' + model, '--label', 'chatdeck.effort=' + effort)
   if (life) args.push('--label', 'life=' + life)
   if (picked) args.push('--label', 'chatdeck.picked=' + picked)
+  args.push('--label', 'chatdeck.session=' + session)
+  if (task) args.push('--label', 'chatdeck.task=' + task.slice(0, 200))
   if (outlive) args.push('--outlive-parent')
   if (parent) args.push('--parent', parent)
   // The lead answers to the person, not to whichever terminal ran "team new": no parent, so hc's notes about it aren't typed into that session.
   if (role === 'lead') args.push('--no-parent')
   // hc's own flags go before "--": everything after it is the program's argv.
-  args.push('--json', '--', 'claude', '--model', model, '--effort', effort, prompt)
+  // A known session id: "team resume" can always find this member's conversation again.
+  args.push('--json', '--', 'claude', resume ? '--resume' : '--session-id', session, '--model', model, '--effort', effort, prompt)
   const r = hc(args)
   let j = null
   try { j = JSON.parse(r.stdout) } catch {}
@@ -288,6 +313,59 @@ async function main() {
     else hc(['send', target.address, '<team-message from="' + myName + '">' + text + '</team-message>'])
     log(teamId, { kind: 'msg', from: myName, to, text, route })
     out({ sent: viaLead ? 'through lead' : 'direct', route })
+    return
+  }
+  // Bring ended members back, each into its own conversation, attached to the (live or resumed) lead.
+  if (cmd === 'resume') {
+    const dry = has('--dry')
+    // --old-lead: end a lead that was started fresh and bring back the previous lead's conversation instead.
+    const oldLead = has('--old-lead')
+    const info = teamInfo(teamId)
+    if (!info) fail('resume needs --team <id> of an existing team')
+    const only = argv.map((n) => n.toLowerCase())
+    const liveMs = membersDetailed(teamId)
+    const live = new Set(liveMs.map(nameOf))
+    const { byName, stopped } = formerMembers(teamId)
+    if (oldLead) {
+      const cur = liveMs.find((m) => m.labels.role === 'lead')
+      const prev = readLog(teamId).filter((e) => (e.kind === 'start' || e.kind === 'resume') && e.to === 'lead' && e.address && e.address !== (cur && cur.address)).pop()
+      if (!prev) fail('there is no earlier lead to bring back')
+      if (!dry && cur) { hc(['kill', cur.address]); for (let i = 0; i < 20 && (() => { const g = hcJson(['get', cur.address]); const x = g && (g.terminal || g); return x && x.state === 'live' })(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250) }
+      live.delete('lead')
+      byName.set('lead', prev)
+    }
+    const plan = [], skipped = []
+    for (const [name, e] of byName) {
+      if (only.length && !only.includes(name)) continue
+      if (live.has(name)) continue
+      if (stopped.has(name)) { if (only.length) skipped.push({ name, why: 'stopped with team stop' }); continue }
+      if (e.life === 'short' && !only.length) continue
+      const g = hcJson(['get', e.address]); const term = g && (g.terminal || g); const L = labelsOf(term)
+      const sid = sessionOf(e.address, L)
+      if (!sid) { skipped.push({ name, why: 'no saved conversation' }); continue }
+      plan.push({ name, role: L.role || e.role, life: L.life || e.life, model: L['chatdeck.model'] || e.model, effort: L['chatdeck.effort'] || e.effort, picked: L['chatdeck.picked'], task: L['chatdeck.task'] || e.text, sid, cwd: (term && term.cwd) || info.cwd })
+    }
+    if (dry) { out({ would: plan.map((p) => ({ name: p.name, role: p.role, model: p.model, effort: p.effort, session: p.sid })), skipped }); return }
+    if (!plan.length) { out({ resumed: [], skipped, note: 'nobody to resume' }); return }
+    plan.sort((a, b) => (b.role === 'lead') - (a.role === 'lead'))
+    const leadNow = oldLead ? null : liveMs.find((m) => m.labels.role === 'lead')
+    let lead = leadNow ? leadNow.address : null
+    const workers = plan.filter((p) => p.role !== 'lead').map((p) => p.name)
+    const resumed = []
+    for (const p of plan) {
+      const isLead = p.role === 'lead'
+      const note = isLead
+        ? 'Herdr restarted and the team was resumed. You are the lead again' + (workers.length ? '; these members are back in their own conversations: ' + workers.join(', ') : '') + '. Check where each one stands with "team ls" and carry on with the plan.'
+        : 'Herdr restarted and you were resumed in this conversation. Your lead is now ' + (lead || 'not running yet') + '. Carry on where you left off: finish what you were doing, then report with "team report".'
+      const s = spawnClaude({ id: teamId, name: p.name, role: p.role, life: isLead ? undefined : p.life, model: p.model, effort: p.effort, prompt: note, cwd: p.cwd, outlive: true, parent: isLead ? undefined : lead || undefined, picked: p.picked, resume: p.sid, task: isLead ? undefined : p.task })
+      if (!s.ok) { skipped.push({ name: p.name, why: s.raw.stderr.trim().slice(0, 200) }); continue }
+      if (isLead) { lead = s.address; info.lead = s.address; writeFileSync(join(dirOf(teamId), 'team.json'), JSON.stringify(info, null, 2)) }
+      log(teamId, { kind: 'resume', from: myName, to: p.name, address: s.address, role: p.role, life: p.life, model: p.model, effort: p.effort, text: 'resumed its conversation' })
+      resumed.push({ name: p.name, address: s.address })
+    }
+    // A lead that was already running hears who came back.
+    if (leadNow && resumed.length) hc(['send', leadNow.address, 'Resumed in their own conversations: ' + resumed.map((r) => r.name).join(', ') + '. They report to you; check where each one stands with "team ls".'])
+    out({ resumed, skipped })
     return
   }
   if (cmd === 'stop') {

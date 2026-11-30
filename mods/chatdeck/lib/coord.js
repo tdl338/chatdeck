@@ -122,6 +122,28 @@ export class Coord extends View {
       cx.notify();
     });
   }
+  // Members who ended (Herdr restarted, or Stop team) and can come back into their own conversations.
+  // Same rules as "team resume": the latest start per name; "team stop" keeps one ended; short helpers stay ended.
+  resumable(ms) {
+    const live = new Set(ms.map((m) => m.name)), last = new Map(), stopped = new Set();
+    for (const e of this.log) {
+      if ((e.kind === "start" || e.kind === "resume") && e.address) { last.set(e.to, e); stopped.delete(e.to); }
+      if (e.kind === "stop") stopped.add(e.to);
+    }
+    return [...last.entries()].filter(([n, e]) => !live.has(n) && !stopped.has(n) && e.life !== "short").map(([n]) => n);
+  }
+  resume(cx) {
+    const id = this.teamId();
+    if (!id || this.resuming) return;
+    this.resuming = true; this.resumeMsg = null; cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await exec("node", [BIN() + "/team.mjs", "resume", "--team", id], { timeout: 300000 }).catch((e) => ({ code: 1, stderr: String(e) }));
+      this.resuming = false;
+      if (r.code !== 0) this.resumeMsg = "Couldn't resume: " + String(r.stderr || r.stdout || "").trim().replace(/^team: /, "").slice(0, 200);
+      else { try { const j = JSON.parse(r.stdout); if (j.skipped?.length) this.resumeMsg = "Not resumed: " + j.skipped.map((s) => s.name + " (" + s.why + ")").join(", "); } catch {} }
+      this.load(cx); cx.notify();
+    });
+  }
   relead(cx) {
     const id = this.teamId();
     if (!id || this.releading) return;
@@ -288,8 +310,11 @@ export class Coord extends View {
       .on_size_change((s, cx) => { const z = Number(settings().zoom) || 1; const w = s.width / z, h = s.height / z; if (Math.abs(w - this.size.width) > 2 || Math.abs(h - this.size.height) > 2) { this.size = { width: w, height: h }; cx.notify(); } })
       // Counts are drawn last so a node never hides one, even where a small panel leaves them no clear spot.
       .children(layers).children(ms.map(node)).children(chips)
-      .when(!ms.length, (e) => e.child(v_flex().size_full().px(24).items_center().justify_center().gap(6).child(div().text_center().text_size(14).text_color(t.foreground).child("This team has no live sessions")).child(div().text_center().text_size(12.5).line_height(1.5).text_color(t.dim).child(this.releadErr || "Its lead has ended. Start it again to pick the team back up; the team's log stays."))
-        .child(div().pt(6).child(btn(t, "relead", this.releading ? "Starting the lead…" : "Restart lead", (_e, cx) => this.relead(cx), "primary")))));
+      .when(!ms.length, (e) => e.child(v_flex().size_full().px(24).items_center().justify_center().gap(6).child(div().text_center().text_size(14).text_color(t.foreground).child("This team has no live sessions"))
+        .child(div().max_w(420).text_center().text_size(12.5).line_height(1.5).text_color(t.dim).child(this.resumeMsg || this.releadErr || (this.resumable(ms).length ? "Herdr restarted or the team was stopped. Resume brings every member back into its own conversation, where it left off." : "Its lead has ended. Start it again to pick the team back up; the team's log stays.")))
+        .child(h_flex().pt(6).gap(8)
+          .when(this.resumable(ms).length > 0, (e) => e.child(btn(t, "resume-all", this.resuming ? "Resuming…" : "Resume team (" + this.resumable(ms).length + ")", (_e, cx) => this.resume(cx), "primary")))
+          .child(btn(t, "relead", this.releading ? "Starting the lead…" : this.resumable(ms).length ? "Start a fresh lead" : "Restart lead", (_e, cx) => this.relead(cx), this.resumable(ms).length ? "plain" : "primary")))));
   }
 
   logPane(t, ms, fill = false) {
@@ -385,11 +410,14 @@ export class Coord extends View {
         .child(h_flex().min_w(0).gap(10).items_end().child(div().flex_shrink_1().min_w(0).truncate().text_size(16).font_semibold().text_color(t.foreground).child(team.name ?? id)).child(div().flex_none().text_size(12).text_color(t.dim).child(ms.length + (ms.length === 1 ? " session" : " sessions"))))
         .when(Boolean(team?.goal), (e) => e.child(div().truncate().text_size(12.5).text_color(t.muted).child(team.goal))))
       .when(Boolean(team), (e) => e.child(h_flex().flex_wrap().gap(6)
+        // Some members ended (Herdr restarted, or they were stopped with the team): bring them all back at once.
+        .when(ms.length > 0 && this.resumable(ms).length > 0, (e) => e.child(div().id("resume-h").tooltip("Back into their own conversations: " + this.resumable(ms).join(", "))
+          .child(btn(t, "rs", this.resuming ? "Resuming…" : "Resume " + this.resumable(ms).length + (this.resumable(ms).length === 1 ? " member" : " members"), (_e, cx) => this.resume(cx), "primary"))))
         .child(btn(t, "ck", "Check in", () => { const l = ms.find((m) => m.role === "lead"); if (l) send(l.address, "Check in with every worker and tell me where things stand."); }))
         .child(btn(t, "ng", "New goal", (_e, cx) => { const l = ms.find((m) => m.role === "lead"); if (l) this.select(l.address, cx, true); }))
         .child(btn(t, "ps", "Pause", () => { const l = ms.find((m) => m.role === "lead"); if (l) send(l.address, "Pause the team: ask every worker to stop after its current step and wait."); }))
         .child(btn(t, "am", "Add member", (_e, cx) => { this.adding = this.adding ? false : true; cx.notify(); }))
-        .child(btn(t, "sp", "Stop team", () => { for (const m of ms) hc(["kill", m.address]); }))))
+        .child(div().id("stop-h").tooltip("Ends every session. Resume team brings them back where they left off.").child(btn(t, "sp", "Stop team", () => { for (const m of ms) hc(["kill", m.address]); })))))
       // New team lives on the sidebar's + next to Coordination; with the sidebar folded it's offered here.
       .when(railFolded(), (e) => e.child(iconBtn(t, "nt", ICON("plus"), "New team", toggleForm)));
     const form = this.creating ? v_flex().p(16).gap(10).border_b(1).border_color(t.border)
