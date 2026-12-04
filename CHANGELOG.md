@@ -5,6 +5,7 @@
 ### Chat
 - Team messages no longer show Claude Code's `<pasted_content>` tags, and messages a member received mid-turn now appear in its chat.
 - FYIs show as their own card ("FYI · no reply needed").
+- **Switching model from the status bar now takes effect.** Claude Code asks "Switch model?" when a conversation already has history, and nothing answered it, so the agent stayed on its old model. `bin/setmodel.mjs` now sends `/model`, confirms that prompt (after the turn ends if the agent is busy), and updates a team member's model label so Coordination and `team resume` use the new model. Claude Code also saves the choice as your default for new sessions; the switch is for this conversation only, so your default is put back.
 
 ### Coordination
 - **Task board:** a Graph | Board switch above the team. The board has five columns (To do, Doing, Review, Blocked, Done) and an Add task box. The lead plans with `team task add`, and members take tasks with `team task next` / `take` and finish them with `done`.
