@@ -1,0 +1,72 @@
+#!/usr/bin/env node
+// Chatdeck updates: only tagged GitHub releases count. Checked at most once a day, never installed by itself.
+//   node update.mjs check [--force]   {current, latest, newer, notes, url, skipped, off} (cached in chatdeck-data/update.json)
+//   node update.mjs skip <version>    don't suggest this version again
+//   node update.mjs off | on          stop or resume checking
+//   node update.mjs apply [<version>] download that release (default: the latest) and run its install.ps1 -Update
+// The check is one unauthenticated request to GitHub's public API; it sends nothing about you or your work.
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { tmpdir, homedir } from 'node:os'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+const REPO = 'tdl338/chatdeck'
+const HERE = dirname(fileURLToPath(import.meta.url))
+const HOME = process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app')
+const STATE = join(HOME, 'chatdeck-data', 'update.json')
+const DAY = 24 * 3600 * 1000
+const readJson = (p, d) => { try { return JSON.parse(readFileSync(p, 'utf8')) } catch { return d } }
+const save = (s) => { mkdirSync(dirname(STATE), { recursive: true }); writeFileSync(STATE, JSON.stringify(s, null, 2)) }
+const current = () => readJson(join(HERE, '..', 'mod.json'), {}).version || '0.0.0'
+const parse = (v) => String(v || '').replace(/^v/, '').split(/[.-]/).slice(0, 3).map((x) => parseInt(x, 10) || 0)
+const newer = (a, b) => { const x = parse(a), y = parse(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false }
+const out = (x) => process.stdout.write(JSON.stringify(x) + '\n')
+const headers = { 'User-Agent': 'chatdeck-update-check', Accept: 'application/vnd.github+json' }
+
+async function latest() {
+  const r = await fetch('https://api.github.com/repos/' + REPO + '/releases/latest', { headers })
+  if (r.status === 404) return null
+  if (!r.ok) throw new Error('GitHub answered ' + r.status)
+  const j = await r.json()
+  return { version: String(j.tag_name || '').replace(/^v/, ''), tag: j.tag_name, notes: String(j.body || '').slice(0, 4000), url: j.html_url, published: j.published_at }
+}
+function view(s) {
+  const cur = current()
+  const l = s.latest
+  return { current: cur, latest: l ? l.version : null, newer: !!(l && newer(l.version, cur) && s.skipped !== l.version && !s.off), notes: l ? l.notes : '', url: l ? l.url : null, skipped: s.skipped || null, off: !!s.off, checkedAt: s.checkedAt || null, error: s.error || null }
+}
+
+const [cmd, arg] = process.argv.slice(2)
+const s = readJson(STATE, {})
+if (cmd === 'off' || cmd === 'on') { s.off = cmd === 'off'; save(s); out(view(s)) }
+else if (cmd === 'skip') { s.skipped = String(arg || (s.latest && s.latest.version) || '').replace(/^v/, ''); save(s); out(view(s)) }
+else if (cmd === 'check') {
+  const due = process.argv.includes('--force') || !s.checkedAt || Date.now() - Date.parse(s.checkedAt) > DAY
+  if (due && !s.off) {
+    try { s.latest = await latest(); s.error = null } catch (e) { s.error = String(e.message || e).slice(0, 200) }
+    s.checkedAt = new Date().toISOString(); save(s)
+  }
+  out(view(s))
+}
+else if (cmd === 'apply') {
+  const want = String(arg || (s.latest && s.latest.version) || '').replace(/^v/, '')
+  if (!want) { out({ ok: false, error: 'no release to install: run "node update.mjs check --force" first' }); process.exit(1) }
+  const work = join(tmpdir(), 'chatdeck-update-' + Date.now())
+  mkdirSync(work, { recursive: true })
+  const zip = join(work, 'chatdeck.zip')
+  const r = await fetch('https://codeload.github.com/' + REPO + '/zip/refs/tags/v' + want, { headers })
+  if (!r.ok) { out({ ok: false, error: 'download of v' + want + ' failed: ' + r.status }); process.exit(1) }
+  writeFileSync(zip, Buffer.from(await r.arrayBuffer()))
+  const x = spawnSync('tar', ['-xf', zip, '-C', work], { encoding: 'utf8' })
+  if (x.status !== 0) { out({ ok: false, error: 'could not unpack the release: ' + (x.stderr || x.stdout).trim().slice(0, 200) }); process.exit(1) }
+  const dir = readdirSync(work).map((d) => join(work, d)).find((d) => existsSync(join(d, 'install.ps1')))
+  if (!dir) { out({ ok: false, error: 'the release has no install.ps1' }); process.exit(1) }
+  const ps = process.platform === 'win32' ? 'powershell' : 'pwsh'
+  const inst = spawnSync(ps, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(dir, 'install.ps1'), '-Update'], { encoding: 'utf8' })
+  const log = (inst.stdout || '') + (inst.stderr || '')
+  if (inst.status !== 0) { out({ ok: false, error: 'install.ps1 -Update failed', log: log.slice(-2000) }); process.exit(1) }
+  s.installed = want; s.installedAt = new Date().toISOString(); save(s)
+  out({ ok: true, installed: want, log: log.slice(-2000) })
+}
+else { process.stderr.write('usage: node update.mjs check [--force] | skip <version> | off | on | apply [<version>]\n'); process.exit(2) }

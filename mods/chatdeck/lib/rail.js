@@ -20,9 +20,27 @@ export class Rail extends View {
     this.histOpen = {};
     this.loadTeams(cx);
     this.loadHistory(cx);
+    // Updates: tagged releases only, looked up at most once a day (update.mjs caches the answer); never installed by itself.
+    this.upd = null; this.updOpen = false; this.updLater = false; this.updBusy = false; this.updMsg = null;
+    this.checkUpdate(cx);
+    cx.timer.every(3 * 3600 * 1000, (cx) => this.checkUpdate(cx));
     cx.timer.every(30000, (cx) => this.loadHistory(cx));
     cx.timer.every(500, (cx) => this.track(cx));
     cx.timer.every(10000, (cx) => this.loadTeams(cx));
+  }
+
+  checkUpdate(cx) {
+    cx.spawn(async (cx) => {
+      try { this.upd = JSON.parse((await exec("node", [BIN() + "/update.mjs", "check"])).stdout || "null"); } catch { this.upd = null; }
+      cx.notify();
+    });
+  }
+  updateCmd(args, cx, then) {
+    cx.spawn(async (cx) => {
+      let r = null;
+      try { r = JSON.parse((await exec("node", [BIN() + "/update.mjs", ...args])).stdout || "null"); } catch (e) { r = { ok: false, error: String(e).slice(0, 200) }; }
+      then(r); cx.notify();
+    });
   }
 
   // Counts updates for conversations you're not looking at: each status change is one.
@@ -181,6 +199,29 @@ export class Rail extends View {
         .child(div().flex_none().py(8).child(iconBtn(t, "settings-strip", svg(ICON("settings")).size(15).text_color(t.muted), "Herdr settings", () => run("app.settings"))));
     }
 
+    // A newer Chatdeck release: a quiet row; clicking it shows what changed and lets you update, wait or skip it.
+    const u = this.upd;
+    const showUpd = (u && u.newer && !this.updLater) || this.updMsg;
+    const updRow = !showUpd ? null : v_flex().flex_none().px(4).pt(4).gap(4)
+      .child(h_flex().id("upd").h(34).pl(10).pr(8).gap(8).items_center().rounded(8).bg(t.accent + "1a").cursor_pointer().hover((h) => h.bg(t.accent + "2e"))
+        .on_click((_e, cx) => { this.updOpen = !this.updOpen; cx.notify(); })
+        .child(div().flex_1().truncate().text_size(13).text_color(t.accent).child(this.updMsg || ("Update to " + u.latest)))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(this.updMsg ? "" : this.updOpen ? "hide" : "what's new")))
+      .when(this.updOpen && !this.updMsg && Boolean(u), (e) => e.child(v_flex().px(10).py(8).gap(8).rounded(8).border(1).border_color(t.border).bg(t.surface)
+        .child(div().text_size(11.5).text_color(t.dim).child("You have " + u.current + ". Updating replaces Chatdeck's own files; your teams, history and settings stay, and the old files are kept in chatdeck-data/backups."))
+        .child(div().max_h(180).overflow_y_scroll().text_size(12).line_height(1.45).text_color(t.muted).child(String(u.notes || "").split("\n").filter((l) => l.trim()).slice(0, 14).join("\n") || "No notes for this release."))
+        .child(h_flex().flex_wrap().gap(6)
+          .child(btn(t, "upd-go", this.updBusy ? "Updating…" : "Update now", (_e, cx) => {
+            if (this.updBusy) return;
+            this.updBusy = true; cx.notify();
+            this.updateCmd(["apply", u.latest], cx, (r) => { this.updBusy = false; this.updOpen = false; this.updMsg = r && r.ok ? "Updated to " + r.installed : "Update failed: " + ((r && r.error) || "unknown error"); });
+          }, "primary"))
+          .child(btn(t, "upd-later", "Later", (_e, cx) => { this.updLater = true; this.updOpen = false; cx.notify(); }))
+          .child(btn(t, "upd-skip", "Skip this version", (_e, cx) => this.updateCmd(["skip", u.latest], cx, (r) => { this.upd = r; this.updOpen = false; }))))
+        .child(div().id("upd-off").text_size(11).text_color(t.dim).cursor_pointer().hover((h) => h.text_color(t.muted))
+          .on_click((_e, cx) => this.updateCmd(["off"], cx, (r) => { this.upd = r; this.updOpen = false; }))
+          .child("Don't check for updates"))));
+
     // Herdr's own settings, always at the bottom of the sidebar.
     const settingsRow = v_flex().flex_none().px(4).pb(6)
       .child(div().flex_none().h(1).mx(8).my(6).bg(t.border))
@@ -317,6 +358,7 @@ export class Rail extends View {
         .child(spacesHead)
         .children(spaceList)
         .when(!sp.length, (e) => e.child(div().px(10).py(8).text_size(12.5).text_color(t.dim).child("No spaces yet. Press + to start one."))))
+      .when(Boolean(updRow), (e) => e.child(updRow))
       .child(settingsRow);
   }
 }
