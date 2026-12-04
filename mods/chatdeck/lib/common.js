@@ -106,7 +106,20 @@ export function currentAddress() {
   const here = list.find((a) => a.tab === tab?.id) ?? list[0];
   return here?.address ?? null;
 }
-export function currentConvo() { const a = currentAddress(); return convos().find((c) => c.address === a) ?? null; }
+export function currentConvo() { const a = currentAddress(); return convos().find((c) => c.address === a) ?? memberConvo(a); }
+// A team member's conversation: it runs in a terminal of its own, not in a tab, so convos() (tabs only) doesn't list it.
+// Opened full screen from Coordination it still gets a title, its team, and the Chat / Split / Terminal views.
+export function memberConvo(addr) {
+  const tm = addr ? terminals().find((x) => x.address === addr && x.state === "live" && x.labels?.team && x.labels?.["chatdeck.name"]) : null;
+  if (!tm) return null;
+  const L = tm.labels;
+  const word = typeof tm.status === "string" ? tm.status : tm.status?.state;
+  return {
+    address: addr, task: L["chatdeck.name"], appName: "Claude Code", isClaude: true, space: null, tab: null,
+    status: word === "error" ? "blocked" : ["working", "blocked", "done", "idle"].includes(word) ? word : "idle",
+    member: { team: L.team, role: L.role || "", model: L["chatdeck.model"] || "", effort: L["chatdeck.effort"] || "" },
+  };
+}
 
 // ---------- the main area: conversation (chat/split/terminal) or coordination ----------
 export function findNode(node, id) {
@@ -135,7 +148,11 @@ export function applyView(view) {
   // The terminal beside the chat belongs to a running agent. With none (nothing open yet, an ended chat, or an
   // agent that didn't come back after a restart) the tab on screen may be a bare shell: show the chat alone.
   const cur = currentAddress();
-  if (view !== "chat" && !(cur && convos().some((c) => c.address === cur))) view = "chat";
+  if (view !== "chat" && !(cur && (convos().some((c) => c.address === cur) || memberConvo(cur)))) view = "chat";
+  // A team member's terminal has no tab: the terminal panel shows it for now (terminal.show), and goes back to its own
+  // when another conversation, or Coordination, is shown.
+  if (memberConvo(cur) && view !== "chat") { if (S("shownTerm", null) !== cur) { run("terminal.show", { terminal: cur }); setS("shownTerm", cur); } }
+  else if (S("shownTerm", null)) { run("terminal.show", {}); setS("shownTerm", null); }
   const lay = layout();
   const term = findNode(lay, "term");
   const room = splitRoom();
@@ -162,6 +179,7 @@ export function openConvo(addr) {
   applyView(viewOf(addr));
 }
 export function openCoord(team) {
+  if (S("shownTerm", null)) { run("terminal.show", {}); setS("shownTerm", null); }
   setS("mode", "coord");
   if (team) setS("team", team);
   run("layout.select", { stack: "main", child: "coord" });

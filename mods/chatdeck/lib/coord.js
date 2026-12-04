@@ -4,7 +4,7 @@
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, terminals, spaces, exec, readTextFile, checking, hc, run, settings, pickFolder } from "herdr";
-import { S, setS, patchS, readTail, currentConvo, BIN, DATA, statusColor, statusWord, dot, btn, iconBtn, ICON, send, mono, hhmm, railFolded, span } from "./common.js";
+import { S, setS, patchS, readTail, currentConvo, BIN, DATA, statusColor, statusWord, dot, btn, iconBtn, ICON, send, mono, hhmm, railFolded, span, openConvo } from "./common.js";
 
 // Narrower than this (logical px) and Coordination shows one thing at a time: the team, a member's chat, or the log.
 const NARROW = 720;
@@ -712,7 +712,7 @@ export class Coord extends View {
         .when(narrow, (e) => e.child(iconBtn(t, "chat-back", div().text_size(16).child("←"), "Back to the team", (_e, cx) => this.select(selM.address, cx))))
         .child(dot(statusColor(t, selM.status), 8)).child(div().flex_none().text_size(14).font_semibold().text_color(t.foreground).child(selM.name))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(selM.role + " · " + selM.model + " · " + selM.effort + ({ jev: " (Jev)", you: " (set by you)", default: " (default)" }[selM.picked] ?? "")))
-        .child(iconBtn(t, "fs", "⤢", "Open full screen chat", () => { setS("cur", selM.address); setS("mode", "convo"); run("layout.select", { stack: "main", child: "convo" }); run("agent.focus", { terminal: selM.address }); }))
+        .child(iconBtn(t, "fs", "⤢", "Open full screen chat", () => openConvo(selM.address)))
         .when(!narrow, (e) => e.child(iconBtn(t, "chat-x", ICON("close"), "Close chat", (_e, cx) => this.select(selM.address, cx)))))
       .child(div().flex_1().min_h(0).child(this.chat)) : null;
 
