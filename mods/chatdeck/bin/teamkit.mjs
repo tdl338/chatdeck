@@ -70,6 +70,17 @@ export function addFyi(id, f) { const all = fyisOf(id); all.push({ at: now(), ..
 export function takeFyis(id, to) { const all = fyisOf(id); const mine = all.filter((f) => f.to === to); if (mine.length) writeJson(teamFile(id, 'fyi.json'), all.filter((f) => f.to !== to)); return mine }
 export const fyiBlock = (list) => list.length ? '<team-fyi>For your information, no reply needed:\n' + list.map((f) => '- from ' + f.from + ': ' + f.text).join('\n') + '</team-fyi>' : ''
 
+// ---- Routine reports held for an idle lead -----------------------------------------------------
+// A result or "task done" that asks nothing of the lead waits a few minutes and goes out with the next ones: each
+// wake of the lead re-reads its whole conversation, so several reports in one turn cost one read instead of several.
+export const heldReportsOf = (id) => readJson(teamFile(id, 'held-reports.json'), [])
+export function addHeldReport(id, r) { const all = heldReportsOf(id); all.push({ at: now(), ...r }); writeJson(teamFile(id, 'held-reports.json'), all) }
+export function takeHeldReports(id) { const all = heldReportsOf(id); if (all.length) writeJson(teamFile(id, 'held-reports.json'), []); return all }
+// What makes a report urgent: a question, a blocker, an error, or something the lead must decide or hand out.
+export const URGENT_REPORT = /\?|\b(blocked|stuck|can'?t|cannot|unable|needs? (a |an |your |the )?(task|decision|answer|input|help|review|you)|decide|urgent|error|fail(ed|ing|s)?|broken|conflict|wrong)\b/i
+export const isRoutineReport = (text) => !URGENT_REPORT.test(String(text || ''))
+export const REPORT_HOLD_MS = (Number(process.env.CHATDECK_REPORT_HOLD_MIN) || 5) * 60000
+
 // ---- Questions only the person can answer, collected by the lead ------------------------------
 export const questionsOf = (id) => readJson(teamFile(id, 'questions.json'), [])
 export function addQuestion(id, q) { const all = questionsOf(id); const n = all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1; const rec = { id: 'Q' + n, status: 'open', at: now(), ...q }; all.push(rec); writeJson(teamFile(id, 'questions.json'), all); return rec }

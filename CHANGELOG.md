@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Teams: cost and communication
+- **Routine reports wait for the lead.** A report or `task done` that asks nothing is held while the lead is idle and goes out together with the next ones: after 5 minutes, at once when the lead is working anyway, or when nobody else has work in progress. Questions, blockers, answers, the person's messages and `--now` go at once and take held reports with them. `task done` names the member's next board task. Coordination shows "N reports queued for the lead". (The drip team's lead spent 71% of its turns, 69% of its context reads, on routine reports.)
+- **`team selftest [--live]`.** Checks the team machinery on a throwaway team with dummy members and synthetic conversations (14 checks, no model calls), plus one real Haiku member with `--live`; then removes everything.
+- The watchdog's "usage limit reset, carry on" message reached members Herdr shows as "done" (it used `--if idle`, which refuses that state).
 - **Lean tool kits.** Members start with shell, files, search and web only; no subagents, skills or MCP servers (a first request drops from about 27k to 15k tokens). Add more with `team start --with agents|artifacts|skills|mcp` or `--all-tools`, or later with `team tools <name> +artifacts` (restarts it in its own conversation). Without the Skill tool the team skill's text goes into the member's instructions. Members started before kits keep every tool until one is set.
 - **Compaction between tasks.** The watchdog compacts a member that finished a task and holds over 150k tokens, and now also compacts members Herdr shows as "done" (a finished turn nobody looked at), which it skipped before. Slash commands go out without the sender's terminal id.
 - **`task done` is the report.** The result goes to the lead as a message (closing its open request), so no separate `team report`.

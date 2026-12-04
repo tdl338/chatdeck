@@ -37,6 +37,7 @@
 //   team rename --team <id> "<name>"
 //   team reload [<name>...] [--force] restart members in their own conversations (picks up the task-board gate)
 //   team ls | team log [--json] | team digest [--since <iso>] [--write]
+//   team selftest [--live [--cwd <folder>]] [--keep] [--json]  check the team machinery on a throwaway team (--live: one real Haiku member)
 //
 // The team comes from --team, $CHATDECK_TEAM, or the calling terminal's team label.
 import { spawnSync } from 'node:child_process'
@@ -45,7 +46,7 @@ import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { runningOf } from './running.mjs'
-import { requestsOf, addRequest, closeRequest, usage, addHold, holdsOf, updateHold, addFyi, takeFyis, fyiBlock, addQuestion, questionsOf, updateQuestion, boardOf, addTask, changeTask, nextTaskFor, STATUSES, proposeRules, appliedRules, setRules, settingsPathOf } from './teamkit.mjs'
+import { heldReportsOf, addHeldReport, takeHeldReports, isRoutineReport, REPORT_HOLD_MS, requestsOf, addRequest, closeRequest, usage, addHold, holdsOf, updateHold, addFyi, takeFyis, fyiBlock, addQuestion, questionsOf, updateQuestion, boardOf, addTask, changeTask, nextTaskFor, STATUSES, proposeRules, appliedRules, setRules, settingsPathOf } from './teamkit.mjs'
 import { ask, jevOn, readChoice, readScore, EFFORT_RUBRIC, MODEL_CRITERIA } from './jev.mjs'
 
 const HOME = process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app')
@@ -77,6 +78,8 @@ const labelsOf = (t) => (t && (t.labels || (t.terminal && t.terminal.labels))) |
 
 const explicitTeam = flag('--team')
 const cmd = argv.shift()
+// team selftest: no team needed; it makes and removes its own.
+if (cmd === 'selftest') { const r = spawnSync('node', [join(HOME, 'mods', 'chatdeck', 'bin', 'selftest.mjs'), ...argv], { stdio: 'inherit' }); process.exit(r.status ?? 1) }
 const teamId = explicitTeam || process.env.CHATDECK_TEAM || labelsOf(myTerm).team
 const dirOf = (id) => join(ROOT, id)
 const now = () => new Date().toISOString()
@@ -152,6 +155,7 @@ function leadPrompt(id, info) {
     'Members start with a lean tool kit: shell, files, search and web, no subagents, no skills and no MCP servers, because every tool\'s definition is sent with every request. Give a member more only when its work needs it, on team start: --with agents (subagents), --with artifacts (publishing pages), --with skills, --with mcp (MCP servers), or --all-tools. Later: team tools <name> +artifacts (it restarts in its own conversation). When a member asks for a tool, decide and use team tools.',
     'When you need something back from a member (an answer, a check, a decision), send it with --expect: it gets a request number and the member answers with --re <number>. Coordination shows you as waiting only on members with an open request or a task in progress, so don\'t use --expect for plain information. Members ask each other the same way; "team ls" shows who is waiting on whom (waitingOn, owes).',
     'Members send their questions to you. Answer what you can. Collect the ones only the person can answer with "team ask \"<question>\" [--options \"a|b|c\"]" and carry on with other work: the person answers in Coordination and the answer comes back to you as a message. Do not use AskUserQuestion: it stops you until the person is back.',
+    'Routine reports (a result or task done that asks nothing of you) are held while you are idle and reach you together within a few minutes; questions, blockers, answers you asked for and the person\'s messages come at once. So handle a batch of reports in one turn.',
     'A member\'s "team task done" is its report: the result arrives as a message from it. Decisions the person makes in a member\'s chat reach you as FYIs ("team decisions" lists them all): record them in the spec in batches when you next update it, not one turn per decision.',
     'Check "team usage" before starting or handing out a big task. If it says hold, do not start it now: add --after-reset to the "team send" or "team start" and it goes out by itself when the 5-hour limit resets. Let work already running finish.',
     'For a message that needs no reply (a thanks, a heads-up), use "team send <name> \"...\" --fyi": it goes out with that member\'s next real message instead of starting a turn. A watchdog also keeps the team moving: it nudges you if everyone is idle with work open, and tells you when a member is stuck on a prompt.',
@@ -455,6 +459,24 @@ async function main() {
   let rosterCache = null
   const rosterOf = () => (rosterCache ??= membersDetailed(teamId))
   const findMember = (n) => rosterOf().find((m) => nameOf(m) === n || m.address === n || m.name === n)
+  // Everything a member sends the lead goes through here. A routine report (a result or "task done" that asks
+  // nothing) waits while the lead is idle and goes out with the next ones (the watchdog sends them within
+  // REPORT_HOLD_MS, at once when the lead is working anyway or nobody else has work in progress). Anything else
+  // goes now, taking the held ones and the lead's FYIs with it.
+  const deliverToLead = (leadM, envelope, routine) => {
+    const leadIdle = leadM.status === 'idle' || leadM.status === 'done' || (process.env.CHATDECK_SELFTEST === '1' && !leadM.status)
+    if (routine && !process.env.CHATDECK_NO_REPORT_HOLD && leadIdle) {
+      addHeldReport(teamId, { from: myName, envelope })
+      ensureWatchdog(teamId)
+      return 'held'
+    }
+    const held = takeHeldReports(teamId)
+    const fy = takeFyis(teamId, nameOf(leadM))
+    const r = hc(['send', leadM.address, (fy.length ? fyiBlock(fy) + '\n\n' : '') + [...held.map((h) => h.envelope), envelope].join('\n\n')])
+    if (r.code !== 0) { for (const h of held) addHeldReport(teamId, h); for (const f of fy) addFyi(teamId, f) }
+    return r.code === 0 ? 'sent' : 'failed'
+  }
+  const HELD_NOTE = 'Held for the lead: it is idle, and a report that asks nothing goes out with the next ones, within about ' + Math.round(REPORT_HOLD_MS / 60000) + ' minutes. Something it must see at once: add --now. If you have another task on the board, take it now instead of waiting.'
 
   if (cmd === 'start') {
     const roleFlag = flag('--role')
@@ -575,6 +597,7 @@ async function main() {
     if (!tid) fail('task ' + sub + ' needs a task id')
     if (sub === 'take') { const t = changeTask(teamId, tid, { owner: myName, status: 'doing' }, myName, 'taken'); if (!t) fail('no task ' + tid); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' taken: ' + shortTitle(t.title), task: t.id }); out(t); return }
     if (sub === 'done') {
+      const nowFlag = has('--now')
       const ctxDone = contextFiles(flag('--context'))
       const note = argv.join(' ').trim()
       const t = changeTask(teamId, tid, { status: 'done', result: note || undefined }, myName, 'done' + (note ? ': ' + note.slice(0, 200) : ''))
@@ -586,15 +609,16 @@ async function main() {
         if (leadM) {
           const open = requestsOf(teamId).filter((x) => x.status === 'open' && x.to === myName && x.from === 'lead')
           const answered = open.length === 1 ? closeRequest(teamId, open[0].id, { by: myName, matched: true }) : null
-          const fy = takeFyis(teamId, 'lead')
           const body = t.id + ' done: ' + shortTitle(t.title) + (note ? '\n' + note : '') + contextBlock(ctxDone)
-          const r = hc(['send', leadM.address, (fy.length ? fyiBlock(fy) + '\n\n' : '') + '<team-message from="' + myName + '"' + (answered ? ' re="' + answered.id + '"' : '') + '>' + body + '</team-message>'])
-          if (r.code === 0) { reported = true; log(teamId, { kind: 'msg', from: myName, to: 'lead', text: body, route: { choice: 'direct', why: 'task done' }, task: t.id, ...(answered ? { re: answered.id } : {}) }) }
+          const how = deliverToLead(leadM, '<team-message from="' + myName + '"' + (answered ? ' re="' + answered.id + '"' : '') + '>' + body + '</team-message>', !nowFlag && !answered && isRoutineReport(note))
+          if (how !== 'failed') { reported = how; log(teamId, { kind: 'msg', from: myName, to: 'lead', text: body, route: { choice: 'direct', why: 'task done' }, task: t.id, ...(how === 'held' ? { held: true } : {}), ...(answered ? { re: answered.id } : {}) }) }
         }
       }
       log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' done: ' + shortTitle(t.title) + (note && !reported ? ' (' + note.slice(0, 200) + ')' : ''), task: t.id })
       const tip = note.length > 1200 ? 'That result was ' + note.length + ' characters. Next time put the details in a file and give its path, with the result in 1-3 lines.' : undefined
-      out({ ...t, history: undefined, reported: reported ? 'The lead has your result as a message; no separate team report needed.' : undefined, tip })
+      // The member's next task, if the board has one for it: take it now rather than wait for the lead.
+      const nextT = boardOf(teamId).tasks.find((x) => x.owner === myName && x.status === 'todo') || nextTaskFor(teamId, myName)
+      out({ ...t, history: undefined, reported: reported === 'held' ? HELD_NOTE.replace('Held for the lead', 'Your result is held for the lead') : reported ? 'The lead has your result as a message; no separate team report needed.' : undefined, next: nextT ? nextT.id + ' "' + shortTitle(nextT.title, 60) + '": take it with team task take ' + nextT.id : undefined, tip })
       return
     }
     if (sub === 'move') { const st = (argv.shift() || '').toLowerCase(); if (!STATUSES.includes(st)) fail('status is one of ' + STATUSES.join(', ')); const note = argv.join(' '); const t = changeTask(teamId, tid, { status: st }, myName, 'moved to ' + st + (note ? ': ' + note.slice(0, 200) : '')); if (!t) fail('no task ' + tid); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' → ' + st + (note ? ' (' + note.slice(0, 200) + ')' : ''), task: t.id }); out(t); return }
@@ -676,6 +700,8 @@ async function main() {
   }
   if (cmd === 'send' || cmd === 'report' || cmd === 'forward') {
     const forceDirect = has('--direct')
+    // report --now: this one must not wait with the routine ones.
+    const reportNow = cmd === 'report' && has('--now')
     const fyi = has('--fyi')
     const expect = has('--expect')
     const re = flag('--re')
@@ -719,9 +745,11 @@ async function main() {
       route = 'fail' in c ? { choice: 'unsure', p: c.p ? Number(c.p.toFixed(2)) : null, why: c.fail === 'off' ? 'Jev off: through the lead (--direct for a plain fact)' : 'Jev ' + c.fail + ', so through the lead' } : { choice: c.choice, p: Number(c.p.toFixed(2)), why: criteria[c.choice] }
     }
     const viaLead = (route.choice === 'lead' || route.choice === 'unsure') && leadM
-    if (viaLead) hc(['send', leadM.address, withFyis(leadM, '<team-message from="' + myName + '" to="' + to + '"' + reqAttr + reAttr + '>' + text + reqNote + '</team-message> Pass it on unchanged with "team forward ' + to + ' --from ' + myName + '" (add a short note if needed), change it, or answer it yourself.')])
+    let held = false
+    if (viaLead) deliverToLead(leadM, ('<team-message from="' + myName + '" to="' + to + '"' + reqAttr + reAttr + '>' + text + reqNote + '</team-message> Pass it on unchanged with "team forward ' + to + ' --from ' + myName + '" (add a short note if needed), change it, or answer it yourself.'), false)
+    else if (target.labels.role === 'lead' && myName !== 'lead' && myName !== 'you') held = deliverToLead(target, '<team-message from="' + myName + '"' + reqAttr + reAttr + '>' + text + reqNote + '</team-message>', !reportNow && !request && !answered && !FWD && isRoutineReport(text)) === 'held'
     else hc(['send', target.address, withFyis(target, '<team-message from="' + myName + '"' + reqAttr + reAttr + '>' + text + reqNote + '</team-message>')])
-    log(teamId, { kind: 'msg', from: myName, to, text, route, ...(FWD ? { forwarded: FWD.from } : {}), ...(request ? { request: request.id } : {}), ...(answered ? { re: answered.id } : {}) })
+    log(teamId, { kind: 'msg', from: myName, to, text, route, ...(held ? { held: true } : {}), ...(FWD ? { forwarded: FWD.from } : {}), ...(request ? { request: request.id } : {}), ...(answered ? { re: answered.id } : {}) })
     // Members can only work on a board task they have taken: say so when the recipient has none.
     let warn
     if (!viaLead && target.labels.role !== 'lead' && target.labels['chatdeck.gate']) {
@@ -731,7 +759,7 @@ async function main() {
     // A nudge toward short messages: long ones cost tokens to write and again to read.
     const own = FWD ? 0 : argv.join(' ').length
     const tip = own > 1200 ? 'That message was ' + own + ' characters. Next time put the details in a file and send its path, with the result in 1-3 lines.' : undefined
-    out({ sent: viaLead ? 'through lead' : 'direct', route, ...(FWD ? { forwarded: FWD.from } : {}), ...(tip ? { tip } : {}), ...(request ? { request: request.id, note: nameOf(target) + ' is asked to answer with --re ' + request.id } : {}), ...(answered ? { answered: answered.id } : {}), ...(warn ? { warning: warn } : {}) })
+    out({ sent: held ? 'held' : viaLead ? 'through lead' : 'direct', ...(held ? { note: HELD_NOTE } : {}), route, ...(FWD ? { forwarded: FWD.from } : {}), ...(tip ? { tip } : {}), ...(request ? { request: request.id, note: nameOf(target) + ' is asked to answer with --re ' + request.id } : {}), ...(answered ? { answered: answered.id } : {}), ...(warn ? { warning: warn } : {}) })
     return
   }
   // Bring ended members back, each into its own conversation, attached to the (live or resumed) lead.

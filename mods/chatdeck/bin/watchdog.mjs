@@ -6,13 +6,14 @@
 //   - nudges a stalled team: everyone idle for 5 minutes, a member whose turn ended without a report,
 //     a member stuck on a permission prompt or question for 3 minutes,
 //   - compacts a member whose context grew large, while it is idle between tasks,
-//   - hands FYIs to members that are busy anyway (they land between tool calls, starting no turn).
+//   - hands FYIs to members that are busy anyway (they land between tool calls, starting no turn),
+//   - delivers routine reports held for the idle lead, several in one turn.
 // It writes what it does to the team log (kind "watch") and ends when the team has had no live member for 10 minutes.
 //   node watchdog.mjs --team <id> [--once]
 import { readFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
-import { requestsOf, HOME, SESSIONS, hc, hcJson, labelsOf, readJson, writeJson, teamFile, appendLog, readLog, usage, holdsOf, updateHold, fyisOf, takeFyis, addFyi, fyiBlock, boardOf, questionsOf, now } from './teamkit.mjs'
+import { heldReportsOf, takeHeldReports, addHeldReport, REPORT_HOLD_MS, requestsOf, HOME, SESSIONS, hc, hcJson, labelsOf, readJson, writeJson, teamFile, appendLog, readLog, usage, holdsOf, updateHold, fyisOf, takeFyis, addFyi, fyiBlock, boardOf, questionsOf, now } from './teamkit.mjs'
 
 const argv = process.argv.slice(2)
 const id = argv[argv.indexOf('--team') + 1]
@@ -104,8 +105,9 @@ function tick() {
     const m = ms.find((y) => y.name === name)
     if (!m) { delete S.limitStopped[name]; continue }
     const reset = x.until ? Date.parse(x.until) <= t : (u.known && u.fiveHour && u.fiveHour.pct < 90)
-    if (reset && !limitNear) {
-      if (send(['--if', 'idle', m.address, 'Your usage limit has reset. Carry on where you left off.']).code === 0) say(name, 'usage limit reset: told it to carry on')
+    // Not --if idle: a finished turn nobody has looked at shows "done", which --if idle refuses.
+    if (reset && !limitNear && m.state !== 'working') {
+      if (send([m.address, 'Your usage limit has reset. Carry on where you left off.']).code === 0) say(name, 'usage limit reset: told it to carry on')
       delete S.limitStopped[name]
     }
   }
@@ -205,6 +207,24 @@ function tick() {
     if (DRY) { say(f, 'would hand over ' + fyisOf(id).filter((x) => x.to === f).length + ' FYI(s) while it works'); continue }
     const list = takeFyis(id, f)
     if (list.length && send(['--if', 'working', m.address, fyiBlock(list)]).code !== 0) for (const x of list) addFyi(id, x) // it stopped working first: keep them for later
+  }
+  // 6. Routine reports held for the idle lead: together, once the oldest has waited REPORT_HOLD_MS, at once when the
+  //    lead is working anyway (they land between its steps), or when no other member has work in progress (then the
+  //    lead is needed to hand out what comes next).
+  const heldR = heldReportsOf(id)
+  if (heldR.length && lead) {
+    const oldest = Math.min(...heldR.map((h) => Date.parse(h.at)))
+    const othersBusy = ms.some((m) => m.role !== 'lead' && (m.state === 'working' || m.state === 'blocked'))
+    const why = lead.state === 'working' ? 'the lead is working' : !othersBusy ? 'nobody else has work in progress' : t - oldest >= REPORT_HOLD_MS ? 'held ' + Math.round((t - oldest) / MIN) + ' min' : null
+    if (why && lead.state !== 'blocked') {
+      if (DRY) say('lead', 'would deliver ' + heldR.length + ' held report(s): ' + why)
+      else {
+        const list = takeHeldReports(id), fy = takeFyis(id, lead.name)
+        const r = send([lead.address, (fy.length ? fyiBlock(fy) + '\n\n' : '') + list.map((h) => h.envelope).join('\n\n')])
+        if (r.code === 0) say('lead', 'delivered ' + list.length + ' held report' + (list.length === 1 ? '' : 's') + ' (' + list.map((h) => h.from).join(', ') + '): ' + why)
+        else { for (const h of list) addHeldReport(id, h); for (const f of fy) addFyi(id, f) }
+      }
+    }
   }
   if (!DRY) writeJson(stateFile, S)
   return true
