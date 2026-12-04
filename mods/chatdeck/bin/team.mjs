@@ -38,6 +38,7 @@
 //   team reload [<name>...] [--force] restart members in their own conversations (picks up the task-board gate)
 //   team ls | team log [--json] | team digest [--since <iso>] [--write]
 //   team selftest [--live [--cwd <folder>]] [--keep] [--json]  check the team machinery on a throwaway team (--live: one real Haiku member)
+//   team cost [--since 2d|12h|<iso>] [--json] | team cost --session <id|path>   tokens and estimated cost per member, and what the context held
 //
 // The team comes from --team, $CHATDECK_TEAM, or the calling terminal's team label.
 import { spawnSync } from 'node:child_process'
@@ -81,6 +82,7 @@ const cmd = argv.shift()
 // team selftest: no team needed; it makes and removes its own.
 if (cmd === 'selftest') { const r = spawnSync('node', [join(HOME, 'mods', 'chatdeck', 'bin', 'selftest.mjs'), ...argv], { stdio: 'inherit' }); process.exit(r.status ?? 1) }
 const teamId = explicitTeam || process.env.CHATDECK_TEAM || labelsOf(myTerm).team
+
 const dirOf = (id) => join(ROOT, id)
 const now = () => new Date().toISOString()
 function log(id, entry) {
@@ -451,6 +453,38 @@ async function main() {
     out({ team: id, lead: s.address, model: pick.model, effort: pick.effort })
     return
   }
+
+  // team cost: where a team's tokens and estimated money go, member by member (bin/costreport.mjs does the counting).
+  // --session <id|path>: the same report for any one Claude Code conversation, team or not.
+  if (cmd === 'cost') {
+    const sinceArg = flag('--since'), sessionArg = flag('--session'), asJson = has('--json')
+    const since = !sinceArg ? null : /^\d+d$/.test(sinceArg) ? new Date(Date.now() - parseInt(sinceArg) * 86400000).toISOString() : /^\d+h$/.test(sinceArg) ? new Date(Date.now() - parseInt(sinceArg) * 3600000).toISOString() : sinceArg
+    const projects = join(homedir(), '.claude', 'projects')
+    const findTranscript = (sid) => { try { for (const d of readdirSync(projects)) { const p = join(projects, d, sid + '.jsonl'); if (existsSync(p)) return p } } catch {} return null }
+    const inputs = []
+    if (sessionArg) {
+      const p = existsSync(sessionArg) ? sessionArg : findTranscript(sessionArg)
+      if (!p) fail('no conversation ' + sessionArg + ' under ' + projects)
+      inputs.push('session=' + p)
+    } else {
+      if (!teamId) fail('cost needs --team <id>, or --session <id|path> for one conversation')
+      // Every terminal each member ran in (started, resumed, reloaded), and the conversation it held.
+      const seen = new Set()
+      const addresses = []
+      for (const e of readLog(teamId)) if ((e.kind === 'start' || e.kind === 'resume') && e.address && e.to) addresses.push([e.to, e.address])
+      for (const [name, address] of addresses) {
+        let path = null
+        try { path = JSON.parse(readFileSync(join(HOME, 'chatdeck-data', 'sessions', address + '.json'), 'utf8')).transcript_path } catch {}
+        if (!path || !existsSync(path)) { const g = hcJson(['get', address]); const t = g && (g.terminal || g); const sid = t && labelsOf(t)['chatdeck.session']; path = sid ? findTranscript(sid) : null }
+        if (path && !seen.has(name + '|' + path)) { seen.add(name + '|' + path); inputs.push(name + '=' + path) }
+      }
+      if (!inputs.length) fail('found no conversations for team ' + teamId)
+    }
+    const r = spawnSync('node', [join(HOME, 'mods', 'chatdeck', 'bin', 'costreport.mjs'), ...(since ? ['--since', since] : []), ...(asJson ? ['--json'] : []), ...inputs], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    process.stdout.write((sessionArg || asJson ? '' : 'Team ' + teamId + ': ') + (r.stdout || r.stderr))
+    process.exit(r.status ?? 1)
+  }
+
   if (!teamId) fail('no team: pass --team <id>, or run this from a team member')
   const info = teamInfo(teamId)
   if (!info) fail('no such team: ' + teamId)
