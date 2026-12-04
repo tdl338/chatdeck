@@ -1,7 +1,7 @@
 // The left sidebar: next-that-needs-you, Coordination and its teams, then spaces as
 // folding sections with their agents (newest update first), unread counts and drafts.
 import { View, div, svg } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, TextView } from "gpui-base";
 import { spaces, terminals, theme, run, exec, checking, settings, openOverlay, readTextFile, writeTextFile, setAgentOrder, pickFolder } from "herdr";
 import { S, setS, patchS, convos, currentAddress, openConvo, openCoord, statusColor, statusWord, dot, ago, iconBtn, ICON, viewOf, railFolded, toggleRail, setRailFolded, BIN, DATA, readJson, isCoord, CLAUDE, encodeCwd, transcriptPath, isPast, openPast, btn } from "./common.js";
 
@@ -21,7 +21,7 @@ export class Rail extends View {
     this.loadTeams(cx);
     this.loadHistory(cx);
     // Updates: tagged releases only, looked up at most once a day (update.mjs caches the answer); never installed by itself.
-    this.upd = null; this.updOpen = false; this.updLater = false; this.updBusy = false; this.updMsg = null;
+    this.upd = null; this.updOpen = false; this.updLater = false; this.updBusy = false; this.updMsg = null; this.updChecking = false; this.updCheckMsg = null;
     this.checkUpdate(cx);
     cx.timer.every(3 * 3600 * 1000, (cx) => this.checkUpdate(cx));
     cx.timer.every(30000, (cx) => this.loadHistory(cx));
@@ -201,7 +201,7 @@ export class Rail extends View {
 
     // A newer Chatdeck release: a quiet row; clicking it shows what changed and lets you update, wait or skip it.
     const u = this.upd;
-    const showUpd = (u && u.newer && !this.updLater) || this.updMsg;
+    const showUpd = (u && (u.newer || u.forced) && !this.updLater) || this.updMsg;
     const updRow = !showUpd ? null : v_flex().flex_none().px(4).pt(4).gap(4)
       .child(h_flex().id("upd").h(34).pl(10).pr(8).gap(8).items_center().rounded(8).bg(t.accent + "1a").cursor_pointer().hover((h) => h.bg(t.accent + "2e"))
         .on_click((_e, cx) => { this.updOpen = !this.updOpen; cx.notify(); })
@@ -209,7 +209,7 @@ export class Rail extends View {
         .child(div().flex_none().text_size(11).text_color(t.dim).child(this.updMsg ? "" : this.updOpen ? "hide" : "what's new")))
       .when(this.updOpen && !this.updMsg && Boolean(u), (e) => e.child(v_flex().px(10).py(8).gap(8).rounded(8).border(1).border_color(t.border).bg(t.surface)
         .child(div().text_size(11.5).text_color(t.dim).child("You have " + u.current + ". Updating replaces Chatdeck's own files; your teams, history and settings stay, and the old files are kept in chatdeck-data/backups."))
-        .child(div().max_h(180).overflow_y_scroll().text_size(12).line_height(1.45).text_color(t.muted).child(String(u.notes || "").split("\n").filter((l) => l.trim()).slice(0, 14).join("\n") || "No notes for this release."))
+        .child(div().id("upd-notes").max_h(180).overflow_y_scroll().text_size(12).line_height(1.45).text_color(t.muted).child(TextView.markdown("upd-md-" + (u.latest || ""), String(u.notes || "").replace(/</g, "\\<").trim() || "No notes for this release.")))
         .child(h_flex().flex_wrap().gap(6)
           .child(btn(t, "upd-go", this.updBusy ? "Updating…" : "Update now", (_e, cx) => {
             if (this.updBusy) return;
@@ -225,6 +225,19 @@ export class Rail extends View {
     // Herdr's own settings, always at the bottom of the sidebar.
     const settingsRow = v_flex().flex_none().px(4).pb(6)
       .child(div().flex_none().h(1).mx(8).my(6).bg(t.border))
+      // Check for updates now, rather than at the daily check. A newer release opens its note; otherwise it says so here.
+      .child(h_flex().id("upd-check").h(32).pl(10).pr(8).gap(8).items_center().rounded(8).cursor_pointer().hover((h) => h.bg(t.hover))
+        .on_click((_e, cx) => {
+          if (this.updChecking) return;
+          this.updChecking = true; this.updCheckMsg = null; cx.notify();
+          this.updateCmd(["check", "--force"], cx, (r) => {
+            this.updChecking = false;
+            if (r && r.available) { this.upd = { ...r, forced: true }; this.updLater = false; this.updMsg = null; this.updOpen = true; }
+            else this.updCheckMsg = !r ? "Couldn't check" : r.error ? "Couldn't check: " + r.error : "Up to date (" + r.current + ")";
+          });
+        })
+        .child(div().flex_none().w(15).text_size(13).text_color(t.muted).child("↻"))
+        .child(div().flex_1().truncate().text_size(13).text_color(t.muted).child(this.updChecking ? "Checking…" : this.updCheckMsg || "Check for updates")))
       .child(h_flex().id("settings").h(36).pl(10).pr(8).gap(8).items_center().rounded(8).cursor_pointer().hover((h) => h.bg(t.hover))
         .on_click(() => run("app.settings"))
         .child(svg(ICON("settings")).size(15).flex_none().text_color(t.muted))

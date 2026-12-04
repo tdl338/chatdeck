@@ -6,6 +6,11 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 Nothing yet.
 
+## 0.1.4 (2026-12-04)
+
+- **Check for updates** in the sidebar, above Settings: looks for a newer release right away. A newer one opens its note; otherwise the row says "Up to date". It works even with the daily check turned off (and leaves it off), and shows a release you skipped.
+- Release notes in the update box are formatted, not shown as raw Markdown.
+
 ## 0.1.3 (2026-12-04)
 
 - **Starting a team is its own page.** The "Start a team" form replaces the Coordination panel instead of pushing the graph down; Cancel brings the view back. "Add a member" takes the team's content area the same way, with the team header kept.

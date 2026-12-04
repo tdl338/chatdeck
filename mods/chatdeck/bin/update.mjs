@@ -34,7 +34,8 @@ async function latest() {
 function view(s) {
   const cur = current()
   const l = s.latest
-  return { current: cur, latest: l ? l.version : null, newer: !!(l && newer(l.version, cur) && s.skipped !== l.version && !s.off), notes: l ? l.notes : '', url: l ? l.url : null, skipped: s.skipped || null, off: !!s.off, checkedAt: s.checkedAt || null, error: s.error || null }
+  // available: a newer release exists, whatever was skipped or turned off (a check you asked for says so).
+  return { current: cur, latest: l ? l.version : null, available: !!(l && newer(l.version, cur)), newer: !!(l && newer(l.version, cur) && s.skipped !== l.version && !s.off), notes: l ? l.notes : '', url: l ? l.url : null, skipped: s.skipped || null, off: !!s.off, checkedAt: s.checkedAt || null, error: s.error || null }
 }
 
 const [cmd, arg] = process.argv.slice(2)
@@ -42,8 +43,10 @@ const s = readJson(STATE, {})
 if (cmd === 'off' || cmd === 'on') { s.off = cmd === 'off'; save(s); out(view(s)) }
 else if (cmd === 'skip') { s.skipped = String(arg || (s.latest && s.latest.version) || '').replace(/^v/, ''); save(s); out(view(s)) }
 else if (cmd === 'check') {
-  const due = process.argv.includes('--force') || !s.checkedAt || Date.now() - Date.parse(s.checkedAt) > DAY
-  if (due && !s.off) {
+  // --force: a check you asked for; it runs even with the daily check off (and leaves it off).
+  const force = process.argv.includes('--force')
+  const due = force || !s.checkedAt || Date.now() - Date.parse(s.checkedAt) > DAY
+  if (due && (!s.off || force)) {
     try { s.latest = await latest(); s.error = null } catch (e) { s.error = String(e.message || e).slice(0, 200) }
     s.checkedAt = new Date().toISOString(); save(s)
   }
