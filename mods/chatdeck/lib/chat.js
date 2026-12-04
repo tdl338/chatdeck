@@ -7,6 +7,11 @@ import { sendMessage, sendingOf, isPast, pastOf, resumePast, parseSuggestion, pa
 import { S, setS, patchS, currentAddress, convos, isCoord, viewOf, transcriptPath, transcript, bridge, verdicts, send, keysTo, interrupt, screen, parseDialog, answerDialog, setView, openConvo,
   statusColor, statusWord, btn, iconBtn, ICON, effortName, mono, hhmm, isClaudeTerm, nameOf, digestFloats } from "./common.js";
 
+// Markdown drops anything shaped like an HTML tag, so placeholders such as "<answer>" or "<title>" in agents' and team
+// messages vanished ("team send reviewer \"\" --re R4"). Escape "<" outside code (fenced blocks, inline code spans),
+// where it already shows as written.
+const keepAngles = (md) => String(md ?? "").split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/).map((part, i) => (i % 2 ? part : part.replace(/</g, "\\<"))).join("");
+
 const SLASH = [
   ["/rewind", "Pick a point in this chat to go back to"], ["/compact", "Summarize the chat to free up context"], ["/model", "Switch the model for this conversation"],
   ["/frugal stats", "Frugal's numbers for this session"], ["/frugal off", "Pause Frugal for this session"], ["/clear", "Start a fresh conversation here"],
@@ -366,7 +371,7 @@ export class Chat extends View {
     if (!open || !it.summary) return row;
     return v_flex().w_full().min_w(0).gap(8).child(row)
       .child(div().id("cmps-" + id).w_full().min_w(0).max_h(420).overflow_y_scroll().rounded(10).border(1).border_color(t.border).bg(t.surface).py(12).px(16)
-        .text_size(12.5).line_height(1.55).text_color(t.muted).child(TextView.markdown("cmpm-" + id, it.summary).selectable(true)));
+        .text_size(12.5).line_height(1.55).text_color(t.muted).child(TextView.markdown("cmpm-" + id, keepAngles(it.summary)).selectable(true)));
   }
 
   toolLine(t, it) {
@@ -404,7 +409,7 @@ export class Chat extends View {
           .when(Boolean(s.re), (e) => e.child(tag("answers " + s.re, t.done)))
           .child(div().flex_1())
           .child(div().flex_none().font_family(mono).text_size(11).text_color(t.dim).child(it.ts ? hhmm(it.ts) : "")))
-        .child(div().px(14).py(10).min_w(0).text_size(13.5).line_height(1.55).text_color(t.foreground).child(TextView.markdown("rcm-" + it.id + "-" + i, s.body).selectable(true)))
+        .child(div().px(14).py(10).min_w(0).text_size(13.5).line_height(1.55).text_color(t.foreground).child(TextView.markdown("rcm-" + it.id + "-" + i, keepAngles(s.body)).selectable(true)))
         .when(Boolean(s.note), (e) => e.child(div().px(14).pb(10).text_size(12).italic().text_color(t.dim).child(s.note)));
     }));
   }
@@ -602,11 +607,11 @@ export class Chat extends View {
           .when(showLive, (e) => e.child(div().flex_1().w(0).min_w(0).truncate().text_size(12.5).text_color(t.dim).child("· " + [lastTool.verb, lastTool.what].filter(Boolean).join(" "))))
           .when(!showLive, (e) => e.child(div().flex_1()))
           .child(div().flex_none().text_size(12).text_color(t.dim).child(narrow ? "Show" : "Show steps")));
-        if (lastText) body.push(div().w_full().max_w(720).min_w(0).overflow_hidden().text_size(14).line_height(1.6).text_color(t.foreground).child(TextView.markdown("md-" + lastText.id + turn.id, lastText.text).selectable(true)));
+        if (lastText) body.push(div().w_full().max_w(720).min_w(0).overflow_hidden().text_size(14).line_height(1.6).text_color(t.foreground).child(TextView.markdown("md-" + lastText.id + turn.id, keepAngles(lastText.text)).selectable(true)));
       } else {
         if (s.count > 1 && this.openTurns.has(turn.id)) body.push(h_flex().id("hide-" + turn.id).gap(6).items_center().cursor_pointer().text_size(12).text_color(t.dim).on_click((_e, cx) => { this.openTurns.delete(turn.id); cx.notify(); }).child(svg(ICON("chevron-down")).size(12)).child("Hide steps"));
         turn.items.forEach((it, ii) => {
-          if (it.k === "text") body.push(div().w_full().max_w(720).min_w(0).overflow_hidden().text_size(14).line_height(1.6).text_color(t.foreground).child(TextView.markdown("md-" + turn.id + "-" + ii, it.text).selectable(true)));
+          if (it.k === "text") body.push(div().w_full().max_w(720).min_w(0).overflow_hidden().text_size(14).line_height(1.6).text_color(t.foreground).child(TextView.markdown("md-" + turn.id + "-" + ii, keepAngles(it.text)).selectable(true)));
           else if (it.k === "tool") body.push(this.toolLine(t, it));
           else if (it.k === "checkpoint") body.push(h_flex().gap(10).items_center().text_size(11.5).text_color(t.dim)
             .child(div().flex_1().h(1).bg(t.border)).child(svg(ICON("rewind")).size(12)).child("Checkpoint" + (it.ts ? " · " + hhmm(it.ts) : ""))
