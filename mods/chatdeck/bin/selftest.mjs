@@ -172,6 +172,14 @@ try {
     return expect(a.json && a.json.kit === 'lean+agents' && b.json && b.json.kit === 'lean+agents+artifacts' && c.code !== 0 && /unknown tool kit part/.test(c.err + c.out), 'got ' + [a.json && a.json.kit, b.json && b.json.kit, c.code].join(', '))
   })
 
+  check('a member adds a task for itself (in its Doing, FYI to the lead) but not for others', () => {
+    const own = team('verifier', ['task', 'add', 'Add a regression test for seed 4242'])
+    const other = team('verifier', ['task', 'add', 'Fix the parser', '--for', 'engine'])
+    const t = own.json && (file('board.json', { tasks: [] }).tasks || []).find((x) => x.id === own.json.id)
+    const fyi = file('fyi.json', []).find((x) => x.to === 'lead' && x.text.includes(own.json && own.json.id) && /for itself/.test(x.text))
+    return expect(t && t.owner === 'verifier' && t.status === 'doing' && fyi && other.code !== 0 && /only for itself/.test(other.err + other.out), 'task ' + JSON.stringify(t && { owner: t.owner, status: t.status }) + ', fyi ' + !!fyi + ', other ' + other.code)
+  })
+
   check('team cost reads a conversation and prices it', () => {
     const tp = transcript('cost', [
       { type: 'user', message: { role: 'user', content: 'Add a cache.' }, timestamp: new Date().toISOString() },
