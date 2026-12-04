@@ -58,7 +58,10 @@ else if (cmd === 'apply') {
   const r = await fetch('https://codeload.github.com/' + REPO + '/zip/refs/tags/v' + want, { headers })
   if (!r.ok) { out({ ok: false, error: 'download of v' + want + ' failed: ' + r.status }); process.exit(1) }
   writeFileSync(zip, Buffer.from(await r.arrayBuffer()))
-  const x = spawnSync('tar', ['-xf', zip, '-C', work], { encoding: 'utf8' })
+  // Windows: PowerShell's Expand-Archive (a GNU tar from Git on PATH reads C:\\… as a remote host). Elsewhere: tar.
+  const x = process.platform === 'win32'
+    ? spawnSync('powershell', ['-NoProfile', '-Command', 'Expand-Archive -LiteralPath $env:CD_ZIP -DestinationPath $env:CD_DIR -Force'], { encoding: 'utf8', env: { ...process.env, CD_ZIP: zip, CD_DIR: work } })
+    : spawnSync('tar', ['-xf', zip, '-C', work], { encoding: 'utf8' })
   if (x.status !== 0) { out({ ok: false, error: 'could not unpack the release: ' + (x.stderr || x.stdout).trim().slice(0, 200) }); process.exit(1) }
   const dir = readdirSync(work).map((d) => join(work, d)).find((d) => existsSync(join(d, 'install.ps1')))
   if (!dir) { out({ ok: false, error: 'the release has no install.ps1' }); process.exit(1) }
