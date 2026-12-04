@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Teams: cost and communication
+- **Members add tasks for themselves.** `team task add "<title>"` from a member puts the task in its own Doing and tells the lead with an FYI; follow-up or split-off work from its own task only. Work for other members still goes through the lead (`--for <other>` is refused with the command to ask it).
+- Member cards fit their width: `83k · lean +1 · ↻12m` (context, kit, last compaction), details in the tooltip; the lead's circle shows its context on its own line.
 - **`team cost`.** Tokens and estimated cost per member, at API list prices, from every conversation the team's members had (ended and resumed ones too), and what the context held: thinking (estimated), scripts, script results, the fixed part, reminders, messages. `--since 2d|12h|<date>`, `--json`, and `--session <id|path>` for any one conversation.
 - **Member cards** in Coordination show the tool kit, the context size (amber from 300k) and the watchdog's last compaction; the lead's circle shows its context size.
 - **Routine reports wait for the lead.** A report or `task done` that asks nothing is held while the lead is idle and goes out together with the next ones: after 5 minutes, at once when the lead is working anyway, or when nobody else has work in progress. Questions, blockers, answers, the person's messages and `--now` go at once and take held reports with them. `task done` names the member's next board task. Coordination shows "N reports queued for the lead". (The drip team's lead spent 71% of its turns, 69% of its context reads, on routine reports.)
