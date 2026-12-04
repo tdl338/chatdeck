@@ -75,6 +75,12 @@ export const questionsOf = (id) => readJson(teamFile(id, 'questions.json'), [])
 export function addQuestion(id, q) { const all = questionsOf(id); const n = all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1; const rec = { id: 'Q' + n, status: 'open', at: now(), ...q }; all.push(rec); writeJson(teamFile(id, 'questions.json'), all); return rec }
 export function updateQuestion(id, qid, patch) { const all = questionsOf(id); const i = all.findIndex((x) => x.id.toLowerCase() === String(qid).toLowerCase()); if (i < 0) return null; all[i] = { ...all[i], ...patch }; writeJson(teamFile(id, 'questions.json'), all); return all[i] }
 
+// ---- Requests: a message that expects an answer back, numbered R1, R2... -------------------------
+// The sender adds --expect; the answer comes with --re <id> (or is matched when it is the only open one).
+export const requestsOf = (id) => readJson(teamFile(id, 'requests.json'), [])
+export function addRequest(id, r) { const all = requestsOf(id); const n = all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1; const rec = { id: 'R' + n, status: 'open', at: now(), ...r }; all.push(rec); writeJson(teamFile(id, 'requests.json'), all); return rec }
+export function closeRequest(id, rid, patch) { const all = requestsOf(id); const r = all.find((x) => x.id.toLowerCase() === String(rid).toLowerCase()); if (!r) return null; Object.assign(r, { status: 'answered', answeredAt: now() }, patch); writeJson(teamFile(id, 'requests.json'), all); return r }
+
 // ---- Task board ------------------------------------------------------------------------------
 export const STATUSES = ['todo', 'doing', 'review', 'blocked', 'done']
 export const boardOf = (id) => readJson(teamFile(id, 'board.json'), { tasks: [] })

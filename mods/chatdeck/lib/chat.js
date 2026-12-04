@@ -400,6 +400,8 @@ export class Chat extends View {
           .when(s.kind === "fyi", (e) => e.child(tag("no reply needed", t.dim)))
           .when(relay, (e) => e.child(tag("via you", t.accent)))
           .when(Boolean(s.urgent), (e) => e.child(tag("urgent", t.blocked)))
+          .when(Boolean(s.request), (e) => e.child(tag("needs a reply · " + s.request, t.accent)))
+          .when(Boolean(s.re), (e) => e.child(tag("answers " + s.re, t.done)))
           .child(div().flex_1())
           .child(div().flex_none().font_family(mono).text_size(11).text_color(t.dim).child(it.ts ? hhmm(it.ts) : "")))
         .child(div().px(14).py(10).min_w(0).text_size(13.5).line_height(1.55).text_color(t.foreground).child(TextView.markdown("rcm-" + it.id + "-" + i, s.body).selectable(true)))
