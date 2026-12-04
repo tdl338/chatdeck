@@ -38,6 +38,19 @@ export class Pop extends View {
   }
   close() { closeOverlay(this.p.overlay); }
   act(text, msg, cx) { send(this.p.addr, text); this.done = msg; cx.notify(); }
+  // bin/setmodel.mjs sends /model, answers Claude Code's "Switch model?" prompt and updates a team member's
+  // model label. It runs on its own, so a busy agent still switches after this popup closes.
+  changeModel(alias, name, cx) {
+    const a = this.p.addr;
+    if (!a) return;
+    const helper = ("model-" + a).replace(/[^a-z0-9_-]/gi, "-").slice(0, 32);
+    // A switch still waiting on a busy agent holds the helper's name: end it first, so the latest choice wins.
+    hc(["kill", helper]).catch(() => {}).then(() => hc(["run", "--bg", "--name", helper, "--no-parent", "--outlive-parent", "--no-notify", "--json", "--", "node", BIN() + "/setmodel.mjs", a, alias]))
+      .then((r) => { if (r.code !== 0) { this.done = "Couldn't switch: " + String(r.stderr || r.stdout).trim().split("\n")[0].slice(0, 120); cx.notify(); } })
+      .catch(() => {});
+    this.done = "Switching to " + name + ". If the agent is busy it switches when the turn ends.";
+    cx.notify();
+  }
   // Claude Code's /effort runs even mid-turn. A team member's label follows, so Coordination shows the new level.
   changeEffort(level, cx) {
     const a = this.p.addr;
@@ -114,10 +127,10 @@ export class Pop extends View {
       body.push(v_flex().gap(2).children(MODELS.map(([alias, name, sub]) => {
         const on = cur.includes(alias);
         return h_flex().id("m-" + alias).h(34).px(10).gap(10).items_center().rounded(7).cursor_pointer().when(on, (e) => e.bg(t.raised)).hover((h) => h.bg(t.hover))
-          .on_click((_e, cx) => this.act("/model " + alias, "Switching to " + name + ". If the agent is busy it switches when the turn ends.", cx))
+          .on_click((_e, cx) => this.changeModel(alias, name, cx))
           .child(div().w(14).text_color(t.accent).child(on ? "✓" : "")).child(div().flex_1().text_size(13).text_color(t.foreground).child(name)).child(div().text_size(11.5).text_color(t.dim).child(sub));
       })));
-      body.push(hr(), note("Switching sends /model to the agent."));
+      body.push(hr(), note("Switching sends /model to the agent and confirms Claude Code's prompt. Your default for new sessions stays as it is."));
     } else if (k === "context" || k === "compact") {
       const cw = b?.context_window || {};
       const used = cw.used_percentage ?? 0, size = cw.context_window_size;
