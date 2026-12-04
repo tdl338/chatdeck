@@ -1,0 +1,196 @@
+#!/usr/bin/env node
+// team selftest: checks the team machinery on a throwaway team, then removes it.
+// Members are plain terminals (no model, no cost); their conversations are synthetic files; every check runs the
+// real team.mjs, taskgate.mjs and watchdog.mjs. --live adds one real Haiku member (a few cents) to check tool kits
+// and reporting end to end. --keep leaves the team and terminals in place for a look.
+//   node selftest.mjs [--live [--cwd <trusted folder>]] [--keep] [--json]
+import { spawnSync } from 'node:child_process'
+import { writeFileSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { HOME, ROOT, SESSIONS, hc, hcJson, readJson, writeJson } from './teamkit.mjs'
+
+const argv = process.argv.slice(2)
+const LIVE = argv.includes('--live'), KEEP = argv.includes('--keep'), JSONOUT = argv.includes('--json')
+// The live member works in a folder Claude Code already trusts (a new one stops at the trust prompt): --cwd, else here.
+const LIVE_CWD = argv.includes('--cwd') ? argv[argv.indexOf('--cwd') + 1] : process.cwd()
+const BIN = join(HOME, 'mods', 'chatdeck', 'bin')
+const TEAMJS = join(BIN, 'team.mjs'), GATE = join(BIN, 'taskgate.mjs'), WATCH = join(BIN, 'watchdog.mjs')
+const id = 'selftest-' + Date.now().toString(36).slice(-5)
+const dir = join(ROOT, id)
+const work = join(tmpdir(), 'chatdeck-' + id)
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+const terms = {}, bridges = []
+const results = []
+
+const base = { ...process.env, CHATDECK_TEAM: id, CHATDECK_NO_WATCHDOG: '1', CHATDECK_JEV: 'off', CHATDECK_SELFTEST: '1' }
+// team.mjs as a member (its terminal), or as the person (no terminal)
+function team(as, args) {
+  const r = spawnSync('node', [TEAMJS, ...args], { encoding: 'utf8', env: { ...base, HC_TERMINAL_ID: as ? terms[as] : '' } })
+  let json = null; try { json = JSON.parse(r.stdout) } catch {}
+  return { code: r.status, out: r.stdout || '', err: r.stderr || '', json }
+}
+function gate(as, input) {
+  const f = join(work, 'hook-' + Date.now() + '.json'); writeFileSync(f, JSON.stringify(input))
+  const r = spawnSync('node', [GATE, '--team', id, '--name', as], { encoding: 'utf8', input: readFileSync(f), env: { ...base, HC_TERMINAL_ID: terms[as] } })
+  return { code: r.status, err: r.stderr || '' }
+}
+function watchOnce() { return spawnSync('node', [WATCH, '--team', id, '--once'], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: '' } }).stdout || '' }
+const log = () => { try { return readFileSync(join(dir, 'log.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch { return [] } }
+const file = (name, d) => readJson(join(dir, name), d)
+function check(name, fn) {
+  const t0 = Date.now()
+  let ok = false, detail = ''
+  try { const r = fn(); ok = r === true || (r && r.ok === true); detail = r && r.detail ? r.detail : '' } catch (e) { detail = String(e && e.message || e).slice(0, 300) }
+  results.push({ name, ok, ms: Date.now() - t0, detail })
+  if (!JSONOUT) process.stdout.write((ok ? '  pass  ' : '  FAIL  ') + name + (detail && !ok ? '\n        ' + detail : '') + '\n')
+}
+const expect = (cond, detail) => ({ ok: !!cond, detail: cond ? '' : detail })
+function dummy(name, role) {
+  const r = hc(['run', '--bg', '--no-notify', '--name', (id + '-' + name).slice(0, 32), '--label', 'team=' + id, '--label', 'chatdeck.name=' + name, '--label', 'role=' + role, '--label', 'chatdeck.gate=1', '--json', '--', 'node', '-e', 'setInterval(()=>{},1e9)'])
+  terms[name] = JSON.parse(r.stdout).address
+}
+function bridge(name, data) { const p = join(SESSIONS, terms[name] + '.json'); writeFileSync(p, JSON.stringify(data)); bridges.push(p) }
+function transcript(name, lines) { const p = join(work, name + '.jsonl'); writeFileSync(p, lines.map((l) => JSON.stringify(l)).join('\n') + '\n'); return p }
+
+function cleanup() {
+  if (KEEP) { process.stdout.write('Kept: team ' + id + ', terminals ' + Object.values(terms).join(' ') + ', files ' + work + '\n'); return }
+  for (const a of Object.values(terms)) hc(['kill', a])
+  for (const p of bridges) rmSync(p, { force: true })
+  rmSync(dir, { recursive: true, force: true })
+  rmSync(work, { recursive: true, force: true })
+}
+
+if (!JSONOUT) process.stdout.write('Chatdeck self-test on a throwaway team (' + id + ')\n')
+mkdirSync(work, { recursive: true }); mkdirSync(dir, { recursive: true })
+writeJson(join(dir, 'team.json'), { id, name: 'Self-test', goal: 'check the team machinery', cwd: work, started: new Date().toISOString() })
+try {
+  for (const [n, r] of [['lead', 'lead'], ['engine', 'implementer'], ['verifier', 'tester'], ['docs', 'writer']]) dummy(n, r)
+  sleep(800)
+
+  check('requests between members: --expect opens one, --re answers it straight back', () => {
+    const q = team('engine', ['send', 'verifier', 'Which seed failed?', '--expect', '--direct'])
+    const rid = q.json && q.json.request
+    const a = team('verifier', ['send', 'engine', 'Seed 4242.', '--re', rid || 'R1'])
+    const req = file('requests.json', []).find((x) => x.id === rid)
+    const ans = log().find((e) => e.from === 'verifier' && e.re === rid)
+    return expect(rid && req && req.status !== 'open' && ans && ans.route.choice === 'direct', 'request ' + rid + ' ' + (req && req.status) + '; answer route ' + (ans && ans.route.choice) + ' ' + a.err)
+  })
+
+  check('team forward passes a message on unchanged', () => {
+    team('engine', ['report', 'Which parser should I use?'])
+    const f = team('lead', ['forward', 'verifier', '--from', 'engine', 'for you'])
+    const e = log().find((x) => x.from === 'lead' && x.to === 'verifier' && x.forwarded === 'engine')
+    return expect(e && /Which parser should I use\?/.test(e.text), 'forwarded: ' + (f.err || f.out).slice(0, 200))
+  })
+
+  check('team decided records a decision and tells the lead with an FYI', () => {
+    team('verifier', ['decided', 'Use parser v2'])
+    const d = file('decisions.json', [])
+    const fyi = file('fyi.json', []).find((x) => x.to === 'lead' && /Use parser v2/.test(x.text))
+    return expect(d.length === 1 && d[0].id === 'D1' && fyi, 'decisions ' + d.length + ', fyi ' + !!fyi)
+  })
+
+  check('task done reports to the lead, is held while the lead is idle, and names the next task', () => {
+    team(null, ['task', 'add', 'Parse the files', '--for', 'engine'])
+    team(null, ['task', 'add', 'Write the parser tests', '--for', 'engine'])
+    team('engine', ['task', 'take', 'T1'])
+    const d = team('engine', ['task', 'done', 'T1', 'Parsed 40 files; docs/parse.md'])
+    const held = file('held-reports.json', [])
+    return expect(d.json && /held/.test(d.json.reported || '') && /^T2 /.test(d.json.next || '') && held.length === 1, 'reported ' + (d.json && d.json.reported) + ', next ' + (d.json && d.json.next) + ', held ' + held.length)
+  })
+
+  check('an urgent report goes at once and takes the held ones with it', () => {
+    const r = team('engine', ['report', 'Blocked: the build fails on Windows'])
+    return expect(r.json && r.json.sent === 'direct' && file('held-reports.json', []).length === 0, 'sent ' + (r.json && r.json.sent) + ', still held ' + file('held-reports.json', []).length)
+  })
+
+  check('report --now skips the hold', () => {
+    const r = team('engine', ['report', 'Deployed to staging.', '--now'])
+    return expect(r.json && r.json.sent === 'direct', 'sent ' + (r.json && r.json.sent))
+  })
+
+  check('the watchdog delivers held reports when nobody else has work in progress', () => {
+    team('docs', ['report', 'Guide updated; docs/guide.md'])
+    const before = file('held-reports.json', []).length
+    const out = watchOnce()
+    return expect(before === 1 && file('held-reports.json', []).length === 0 && /delivered 1 held report/.test(out), 'held before ' + before + ', watchdog: ' + out.trim().slice(-200))
+  })
+
+  check('the board stops a member without a task and asks the lead for one', () => {
+    const g = gate('docs', { tool_name: 'Edit', tool_input: { file_path: join(work, 'x.md') }, session_id: 's-docs', tool_use_id: 'toolu_1' })
+    const asked = log().find((e) => e.from === 'docs' && e.to === 'lead' && /needs a task/.test(e.text || ''))
+    return expect(g.code === 2 && asked, 'exit ' + g.code + ', asked lead ' + !!asked + ' ' + g.err.slice(0, 200))
+  })
+
+  check('work the person gives a member directly is allowed and recorded on the board', () => {
+    const tp = transcript('verifier', [{ type: 'user', uuid: 'u1', timestamp: new Date().toISOString(), message: { role: 'user', content: 'Please re-run the oracle on seed 7.' } }])
+    const g = gate('verifier', { tool_name: 'Bash', tool_input: { command: 'npm test' }, session_id: 's-ver', transcript_path: tp, tool_use_id: 'toolu_2' })
+    const t = (file('board.json', { tasks: [] }).tasks || []).find((x) => x.owner === 'verifier' && /^From you:/.test(x.title) && x.status === 'doing')
+    return expect(g.code === 0 && t, 'exit ' + g.code + ', task ' + !!t + ' ' + g.err.slice(0, 200))
+  })
+
+  check('re-reading a large file whole is refused once; reads inside scripts are left alone', () => {
+    const big = join(work, 'big.txt'); writeFileSync(big, 'x'.repeat(60 * 1024))
+    const read = (idTool) => gate('verifier', { tool_name: 'Read', tool_input: { file_path: big }, session_id: 's-ver', tool_use_id: idTool }).code
+    const r = [read('toolu_a'), read('toolu_b'), read('toolu_c'), read('repl_a'), read('repl_b')]
+    return expect(r.join(',') === '0,2,0,0,0', 'exit codes ' + r.join(','))
+  })
+
+  check('a held command that fails tells the member who held it', () => {
+    team('engine', ['send', 'ghost', 'hello', '--after-reset'])
+    const holds = file('holds.json', [])
+    for (const h of holds) h.after = new Date(Date.now() - 60000).toISOString()
+    writeJson(join(dir, 'holds.json'), holds)
+    const out = watchOnce()
+    const h = file('holds.json', [])[0]
+    return expect(h && h.status === 'failed' && /which failed/.test(out), 'hold ' + (h && h.status) + ', watchdog: ' + out.trim().slice(-200))
+  })
+
+  check('a member stopped on a usage limit is noticed and told to carry on after the reset', () => {
+    const tp = transcript('engine-limit', [{ type: 'assistant', isApiErrorMessage: true, message: { model: '<synthetic>', content: [{ type: 'text', text: "You've hit your usage limit · resets 3pm" }] } }])
+    bridge('engine', { session_id: 's-eng', transcript_path: tp })
+    watchOnce()
+    const noticed = !!(readJson(join(dir, 'watch-state.json'), {}).limitStopped || {}).engine
+    const S = readJson(join(dir, 'watch-state.json'), {}); S.limitStopped.engine.until = new Date(Date.now() - 60000).toISOString(); writeJson(join(dir, 'watch-state.json'), S)
+    const out = watchOnce()
+    return expect(noticed && /told it to carry on/.test(out), 'noticed ' + noticed + ', watchdog: ' + out.trim().slice(-200))
+  })
+
+  check('a member that finished a task with a large context is compacted once', () => {
+    team(null, ['task', 'add', 'Write the guide', '--for', 'docs'])
+    const tid = (file('board.json', { tasks: [] }).tasks || []).find((x) => x.owner === 'docs').id
+    team('docs', ['task', 'take', tid]); team('docs', ['task', 'done', tid, 'Wrote docs/guide.md'])
+    bridge('docs', { session_id: 's-docs', context_window: { current_usage: { input_tokens: 0, cache_read_input_tokens: 180000, cache_creation_input_tokens: 0 } } })
+    const S = readJson(join(dir, 'watch-state.json'), {}); S.members = S.members || {}; S.members.docs = { ...(S.members.docs || {}), state: 'idle', since: Date.now() - 5 * 60000 }; writeJson(join(dir, 'watch-state.json'), S)
+    const first = watchOnce(), second = watchOnce()
+    return expect(/docs: compacted after its task/.test(first) && !/docs: compacted/.test(second), 'first: ' + first.trim().slice(-160) + ' | second: ' + second.trim().slice(-160))
+  })
+
+  check('tool kits: parsing, adding and refusing unknown parts', () => {
+    const a = team(null, ['tools', 'ghost', 'lean+agents']), b = team(null, ['tools', 'ghost', '+artifacts']), c = team(null, ['tools', 'ghost', '+telepathy'])
+    return expect(a.json && a.json.kit === 'lean+agents' && b.json && b.json.kit === 'lean+agents+artifacts' && c.code !== 0 && /unknown tool kit part/.test(c.err + c.out), 'got ' + [a.json && a.json.kit, b.json && b.json.kit, c.code].join(', '))
+  })
+
+  if (LIVE) {
+    check('live: a lean member starts without the Skill tool and reports with team report', () => {
+      const s = team(null, ['start', 'probe', 'Send the lead the single word ok with team report, then stop.', '--role', 'tester', '--model', 'haiku', '--effort', 'low', '--cwd', LIVE_CWD])
+      if (!s.json || !s.json.address) return expect(false, 'start: ' + (s.err || s.out).slice(0, 200))
+      terms.probe = s.json.address
+      const g = hcJson(['get', s.json.address]); const args = (g && (g.terminal || g).argv) || []
+      const tools = args[args.indexOf('--tools') + 1] || ''
+      let rep = null
+      let trust = false
+      for (let i = 0; i < 45 && !rep && !trust; i++) { sleep(2000); rep = log().find((e) => e.from === 'probe' && e.to === 'lead'); trust = /trust (this|the files in this) folder/i.test(hc(['read', s.json.address]).stdout) }
+      if (trust) return expect(false, 'Claude Code asks whether to trust ' + LIVE_CWD + ': run the self-test from a folder you already use with Claude Code, or pass --cwd <folder>')
+      bridges.push(join(SESSIONS, s.json.address + '.json'))
+      return expect(tools && !/\bSkill\b/.test(tools) && args.includes('--strict-mcp-config') && rep, 'tools ' + tools + ', report ' + !!rep)
+    })
+  }
+} finally {
+  cleanup()
+}
+const failed = results.filter((r) => !r.ok)
+if (JSONOUT) process.stdout.write(JSON.stringify({ team: id, passed: results.length - failed.length, failed: failed.length, results }, null, 2) + '\n')
+else process.stdout.write((failed.length ? failed.length + ' of ' + results.length + ' checks failed' : 'All ' + results.length + ' checks passed') + '\n')
+process.exit(failed.length ? 1 : 0)
