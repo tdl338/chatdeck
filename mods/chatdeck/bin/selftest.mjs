@@ -199,6 +199,66 @@ try {
     return expect(row && row.calls === 2 && Math.abs(row.costTotal - want) < 1e-6, 'row ' + JSON.stringify(row && { calls: row.calls, cost: row.costTotal, want }) + ' ' + r.err.slice(0, 200))
   })
 
+  check('team task order sets the order team task next follows', () => {
+    const a = team(null, ['task', 'add', 'Order A']).json, b = team(null, ['task', 'add', 'Order B']).json, c = team(null, ['task', 'add', 'Order C']).json
+    const o = team('lead', ['task', 'order', c.id, a.id])
+    const n = team('docs', ['task', 'next']).json
+    for (const x of [a, b, c]) if (x.id !== (n && n.id)) team(null, ['task', 'remove', x.id])
+    if (n && n.id) team('docs', ['task', 'done', n.id, 'ok'])
+    return expect(o.json && o.json.order[0] === c.id && n && n.id === c.id, 'order ' + JSON.stringify(o.json || o.err) + ', next ' + (n && n.id))
+  })
+
+  check('team start --task starts a member with its board task in Doing (new or existing)', () => {
+    const env = { ...base, CHATDECK_FAKE_MEMBER: '1', HC_TERMINAL_ID: '' }
+    const run = (args) => { const r = spawnSync('node', [TEAMJS, ...args], { encoding: 'utf8', env }); let j = null; try { j = JSON.parse(r.stdout) } catch {} return { code: r.status, err: (r.stderr || '') + (r.stdout || ''), json: j } }
+    const s1 = run(['start', 'probe1', 'Write the importer', '--task', 'Importer: CSV', '--model', 'haiku', '--effort', 'low'])
+    if (s1.json && s1.json.address) terms.probe1 = s1.json.address
+    const pre = team(null, ['task', 'add', 'Exporter: JSON']).json
+    const s2 = run(['start', 'probe2', 'Write the exporter', '--task', pre.id, '--model', 'haiku', '--effort', 'low'])
+    if (s2.json && s2.json.address) terms.probe2 = s2.json.address
+    const tasks = file('board.json', { tasks: [] }).tasks
+    const t1 = tasks.find((x) => x.title === 'Importer: CSV'), t2 = tasks.find((x) => x.id === pre.id)
+    const dup = run(['start', 'probe1', 'again', '--model', 'haiku', '--effort', 'low'])
+    return expect(t1 && t1.owner === 'probe1' && t1.status === 'doing' && t2.owner === 'probe2' && t2.status === 'doing' && dup.code !== 0,
+      's1 ' + s1.err.slice(0, 160) + ' | s2 ' + s2.err.slice(0, 160) + ' | t1 ' + JSON.stringify(t1 && { o: t1.owner, s: t1.status }) + ' t2 ' + JSON.stringify(t2 && { o: t2.owner, s: t2.status }))
+  })
+
+  check('team start --worktree gives a member its own git worktree, kept out of git status', () => {
+    const repo = join(work, 'repo'); mkdirSync(repo, { recursive: true })
+    const g = (...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8' })
+    g('init', '-q'); writeFileSync(join(repo, 'a.txt'), 'a'); g('add', '.'); g('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'one')
+    const env = { ...base, CHATDECK_FAKE_MEMBER: '1', HC_TERMINAL_ID: '' }
+    const r = spawnSync('node', [TEAMJS, 'start', 'wt', 'Change a.txt', '--worktree', '--cwd', repo, '--model', 'haiku', '--effort', 'low'], { encoding: 'utf8', env })
+    let j = null; try { j = JSON.parse(r.stdout) } catch {}
+    if (j && j.address) terms.wt = j.address
+    const path = join(repo, '.claude', 'worktrees', 'wt')
+    const term = j && hcJson(['get', j.address]); const cwd = term && (term.terminal || term).cwd
+    const status = g('status', '--porcelain').stdout.trim()
+    const listed = (file('worktrees.json', {}).wt || {}).path
+    return expect(j && existsSync(join(path, 'a.txt')) && status === '' && listed && String(cwd || '').replace(/\\/g, '/').toLowerCase() === path.replace(/\\/g, '/').toLowerCase(),
+      'out ' + (r.stdout + r.stderr).slice(0, 200) + ' | exists ' + existsSync(path) + ' | status "' + status + '" | cwd ' + cwd)
+  })
+
+  check('stopping a member closes its requests and keeps its worktree until removed', () => {
+    const q = team('engine', ['send', 'wt', 'Which branch?', '--expect', '--direct'])
+    const rid = q.json && q.json.request
+    const s = team(null, ['stop', 'wt']); delete terms.wt
+    sleep(500)
+    const req = file('requests.json', []).find((x) => x.id === rid)
+    const path = join(work, 'repo', '.claude', 'worktrees', 'wt')
+    const kept = existsSync(path)
+    const rm = team(null, ['worktrees', '--remove', 'wt'])
+    return expect(rid && req && req.status === 'closed' && kept && !existsSync(path) && rm.code === 0, 'req ' + JSON.stringify(req && req.status) + ', kept ' + kept + ', removed ' + (rm.err || rm.out).slice(0, 160) + ' stop ' + s.out.slice(0, 120))
+  })
+
+  check('team requests --close closes one nobody needs any more', () => {
+    const q = team('engine', ['send', 'docs', 'Still need the guide?', '--expect', '--direct'])
+    const rid = q.json && q.json.request
+    const c = team('lead', ['requests', '--close', rid, 'not needed'])
+    const req = file('requests.json', []).find((x) => x.id === rid)
+    return expect(req && req.status === 'closed' && c.json && c.json.closed === rid, 'req ' + JSON.stringify(req) + ' ' + c.err.slice(0, 120))
+  })
+
   if (LIVE) {
     check('live: a lean member starts without the Skill tool and reports with team report', () => {
       const s = team(null, ['start', 'probe', 'Send the lead the single word ok with team report, then stop.', '--role', 'tester', '--model', 'haiku', '--effort', 'low', '--cwd', LIVE_CWD])

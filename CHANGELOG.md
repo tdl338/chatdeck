@@ -6,6 +6,16 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 Nothing yet.
 
+## 0.1.6 (2026-12-04)
+
+- **Start a member with its task.** `team start <name> "…" --task "<board title>"` (or `--task T12`) puts the task in the member's Doing before its first step, so it no longer opens with "I need a task". Without a task, a member ends its turn and waits for one instead of asking the lead.
+- **Task order.** `team task order T10 T17 T19`: these tasks are taken first, in this order; `team task next`, `task done`'s next task, `team board` and the Board view follow it. (The Trader lead removed and re-added tasks only to reorder them.)
+- **Git worktrees for members.** `team start … --worktree` gives the member its own worktree, `<repo>/.claude/worktrees/<name>`, where it makes its branches, so members no longer wait for the main folder or switch each other's branches. The folder is kept out of `git status`, gets the project's local permission rules, and the member goes back to it on resume. The first time, Claude Code asks the person whether to trust the new folder. `team worktrees [--remove <name>]`.
+- **Jev hands work to an idle member less eagerly.** Only to one with nothing else on the board, the role and model asked for, never with `--new` or `--worktree`, and the output says the named member was not started. (Jev gave the Trader planner work meant for a new implementer.)
+- **Stale requests close.** Stopping a member closes the requests it asked or owed; `team requests --close <R id>` closes one by hand; a lead passing on an answer is told to add `--re`; `task done` reminds a member of requests it still waits on.
+- **`team cost` says why the cache was written:** new content, a start or resume, a pause long enough for the cache to expire, a compaction, or another miss. (For the Trader team, nearly all of it was new content: nothing was written twice.)
+- `team selftest` checks task order, `start --task`, `--worktree` and closing requests (22 checks, plus the live one).
+
 ## 0.1.5 (2026-12-04)
 
 - **A team member's full-screen chat is a proper page.** Opened with ⤢ from Coordination it used to say "No conversation" with no controls. It now has the member's name, its team, role, model and effort, a **← Coordination** button back to the team, and the Chat / Split / Terminal views (the member's terminal shows in the terminal panel; the panel goes back to normal when you leave).

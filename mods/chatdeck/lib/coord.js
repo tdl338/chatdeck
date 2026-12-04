@@ -233,7 +233,7 @@ export class Coord extends View {
         .child(btn(t, "tk-add", "Add task", (_e, cx) => this.addTask(cx), "primary")))
       .when(Boolean(this.boardErr), (e) => e.child(div().px(14).pt(6).text_size(12).text_color(t.blocked).child(this.boardErr)))
       .child(h_flex().id("board-cols").flex_1().min_h(0).gap(10).py(12).px(14).items_start()
-        .children(COLS.map(([k, label, c]) => { const list = tasks.filter((x) => x.status === k); return v_flex().id("col-" + k).flex_1().min_w(0).h_full().gap(8)
+        .children(COLS.map(([k, label, c]) => { const list = tasks.filter((x) => x.status === k).sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || (Number(String(a.id).slice(1)) || 0) - (Number(String(b.id).slice(1)) || 0)); return v_flex().id("col-" + k).flex_1().min_w(0).h_full().gap(8)
           .child(h_flex().gap(7).items_center().px(2).pb(2).child(dot(c, 8)).child(div().text_size(12).font_semibold().text_color(t.foreground).child(label)).child(div().font_family(mono).text_size(11).text_color(t.dim).child(String(list.length))))
           .child(v_flex().id("colb-" + k).flex_1().min_h(0).gap(8).overflow_y_scroll().children((k === "done" ? list.slice().reverse() : list).map(card))
             .when(!list.length, (e) => e.child(div().py(10).text_center().text_size(11.5).text_color(t.dim).child(k === "todo" ? "Nothing waiting" : "None")))); })));
@@ -560,7 +560,7 @@ export class Coord extends View {
         .children(L.map((e, i) => v_flex().id("le-" + i).py(9).px(10).gap(4).rounded(8).hover((h) => h.bg(t.hover)).cursor_pointer()
           .on_click((_e, cx) => { const m = ms.find((x) => x.name === (e.from === "you" ? e.to : e.from)); if (m) this.select(m.address, cx); })
           .child(h_flex().flex_wrap().gap(6).items_center().text_size(11.5)
-            .child(div().font_semibold().text_color(who(e.from)).child(e.from)).child(div().text_color(t.dim).child({ start: "started", reuse: "gave the next task to", stop: "stopped", resume: "resumed", watch: "→", task: "· board ·", ask: "asked", answer: "answered", hold: "held for after the reset ·", fyi: "FYI →", perms: "changed permissions ·", decision: "recorded a decision for", tools: "changed the tool kit of" }[e.kind] ?? "→"))
+            .child(div().font_semibold().text_color(who(e.from)).child(e.from)).child(div().text_color(t.dim).child({ start: "started", reuse: "gave the next task to", stop: "stopped", resume: "resumed", watch: "→", task: "· board ·", ask: "asked", answer: "answered", hold: "held for after the reset ·", request: "closed a request ·", fyi: "FYI →", perms: "changed permissions ·", decision: "recorded a decision for", tools: "changed the tool kit of" }[e.kind] ?? "→"))
             .when(e.route?.choice === "lead" || e.route?.choice === "unsure", (x) => x.child(div().text_color(PURPLE).child("lead →")))
             .child(div().text_color(who(e.to)).child(e.to)).child(div().flex_1()).child(div().font_family(mono).text_color(t.dim).child(hhmm(e.t))))
           .when(Boolean(e.text), (x) => x.child(div().text_size(12.5).line_height(1.45).text_color(t.muted).child(e.kind === "start" ? e.text + " (" + e.model + ", " + e.effort + ")" : e.text)))
