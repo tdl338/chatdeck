@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Teams: cost and communication
+- **`team cost`.** Tokens and estimated cost per member, at API list prices, from every conversation the team's members had (ended and resumed ones too), and what the context held: thinking (estimated), scripts, script results, the fixed part, reminders, messages. `--since 2d|12h|<date>`, `--json`, and `--session <id|path>` for any one conversation.
+- **Member cards** in Coordination show the tool kit, the context size (amber from 300k) and the watchdog's last compaction; the lead's circle shows its context size.
 - **Routine reports wait for the lead.** A report or `task done` that asks nothing is held while the lead is idle and goes out together with the next ones: after 5 minutes, at once when the lead is working anyway, or when nobody else has work in progress. Questions, blockers, answers, the person's messages and `--now` go at once and take held reports with them. `task done` names the member's next board task. Coordination shows "N reports queued for the lead". (The drip team's lead spent 71% of its turns, 69% of its context reads, on routine reports.)
 - **`team selftest [--live]`.** Checks the team machinery on a throwaway team with dummy members and synthetic conversations (14 checks, no model calls), plus one real Haiku member with `--live`; then removes everything.
 - The watchdog's "usage limit reset, carry on" message reached members Herdr shows as "done" (it used `--if idle`, which refuses that state).

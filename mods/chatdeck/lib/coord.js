@@ -71,6 +71,14 @@ export class Coord extends View {
           this.questions = (await rj("questions.json", [])).filter((q) => q.status === "open");
           this.holds = (await rj("holds.json", [])).filter((h) => h.status === "held");
           this.heldReports = await rj("held-reports.json", []);
+          // Member cards: each one's tool kit, and its context size from the status-line bridge.
+          this.kits = await rj("kits.json", {});
+          const ctx = {};
+          for (const m of this.members()) {
+            const s = await readTextFile(DATA() + "/sessions/" + m.address + ".json").catch(() => null);
+            try { const u = JSON.parse(s).context_window.current_usage; ctx[m.address] = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0); } catch {}
+          }
+          this.ctxOf = ctx;
           // The team's watchdog runs while it has live members (it ends by itself once they're gone).
           if (!this.watched[id] && this.members().length) { this.watched[id] = true; exec("node", [BIN() + "/team.mjs", "watch", "--team", id]).catch(() => {}); }
           const dg = await readTextFile(DATA() + "/teams/" + id + "/digest.json").catch(() => null);
@@ -113,6 +121,18 @@ export class Coord extends View {
   waitingWhy(m) {
     const w = this.waitingOn(m);
     return w.map((n) => { const rs = (this.requests || []).filter((r) => r.from === m.name && r.to === n).map((r) => r.id + " " + String(r.text || "").slice(0, 60)); const ts = m.role !== "lead" ? [] : (this.board?.tasks || []).filter((x) => x.status === "doing" && x.owner === n).map((x) => x.id + " " + x.title.slice(0, 60)); return n + ": " + [...rs, ...ts].join("; "); }).join("\n");
+  }
+  // What a member card shows besides its status: tool kit, context size, last compaction by the watchdog.
+  memberInfo(m) {
+    const kit = (this.kits || {})[m.name] || "all";
+    const tok = (this.ctxOf || {})[m.address];
+    const c = [...(this.log || [])].reverse().find((e) => e.kind === "watch" && e.to === m.name && /^compacted/.test(e.text || ""));
+    const ago = c ? Math.round((Date.now() - Date.parse(c.t)) / 60000) : null;
+    return { kit, tok, ctxText: tok ? Math.round(tok / 1000) + "k" : "", big: (tok || 0) >= 300000, compacted: ago == null ? "" : "compacted " + (ago < 60 ? ago + "m" : ago < 1440 ? Math.round(ago / 60) + "h" : Math.round(ago / 1440) + "d") + " ago" };
+  }
+  memberTip(m) {
+    const i = this.memberInfo(m);
+    return "Tool kit: " + i.kit + (i.tok ? " · context " + i.ctxText + " tokens (every step re-reads it)" : "") + (i.compacted ? " · " + i.compacted : "");
   }
   statusText(m) {
     // An idle lead whose members are still working is waiting for their reports, not stuck: say on whom.
@@ -476,18 +496,23 @@ export class Coord extends View {
       const on = sel === m.address, col = statusColor(t, m.status);
       if (m.role === "lead") return v_flex().id("n-" + m.address).absolute().left(Math.round(x - L / 2)).top(Math.round(y - L / 2)).size(L).rounded_full().border(2).border_color(on ? t.accent : "#4c3f7a").bg(on ? t.raised : t.background)
         .items_center().justify_center().gap(2).cursor_pointer().on_click((_e, cx) => this.select(m.address, cx))
-        .child(dot(col, 9)).child(div().text_size(compact ? 13 : 15).font_semibold().text_color(t.foreground).child("lead")).when(!compact, (e) => e.child(div().font_family(mono).text_size(10.5).text_color(t.dim).child(m.model + " · " + m.effort))).child(div().text_size(11).text_color(col).child(this.statusText(m)));
+        .child(dot(col, 9)).child(div().text_size(compact ? 13 : 15).font_semibold().text_color(t.foreground).child("lead")).when(!compact, (e) => e.child(div().font_family(mono).text_size(10.5).text_color(t.dim).child(m.model + " · " + m.effort + (this.memberInfo(m).ctxText ? " · " + this.memberInfo(m).ctxText : "")))).child(div().text_size(11).text_color(col).child(this.statusText(m))).tooltip(this.memberTip(m));
       if (compact && !helpers.includes(m)) return h_flex().id("n-" + m.address).absolute().left(Math.round(x - 56)).top(Math.round(y - 15)).w(112).h(30).px(10).gap(6).items_center().rounded_full().border(1).border_color(on ? t.accent : t.border).bg(on ? t.raised : t.background).cursor_pointer()
-        .tooltip(m.name + " · " + this.statusText(m) + (this.longRun(m) ? ": " + this.longRun(m).what : "") + " · " + m.model + " · " + m.effort).on_click((_e, cx) => this.select(m.address, cx))
+        .tooltip(m.name + " · " + this.statusText(m) + (this.longRun(m) ? ": " + this.longRun(m).what : "") + " · " + m.model + " · " + m.effort + "\n" + this.memberTip(m)).on_click((_e, cx) => this.select(m.address, cx))
         .child(dot(col, 8)).child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(m.name));
       if (helpers.includes(m)) return h_flex().id("n-" + m.address).absolute().left(Math.round(x - 60)).top(Math.round(y - 14)).h(28).px(10).gap(6).items_center().rounded_full().border(1).border_dashed().border_color("#4a4f57").bg(t.background).cursor_pointer()
         .tooltip(m.name + ": helper · " + m.model + " · " + m.effort).on_click((_e, cx) => this.select(m.address, cx))
         .child(dot(col, 6)).child(div().text_size(11.5).text_color(t.muted).child(m.name)).child(div().text_size(11).text_color(t.dim).child(m.life === "short" ? "short-lived" : "long-lived"));
       return v_flex().id("n-" + m.address).absolute().left(Math.round(x - 80)).top(Math.round(y - 22)).w(160).py(6).px(10).rounded(14).border(1).border_color(on ? t.accent : t.border).bg(on ? t.raised : t.background).shadow_lg().cursor_pointer()
-        .tooltip(m.name + " · " + m.role + (this.longRun(m) ? " · " + this.longRun(m).label + ": " + this.longRun(m).what + " (messages to it wait until this ends)" : "") + (m.task ? " · " + m.task : "") + " · model and effort " + PICKED(m.picked))
+        .tooltip(m.name + " · " + m.role + (this.longRun(m) ? " · " + this.longRun(m).label + ": " + this.longRun(m).what + " (messages to it wait until this ends)" : "") + (m.task ? " · " + m.task : "") + " · model and effort " + PICKED(m.picked) + "\n" + this.memberTip(m))
         .on_click((_e, cx) => this.select(m.address, cx))
         .child(h_flex().gap(7).items_center().child(dot(col, 9)).child(div().text_size(13).font_semibold().text_color(t.foreground).child(m.name)).child(div().flex_1().truncate().text_size(11).text_color(col).child(this.statusText(m))))
-        .child(div().pl(16).truncate().font_family(mono).text_size(10.5).text_color(t.dim).child(m.model + " · " + m.effort));
+        .child(div().pl(16).truncate().font_family(mono).text_size(10.5).text_color(t.dim).child(m.model + " · " + m.effort))
+        .child((() => { const i = this.memberInfo(m);
+          return h_flex().pl(16).gap(5).items_center().font_family(mono).text_size(10.5).text_color(t.dim)
+            .child(div().flex_none().child(i.kit))
+            .when(Boolean(i.ctxText), (e) => e.child(div().flex_none().child("·")).child(div().flex_none().text_color(i.big ? t.blocked : t.dim).child(i.ctxText)))
+            .when(Boolean(i.compacted), (e) => e.child(div().flex_none().child("·")).child(div().min_w(0).truncate().child(i.compacted))); })());
     };
     return div().id("graph").size_full().relative().overflow_hidden()
       .on_size_change((s, cx) => { const z = Number(settings().zoom) || 1; const w = s.width / z, h = s.height / z; if (Math.abs(w - this.size.width) > 2 || Math.abs(h - this.size.height) > 2) { this.size = { width: w, height: h }; cx.notify(); } })
