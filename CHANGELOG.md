@@ -1,6 +1,20 @@
 # Changelog
 
+Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer one in its sidebar. New work goes under Unreleased until it is released.
+
 ## Unreleased
+
+Nothing yet.
+
+## 0.1.0 (2026-12-04)
+
+The first tagged release.
+
+### Updates
+- **Versions and releases.** Chatdeck has a version (`mods/chatdeck/mod.json`), and each one is a tagged GitHub release whose notes are its section here.
+- **Update check.** Once a day Chatdeck asks GitHub's public API for the latest release (only tagged releases count). When there's a newer one, "Update to x.y.z" appears at the bottom of the sidebar; click it for what changed, then *Update now*, *Later* or *Skip this version*. It never updates by itself. *Don't check for updates* turns the check off (`node update.mjs on` turns it back on).
+- **`install.ps1 -Update`** replaces Chatdeck's own files (its two mods, its skills and the `team` command) and moves the old ones to `chatdeck-data/backups/<time>`. Teams, history and settings are left alone, and so are the layout and keys. Herdr reloads the mod by itself.
+- The task-board check no longer blocks a `team` command whose quoted message contains `;` or `&&`.
 
 ### Teams: cost and communication
 - **Members add tasks for themselves.** `team task add "<title>"` from a member puts the task in its own Doing and tells the lead with an FYI; follow-up or split-off work from its own task only. Work for other members still goes through the lead (`--for <other>` is refused with the command to ask it).

@@ -108,7 +108,8 @@ function lastPersonMessage(path) {
 const READ_ONLY = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebFetch', 'WebSearch', 'Poll', 'Skill', 'ToolSearch', 'TodoRead', 'TodoWrite', 'ListAgents', 'Monitor', 'TaskOutput', 'BashOutput', 'ExitPlanMode'])
 if (READ_ONLY.has(tool)) allow()
 const teamCmd = (c) => /^\s*(team(\.cmd)?|hc(\.exe)?|node\s+["']?[^"'\s]*team\.mjs["']?)\s/i.test(String(c) + ' ')
-const split = (c) => String(c).split(/\s*(?:&&|\|\||;)\s*/).filter(Boolean)
+// Split at && || ; outside quotes only: a quoted message may contain them ("Go ahead; tree is yours.").
+const split = (c) => String(c).replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""').split(/\s*(?:&&|\|\||;)\s*/).filter(Boolean)
 if (tool === 'Bash' && ti.command && split(ti.command).every(teamCmd)) allow()
 if (tool === 'REPL' && ti.code) {
   const cmds = [...String(ti.code).matchAll(/\$`([^`]*)`/g)].map((m) => m[1])
@@ -136,7 +137,7 @@ const last = asks[name] ? Date.parse(asks[name]) : 0
 let asked = false
 if (Date.now() - last > 10 * 60000) {
   const waiting = mine.find((t) => t.status === 'todo')
-  const text = name + ' needs a task: it tried to work (' + tool + (what && what !== tool ? ': ' + what : '') + ') with nothing in Doing' + (waiting ? ' (its ' + waiting.id + ' waits for ' + waiting.after + ')' : '') + '. Add one: team task add "<title>" --for ' + name + ' , or tell it to wait.'
+  const text = name + ' needs a task: it tried to work (' + tool + (what && what !== tool ? ': ' + what : '') + ') with nothing in Doing' + (waiting ? ' (its ' + waiting.id + ' waits for ' + waiting.after + ')' : '') + '. Add one: team task add "…" --for ' + name + ' , or tell it to wait.'
   const r = spawnSync('node', [TEAM_JS, 'report', text, '--team', team], { encoding: 'utf8', env: process.env })
   asked = r.status === 0
   if (asked) { asks[name] = new Date().toISOString(); writeJson(teamFile(team, 'gate-asks.json'), asks) }
