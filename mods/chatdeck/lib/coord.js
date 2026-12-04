@@ -70,6 +70,7 @@ export class Coord extends View {
           this.requests = (await rj("requests.json", [])).filter((r) => r.status === "open");
           this.questions = (await rj("questions.json", [])).filter((q) => q.status === "open");
           this.holds = (await rj("holds.json", [])).filter((h) => h.status === "held");
+          this.heldReports = await rj("held-reports.json", []);
           // The team's watchdog runs while it has live members (it ends by itself once they're gone).
           if (!this.watched[id] && this.members().length) { this.watched[id] = true; exec("node", [BIN() + "/team.mjs", "watch", "--team", id]).catch(() => {}); }
           const dg = await readTextFile(DATA() + "/teams/" + id + "/digest.json").catch(() => null);
@@ -598,6 +599,7 @@ export class Coord extends View {
       .child(v_flex().flex_1().min_w(160).gap(3)
         .child(h_flex().min_w(0).gap(10).items_end().child(div().flex_shrink_1().min_w(0).truncate().text_size(16).font_semibold().text_color(t.foreground).child(team.name ?? id)).child(div().flex_none().text_size(12).text_color(t.dim).child(ms.length + (ms.length === 1 ? " session" : " sessions")))
           .when(this.holds.length > 0, (e) => e.child(div().id("held-n").flex_none().text_size(12).text_color(t.blocked).tooltip("Held until the 5-hour usage limit resets, then sent by the watchdog: " + this.holds.map((h) => h.id + " " + h.cmd + " " + (h.args[0] || "")).join(", ")).child("· " + this.holds.length + " held until the limit resets"))))
+          .when((this.heldReports || []).length > 0, (e) => e.child(div().id("held-r").flex_none().text_size(12).text_color(t.dim).tooltip("Routine reports waiting for the lead, delivered together within a few minutes: " + this.heldReports.map((h) => h.from).join(", ")).child("· " + this.heldReports.length + " report" + (this.heldReports.length === 1 ? "" : "s") + " queued for the lead")))
         .when(Boolean(team?.goal), (e) => e.child(div().truncate().text_size(12.5).text_color(t.muted).child(team.goal))))
       .when(Boolean(team), (e) => e.child(h_flex().flex_wrap().gap(6)
         // Some members ended (Herdr restarted, or they were stopped with the team): bring them all back at once.
