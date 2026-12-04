@@ -6,6 +6,11 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 Nothing yet.
 
+## 0.1.5 (2026-12-04)
+
+- **A team member's full-screen chat is a proper page.** Opened with ⤢ from Coordination it used to say "No conversation" with no controls. It now has the member's name, its team, role, model and effort, a **← Coordination** button back to the team, and the Chat / Split / Terminal views (the member's terminal shows in the terminal panel; the panel goes back to normal when you leave).
+- **Commands for scripts:** `herdr-app do chatdeck.open-<terminal>` opens any conversation, team members included; `chatdeck.coord` opens Coordination.
+
 ## 0.1.4 (2026-12-04)
 
 - **Check for updates** in the sidebar, above Settings: looks for a newer release right away. A newer one opens its note; otherwise the row says "Up to date". It works even with the daily check turned off (and leaves it off), and shows a release you skipped.

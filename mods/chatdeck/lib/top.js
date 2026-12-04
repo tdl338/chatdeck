@@ -3,7 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, run, window, openOverlay, closeOverlay, nextCommand, checking, setWindowTitle, spaces, settings, layout } from "herdr";
-import { currentAddress, isCoord, dispatchQueues, convos, pastOf, ago, activeTab, isPast } from "./common.js";
+import { currentAddress, isCoord, dispatchQueues, convos, pastOf, ago, activeTab, isPast, openCoord, openConvo } from "./common.js";
 import { S, setS, currentConvo, viewOf, setView, applyView, toggleRail, railFolded, setRailFolded, canSplit, findNode, iconBtn, ICON, digestFloats } from "./common.js";
 
 // Below this window width (logical px) the sidebar folds itself; it comes back when there's room again.
@@ -46,6 +46,9 @@ function watch(view, cx) {
       else if (c === "toggle-panel") togglePanel();
       else if (c.startsWith("pop-")) openOverlay({ mod: "chatdeck", props: { part: "pop", kind: c.slice(4), addr: currentAddress() }, kind: "popup", at: { x: 380, y: 420 }, width: 340, height: c === "pop-frugal" ? 600 : 420 });
       else if (c.startsWith("view-") && cv) setView(cv.address, c.slice(5));
+      // "chatdeck.open-t4w" shows that conversation (a team member too); "chatdeck.coord" shows Coordination. For scripts and tests.
+      else if (c.startsWith("open-")) openConvo(c.slice(5));
+      else if (c === "coord") openCoord();
       cx.notify();
     }
   });
@@ -155,7 +158,9 @@ export class Top extends View {
     const past = !coord && !cv ? pastOf(currentAddress()) : null;
     const psp = past ? spaces().find((s) => s.id === past.space) : null;
     const title = coord ? "Coordination" : cv ? cv.task : past ? (S("sessSpace", {})[past.session]?.task || past.title || "Ended conversation") : "No conversation";
-    const sub = coord ? "teams and their sessions" : cv ? [cv.appName, sp?.name, sp?.branch].filter(Boolean).join(" · ") : past ? ["Ended " + ago(past.mtime) + " ago", psp?.name].filter(Boolean).join(" · ") : "";
+    // Only on the member's own page: back in Coordination the member is still the current conversation.
+    const mem = !coord ? cv?.member : null;
+    const sub = coord ? "teams and their sessions" : mem ? [mem.team, mem.role, [mem.model, mem.effort].filter(Boolean).join(" · ")].filter(Boolean).join(" · ") : cv ? [cv.appName, sp?.name, sp?.branch].filter(Boolean).join(" · ") : past ? ["Ended " + ago(past.mtime) + " ago", psp?.name].filter(Boolean).join(" · ") : "";
     // Tight on room: the switch goes icon-only, then the subtitle goes, so the title keeps its width.
     const w = this.w ?? 800;
     const icons = w < 560, noSub = w < 440;
@@ -171,6 +176,11 @@ export class Top extends View {
     };
     return h_flex().id("action").size_full().px(8).gap(10).items_center()
       .on_size_change((s, cx) => { const z = Number(settings().zoom) || 1; const nw = Math.round(s.width / z); if (Math.abs(nw - (this.w ?? 0)) > 2) { this.w = nw; cx.notify(); } })
+      // A team member opened full screen: back to its team in Coordination.
+      .when(Boolean(mem), (e) => e.child(h_flex().id("back-coord").flex_none().h(26).px(8).gap(6).items_center().rounded(6).cursor_pointer().text_size(12.5).text_color(t.dim)
+        .hover((h) => h.bg(t.hover).text_color(t.foreground)).tooltip("Back to the team in Coordination")
+        .on_click(() => openCoord(mem.team))
+        .child(div().child("←")).child(svg(ICON("coord")).size(13)).when(!icons, (x) => x.child("Coordination"))))
       .child(div().flex_shrink_1().min_w(0).truncate().text_size(14).font_semibold().text_color(t.foreground).child(title))
       .when(!noSub, (e) => e.child(div().flex_1().w(0).min_w(0).truncate().text_size(12).text_color(t.dim).child(sub)))
       .when(noSub, (e) => e.child(div().flex_1()))
