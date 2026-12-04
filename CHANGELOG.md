@@ -6,6 +6,11 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 Nothing yet.
 
+## 0.1.3 (2026-12-04)
+
+- **Starting a team is its own page.** The "Start a team" form replaces the Coordination panel instead of pushing the graph down; Cancel brings the view back. "Add a member" takes the team's content area the same way, with the team header kept.
+- **A new team's folder is always chosen.** There is no default any more: the form says "no folder chosen" until you pick one, with the folder it used to assume offered as a button. Starting without a folder, name or goal says what's missing instead of doing nothing.
+
 ## 0.1.2 (2026-12-04)
 
 - **Placeholders show in chats.** Text shaped like an HTML tag, such as `<answer>`, `<title>` or `<id>`, disappeared from team message cards, agents' replies and turn summaries (a request note read `team send reviewer "" --re R4`). It now shows as written; code was already unaffected.

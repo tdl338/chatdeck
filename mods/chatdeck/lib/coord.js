@@ -372,12 +372,14 @@ export class Coord extends View {
 
   createTeam(cx) {
     const name = this.nameIn.value().trim(), goal = this.goalIn.value().trim();
-    if (!name || !goal) return;
+    // No default folder: a team started in the wrong place is hard to notice, so the folder is always chosen.
+    if (!this.pickedFolder) { this.creating = "Choose the folder the team works in first."; cx.notify(); return; }
+    if (!name || !goal) { this.creating = "Give the team a name and a goal."; cx.notify(); return; }
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "team";
     this.creating = "starting";
     cx.notify();
     cx.spawn(async (cx) => {
-      const folder = this.teamFolder();
+      const folder = this.pickedFolder;
       const r = await exec("node", [BIN() + "/team.mjs", "new", id, "--name", name, "--goal", goal, ...(folder ? ["--cwd", folder] : [])], { timeout: 60000, cwd: folder || undefined }).catch((e) => ({ code: 1, stderr: String(e) }));
       this.creating = r.code === 0 ? false : "Couldn't start the team: " + (r.stderr || "").trim();
       if (r.code === 0) { setS("team", id); this.nameIn.set_value(""); this.goalIn.set_value(""); this.pickedFolder = null; }
@@ -643,21 +645,34 @@ export class Coord extends View {
         .child(iconBtn(t, "more", div().text_size(15).child("⋯"), "More: new goal, pause, stop team", (_e, cx) => { this.panel = this.panel === "more" ? null : "more"; cx.notify(); }))))
       // New team lives on the sidebar's + next to Coordination; with the sidebar folded it's offered here.
       .when(railFolded(), (e) => e.child(iconBtn(t, "nt", ICON("plus"), "New team", toggleForm)));
-    const form = this.creating ? v_flex().p(16).gap(10).border_b(1).border_color(t.border)
-      .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Start a team"))
+    const formInner = this.creating ? v_flex().w_full().max_w(560).gap(12)
+      .child(div().text_size(16).font_semibold().text_color(t.foreground).child("Start a team"))
       .child(div().text_size(12.5).line_height(1.5).text_color(t.dim).child("A lead session plans the work and starts long-lived workers. Jev picks each one's model and effort when it's set up; otherwise the lead does, or a default by role."))
-      .child(h_flex().id("nt-folder").min_w(0).gap(6).items_center().text_size(12).text_color(t.dim).tooltip(this.teamFolder() ?? "Your home folder")
-        .child(div().flex_none().child("Works in")).child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(11.5).text_color(t.muted).child((this.teamFolder() ?? "your home folder").replace(/\\/g, "/").replace(/^.*\/(?=[^/]+\/[^/]+$)/, "…/")))
-        .child(btn(t, "nt-pick", "Change…", (_e, cx) => cx.spawn(async (cx) => { const f = await pickFolder({ prompt: "Use this folder" }).catch(() => null); if (f) { this.pickedFolder = f; cx.notify(); } }))))
+      // The folder is always chosen: no default. The current one is offered as a button, never used unasked.
+      .child((() => {
+        const short = (p) => String(p).replace(/\\/g, "/").replace(/^.*\/(?=[^/]+\/[^/]+$)/, "…/");
+        const pick = btn(t, "nt-pick", this.pickedFolder ? "Change…" : "Choose folder…", (_e, cx) => cx.spawn(async (cx) => { const f = await pickFolder({ prompt: "Use this folder" }).catch(() => null); if (f) { this.pickedFolder = f; if (this.creating === "Choose the folder the team works in first.") this.creating = true; cx.notify(); } }), this.pickedFolder ? "plain" : "primary");
+        const here = this.teamFolder();
+        return v_flex().gap(6)
+          .child(h_flex().id("nt-folder").min_w(0).gap(6).items_center().text_size(12).text_color(t.dim).tooltip(this.pickedFolder || "No folder chosen yet")
+            .child(div().flex_none().child("Works in"))
+            .child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(11.5).text_color(this.pickedFolder ? t.foreground : t.blocked).child(this.pickedFolder ? short(this.pickedFolder) : "no folder chosen"))
+            .child(pick))
+          .when(!this.pickedFolder && Boolean(here), (e) => e.child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim)
+            .child(div().flex_none().child("or"))
+            .child(btn(t, "nt-here", "Use " + short(here), (_e, cx) => { this.pickedFolder = here; if (this.creating === "Choose the folder the team works in first.") this.creating = true; cx.notify(); }))));
+      })())
       .child(field(t, Input.new(this.nameIn))).child(field(t, Input.new(this.goalIn)))
       .child(h_flex().gap(8).child(btn(t, "nt-go", this.creating === "starting" ? "Starting…" : "Start the lead", (_e, cx) => this.createTeam(cx), "primary")).child(btn(t, "nt-x", "Cancel", (_e, cx) => { this.creating = false; cx.notify(); })))
       .when(typeof this.creating === "string" && this.creating !== "starting", (e) => e.child(div().text_size(12).text_color(t.blocked).child(this.creating))) : null;
+    // Its own page, like Board and Graph: nothing below it moves.
+    const form = formInner ? v_flex().id("nt-page").size_full().overflow_y_scroll().items_center().px(24).py(28).child(formInner) : null;
 
     // Chips for an optional choice: "Auto" leaves it to Jev, or to the default by role without Jev.
     const chips = (key, opts, cur, set) => h_flex().flex_wrap().gap(4).children([[null, "Auto"], ...opts].map(([v, label]) =>
       btn(t, key + (v ?? "auto"), label, (_e, cx) => { set(v); cx.notify(); }, cur === v ? "primary" : "plain")));
-    const addForm = team && this.adding ? v_flex().p(16).gap(10).border_b(1).border_color(t.border)
-      .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Add a member"))
+    const addInner = team && this.adding ? v_flex().w_full().max_w(560).gap(12)
+      .child(div().text_size(16).font_semibold().text_color(t.foreground).child("Add a member"))
       .child(div().text_size(12.5).line_height(1.5).text_color(t.dim).child("Starts a long-lived session on this team, attached to the lead: it reports to the lead, and the lead is told it joined."))
       .child(h_flex().gap(8).child(div().flex_1().child(field(t, Input.new(this.mNameIn)))).child(div().flex_1().child(field(t, Input.new(this.mRoleIn)))))
       .child(field(t, Input.new(this.mTaskIn)))
@@ -665,27 +680,30 @@ export class Coord extends View {
       .child(h_flex().gap(10).items_center().child(div().w(52).text_size(12).text_color(t.dim).child("Effort")).child(chips("ame-", [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Xhigh"], ["max", "Max"]], this.addEffort, (v) => { this.addEffort = v; })))
       .child(h_flex().gap(8).child(btn(t, "am-go", this.adding === "starting" ? "Starting…" : "Start member", (_e, cx) => this.addMember(cx), "primary")).child(btn(t, "am-x", "Cancel", (_e, cx) => { this.adding = false; cx.notify(); })))
       .when(typeof this.adding === "string" && this.adding !== "starting", (e) => e.child(div().text_size(12).text_color(t.blocked).child(this.adding))) : null;
+    const addForm = addInner ? v_flex().id("am-page").size_full().overflow_y_scroll().items_center().px(24).py(28).child(addInner) : null;
 
     const main = v_flex().flex_1().min_w(280).h_full().rounded(12).border(1).border_color(t.border).bg(t.surface).overflow_hidden()
-      .when(Boolean(header), (e) => e.child(header)).when(Boolean(form), (e) => e.child(form)).when(Boolean(addForm), (e) => e.child(addForm))
-      .when(Boolean(team && this.panel && this.panel !== "questions" && this.panel !== "perms"), (e) => e.child(this.panelView(t)))
+      // Starting a team: its own page, in place of everything else here.
+      .when(Boolean(form), (e) => e.child(form))
+      .when(Boolean(header) && !form, (e) => e.child(header))
+      .when(Boolean(team && !form && !addForm && this.panel && this.panel !== "questions" && this.panel !== "perms"), (e) => e.child(this.panelView(t)))
       // Graph or Board: the team's main area switches between the two; the log stays in the right sidebar.
-      .when(Boolean(team), (e) => e.child(h_flex().py(6).px(14).gap(8).items_center().border_b(1).border_color(t.border)
+      .when(Boolean(team) && !form && !addForm, (e) => e.child(h_flex().py(6).px(14).gap(8).items_center().border_b(1).border_color(t.border)
         .child(h_flex().p(2).gap(2).rounded(8).border(1).border_color(t.border).bg(t.background)
           .children([["graph", "Graph"], ["board", "Board" + ((this.board?.tasks || []).filter((x) => x.status !== "done").length ? " (" + (this.board.tasks.filter((x) => x.status !== "done").length) + ")" : "")]].map(([k, label]) =>
             div().id("tab-" + k).h(24).px(12).rounded(6).flex().items_center().text_size(12).cursor_pointer()
               .when(this.tab === k, (x) => x.bg(t.raised).font_semibold().text_color(t.foreground)).when(this.tab !== k, (x) => x.text_color(t.dim).hover((h) => h.text_color(t.foreground)))
               .on_click((_e, cx) => { this.tab = k; setS("coordTab", k); if (this.panel === "questions" || this.panel === "perms") this.panel = null; cx.notify(); }).child(label))))))
-      .child(div().flex_1().min_h(0).relative().child(team && (this.panel === "questions" || this.panel === "perms") ? this.panelView(t) : team && this.tab === "board" ? this.boardView(t, ms) : team ? this.graph(t, ms) : v_flex().size_full().px(24).items_center().justify_center().gap(10)
+      .when(!form, (e) => e.child(div().flex_1().min_h(0).relative().child(addForm ? addForm : team && (this.panel === "questions" || this.panel === "perms") ? this.panelView(t) : team && this.tab === "board" ? this.boardView(t, ms) : team ? this.graph(t, ms) : v_flex().size_full().px(24).items_center().justify_center().gap(10)
         .child(svg(ICON("coord")).size(22).text_color(t.accent))
         .child(div().text_center().text_size(15).text_color(t.foreground).child("No teams yet"))
         .child(div().max_w(380).text_center().text_size(12.5).line_height(1.5).text_color(t.dim).child("A team is a lead session that plans the work and runs long-lived workers. You talk to the lead; the graph here shows who is messaging whom."))
-        .when(!this.creating, (e) => e.child(div().pt(4).child(btn(t, "nt-empty", "New team", toggleForm, "primary"))))))
-      .when(Boolean(team) && !selM, (e) => e.child(h_flex().py(8).px(12).gap(8).items_center().border_t(1).border_color(t.border)
+        .when(!this.creating, (e) => e.child(div().pt(4).child(btn(t, "nt-empty", "New team", toggleForm, "primary")))))))
+      .when(Boolean(team) && !selM && !form && !addForm, (e) => e.child(h_flex().py(8).px(12).gap(8).items_center().border_t(1).border_color(t.border)
         .child(div().flex_1().min_w(0).child(field(t, Input.new(this.msgIn))))
         .child(btn(t, "lead-send", "Send", (_e, cx) => this.sendMsg(cx), "primary"))))
       // The legend is the first thing to go in a short window: the graph needs the height more.
-      .when(ms.length > 0 && (this.fullH ?? 900) >= 560, (e) => e.child(div().id("graph-hint").py(8).px(16).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).truncate()
+      .when(ms.length > 0 && !form && !addForm && (this.fullH ?? 900) >= 560, (e) => e.child(div().id("graph-hint").py(8).px(16).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).truncate()
         .tooltip("Click a member for its chat · click a number for those messages · thicker = more messages · teal = direct · dashed purple = via lead")
         .child("Click a member for its chat · click a number for those messages · thicker = more messages · teal = direct · dashed purple = via lead")));
 
