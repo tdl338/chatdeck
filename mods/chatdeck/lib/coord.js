@@ -128,7 +128,11 @@ export class Coord extends View {
     const tok = (this.ctxOf || {})[m.address];
     const c = [...(this.log || [])].reverse().find((e) => e.kind === "watch" && e.to === m.name && /^compacted/.test(e.text || ""));
     const ago = c ? Math.round((Date.now() - Date.parse(c.t)) / 60000) : null;
-    return { kit, tok, ctxText: tok ? Math.round(tok / 1000) + "k" : "", big: (tok || 0) >= 300000, compacted: ago == null ? "" : "compacted " + (ago < 60 ? ago + "m" : ago < 1440 ? Math.round(ago / 60) + "h" : Math.round(ago / 1440) + "d") + " ago" };
+    const agoText = ago == null ? "" : ago < 60 ? ago + "m" : ago < 1440 ? Math.round(ago / 60) + "h" : Math.round(ago / 1440) + "d";
+    // On the card: "lean", "lean +2", "all tools"; the tooltip names them in full.
+    const extras = kit === "all" ? 0 : kit.split("+").length - 1;
+    const kitShort = kit === "all" ? "all tools" : extras ? "lean +" + extras : "lean";
+    return { kit, kitShort, tok, ctxText: tok ? Math.round(tok / 1000) + "k" : "", big: (tok || 0) >= 300000, agoText, compacted: agoText ? "compacted " + agoText + " ago" : "" };
   }
   memberTip(m) {
     const i = this.memberInfo(m);
@@ -496,7 +500,8 @@ export class Coord extends View {
       const on = sel === m.address, col = statusColor(t, m.status);
       if (m.role === "lead") return v_flex().id("n-" + m.address).absolute().left(Math.round(x - L / 2)).top(Math.round(y - L / 2)).size(L).rounded_full().border(2).border_color(on ? t.accent : "#4c3f7a").bg(on ? t.raised : t.background)
         .items_center().justify_center().gap(2).cursor_pointer().on_click((_e, cx) => this.select(m.address, cx))
-        .child(dot(col, 9)).child(div().text_size(compact ? 13 : 15).font_semibold().text_color(t.foreground).child("lead")).when(!compact, (e) => e.child(div().font_family(mono).text_size(10.5).text_color(t.dim).child(m.model + " · " + m.effort + (this.memberInfo(m).ctxText ? " · " + this.memberInfo(m).ctxText : "")))).child(div().text_size(11).text_color(col).child(this.statusText(m))).tooltip(this.memberTip(m));
+        .child(dot(col, 9)).child(div().text_size(compact ? 13 : 15).font_semibold().text_color(t.foreground).child("lead")).when(!compact, (e) => e.child(div().max_w(L - 24).truncate().font_family(mono).text_size(10.5).text_color(t.dim).child(m.model + " · " + m.effort))).child(div().text_size(11).text_color(col).child(this.statusText(m)))
+        .when(!compact && Boolean(this.memberInfo(m).ctxText), (e) => e.child(div().font_family(mono).text_size(10).text_color(this.memberInfo(m).big ? t.blocked : t.dim).child(this.memberInfo(m).ctxText + " ctx"))).tooltip(this.memberTip(m));
       if (compact && !helpers.includes(m)) return h_flex().id("n-" + m.address).absolute().left(Math.round(x - 56)).top(Math.round(y - 15)).w(112).h(30).px(10).gap(6).items_center().rounded_full().border(1).border_color(on ? t.accent : t.border).bg(on ? t.raised : t.background).cursor_pointer()
         .tooltip(m.name + " · " + this.statusText(m) + (this.longRun(m) ? ": " + this.longRun(m).what : "") + " · " + m.model + " · " + m.effort + "\n" + this.memberTip(m)).on_click((_e, cx) => this.select(m.address, cx))
         .child(dot(col, 8)).child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().text_color(t.foreground).child(m.name));
@@ -509,10 +514,10 @@ export class Coord extends View {
         .child(h_flex().gap(7).items_center().child(dot(col, 9)).child(div().text_size(13).font_semibold().text_color(t.foreground).child(m.name)).child(div().flex_1().truncate().text_size(11).text_color(col).child(this.statusText(m))))
         .child(div().pl(16).truncate().font_family(mono).text_size(10.5).text_color(t.dim).child(m.model + " · " + m.effort))
         .child((() => { const i = this.memberInfo(m);
-          return h_flex().pl(16).gap(5).items_center().font_family(mono).text_size(10.5).text_color(t.dim)
-            .child(div().flex_none().child(i.kit))
-            .when(Boolean(i.ctxText), (e) => e.child(div().flex_none().child("·")).child(div().flex_none().text_color(i.big ? t.blocked : t.dim).child(i.ctxText)))
-            .when(Boolean(i.compacted), (e) => e.child(div().flex_none().child("·")).child(div().min_w(0).truncate().child(i.compacted))); })());
+          return h_flex().w_full().min_w(0).pl(16).gap(4).items_center().font_family(mono).text_size(10.5).text_color(t.dim)
+            .when(Boolean(i.ctxText), (e) => e.child(div().flex_none().text_color(i.big ? t.blocked : t.dim).child(i.ctxText)).child(div().flex_none().child("·")))
+            .child(div().min_w(0).truncate().child(i.kitShort))
+            .when(Boolean(i.agoText), (e) => e.child(div().flex_none().child("·")).child(div().flex_none().child("↻" + i.agoText))); })());
     };
     return div().id("graph").size_full().relative().overflow_hidden()
       .on_size_change((s, cx) => { const z = Number(settings().zoom) || 1; const w = s.width / z, h = s.height / z; if (Math.abs(w - this.size.width) > 2 || Math.abs(h - this.size.height) > 2) { this.size = { width: w, height: h }; cx.notify(); } })
