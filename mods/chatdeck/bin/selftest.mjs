@@ -172,6 +172,19 @@ try {
     return expect(a.json && a.json.kit === 'lean+agents' && b.json && b.json.kit === 'lean+agents+artifacts' && c.code !== 0 && /unknown tool kit part/.test(c.err + c.out), 'got ' + [a.json && a.json.kit, b.json && b.json.kit, c.code].join(', '))
   })
 
+  check('team cost reads a conversation and prices it', () => {
+    const tp = transcript('cost', [
+      { type: 'user', message: { role: 'user', content: 'Add a cache.' }, timestamp: new Date().toISOString() },
+      { type: 'assistant', timestamp: new Date().toISOString(), message: { id: 'msg_1', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 10, cache_read_input_tokens: 20000, cache_creation_input_tokens: 1000, cache_creation: { ephemeral_1h_input_tokens: 1000 }, output_tokens: 500 } } },
+      { type: 'assistant', timestamp: new Date().toISOString(), message: { id: 'msg_2', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'Also tested.' }], usage: { input_tokens: 10, cache_read_input_tokens: 21000, cache_creation_input_tokens: 200, cache_creation: { ephemeral_1h_input_tokens: 200 }, output_tokens: 300 } } },
+    ])
+    const r = team(null, ['cost', '--session', tp, '--json'])
+    const row = r.json && r.json.rows[0]
+    // 2 steps; cost = reads (41k x $0.20) + writes (1.2k x $8) + output (800 x $20) + input (20 x $4), per million
+    const want = (41000 * 0.2 + 1200 * 8 + 800 * 20 + 20 * 4) / 1e6
+    return expect(row && row.calls === 2 && Math.abs(row.costTotal - want) < 1e-6, 'row ' + JSON.stringify(row && { calls: row.calls, cost: row.costTotal, want }) + ' ' + r.err.slice(0, 200))
+  })
+
   if (LIVE) {
     check('live: a lean member starts without the Skill tool and reports with team report', () => {
       const s = team(null, ['start', 'probe', 'Send the lead the single word ok with team report, then stop.', '--role', 'tester', '--model', 'haiku', '--effort', 'low', '--cwd', LIVE_CWD])
