@@ -6,6 +6,10 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 Nothing yet.
 
+## 0.1.1 (2026-12-04)
+
+- **Updating works on Windows machines where Git's `tar` comes first on PATH.** The update unpacked the release with `tar`, and GNU tar reads `C:\…` as a remote host ("Cannot connect to C:"), so *Update now* stopped before changing anything. On Windows it now unpacks with PowerShell's `Expand-Archive`.
+
 ## 0.1.0 (2026-12-04)
 
 The first tagged release.
