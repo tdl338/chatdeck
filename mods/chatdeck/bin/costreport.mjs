@@ -33,13 +33,17 @@ async function analyze(path, since) {
   const add = (k, n) => { if (n > 0) live[k] = (live[k] || 0) + n }
   const msgs = new Map(), toolName = {}
   let cur = null, calls = 0, ctxRead = 0, out = 0, cw = 0, base = null, model = null, first = null, last = null, unpriced = 0
+  // Why the cache was written: new content (the normal cost of a growing conversation), a start or resume, or
+  // context written again after a pause (the cache expired), a compaction or another cache miss.
+  const writes = {}, wAdd = (k, c) => { if (c > 0) writes[k] = (writes[k] || 0) + c }
+  let prevCtx = null, prevT = null, compacted = false
   const closeMsg = () => { if (cur) { const m = msgs.get(cur); add('thinking (estimated)', Math.max(0, m.out - m.vis)); cur = null } }
   const rl = createInterface({ input: createReadStream(path), crlfDelay: Infinity })
   for await (const l of rl) {
     if (!l) continue
     let j; try { j = JSON.parse(l) } catch { continue }
     if (j.isSidechain) continue
-    if (j.type === 'system' && j.subtype === 'compact_boundary') { closeMsg(); for (const k of Object.keys(live)) delete live[k]; continue }
+    if (j.type === 'system' && j.subtype === 'compact_boundary') { closeMsg(); for (const k of Object.keys(live)) delete live[k]; compacted = true; continue }
     if (j.type === 'assistant' && j.message) {
       const mid = String(j.message.id || ''); if (!mid.startsWith('msg')) continue
       const u = j.message.usage || {}
@@ -61,7 +65,17 @@ async function analyze(path, since) {
           if (p) {
             inCost = ((u.input_tokens || 0) * p[0] + (u.cache_read_input_tokens || 0) * p[2] + w5 * p[0] * 1.25 + w1h * p[0] * 2) / 1e6
             money.input += ((u.input_tokens || 0) * p[0] + (u.cache_read_input_tokens || 0) * p[2]) / 1e6
-            money.cacheWrite += (w5 * p[0] * 1.25 + w1h * p[0] * 2) / 1e6
+            const wc = (w5 * p[0] * 1.25 + w1h * p[0] * 2) / 1e6
+            money.cacheWrite += wc
+            const cwTok = u.cache_creation_input_tokens || 0
+            if (cwTok) {
+              const per = wc / cwTok
+              const t = Date.parse(j.timestamp), gap = prevT ? (t - prevT) / 60000 : 0
+              const lost = prevCtx === null ? cwTok : Math.min(cwTok, Math.max(0, prevCtx - (u.cache_read_input_tokens || 0)))
+              const why = prevCtx === null ? 'start or resume' : compacted ? 'after a compaction' : gap > (w1h ? 60 : 5) ? 'after a pause (cache expired)' : 'other cache misses'
+              wAdd(why, (lost > 2000 || prevCtx === null ? lost : 0) * per)
+              wAdd('new content', (cwTok - (lost > 2000 || prevCtx === null ? lost : 0)) * per)
+            }
           } else unpriced++
           // Split this step's context (and its input cost) by what the context holds; what the model doesn't
           // explain (estimation error) goes to "other".
@@ -72,6 +86,7 @@ async function analyze(path, since) {
           for (const [k, v] of Object.entries(parts)) { const tok = v * scale; used += tok; const c = carried[k] || (carried[k] = { tokens: 0, cost: 0 }); c.tokens += tok; c.cost += ctx ? inCost * tok / ctx : 0 }
           const rest = Math.max(0, ctx - used); const c = carried.other || (carried.other = { tokens: 0, cost: 0 }); c.tokens += rest; c.cost += ctx ? inCost * rest / ctx : 0
         }
+        if (ctx > 0) { prevCtx = ctx; prevT = Date.parse(j.timestamp) || prevT; compacted = false }
         msgs.get(mid).inside = inside
       }
       const m = msgs.get(mid)
@@ -106,7 +121,7 @@ async function analyze(path, since) {
       else add('reminders & notices', T(JSON.stringify(a)))
     }
   }
-  return { calls, model, first, last, contextRead: ctxRead, output: out, cacheWrite: cw, fixedPerCall: base || 0, cost: money, costTotal: money.input + money.output + money.cacheWrite, byCategory: carried, unpriced }
+  return { calls, model, first, last, contextRead: ctxRead, output: out, cacheWrite: cw, fixedPerCall: base || 0, cost: money, costTotal: money.input + money.output + money.cacheWrite, byCategory: carried, writes, unpriced }
 }
 
 const argv = process.argv.slice(2)
@@ -123,18 +138,20 @@ const merged = new Map()
 for (const r of rows) {
   if (r.error) { merged.set(r.label + ' (' + r.path + ')', r); continue }
   const m = merged.get(r.label)
-  if (!m) { merged.set(r.label, { ...r, byCategory: { ...r.byCategory }, cost: { ...r.cost } }); continue }
+  if (!m) { merged.set(r.label, { ...r, byCategory: { ...r.byCategory }, cost: { ...r.cost }, writes: { ...r.writes } }); continue }
+  for (const [k, v] of Object.entries(r.writes || {})) m.writes[k] = (m.writes[k] || 0) + v
   for (const k of ['calls', 'contextRead', 'output', 'cacheWrite', 'costTotal', 'unpriced']) m[k] += r[k]
   for (const k of ['input', 'output', 'cacheWrite']) m.cost[k] += r.cost[k]
   for (const [k, v] of Object.entries(r.byCategory)) { const c = m.byCategory[k] || (m.byCategory[k] = { tokens: 0, cost: 0 }); c.tokens += v.tokens; c.cost += v.cost }
   m.model = r.model || m.model; m.first = [m.first, r.first].filter(Boolean).sort()[0]; m.last = [m.last, r.last].filter(Boolean).sort().pop()
 }
 const list = [...merged.values()].filter((r) => r.error || r.calls > 0).sort((a, b) => (b.costTotal || 0) - (a.costTotal || 0))
-const totals = { calls: 0, contextRead: 0, output: 0, costTotal: 0, cost: { input: 0, output: 0, cacheWrite: 0 }, byCategory: {} }
+const totals = { calls: 0, contextRead: 0, output: 0, costTotal: 0, cost: { input: 0, output: 0, cacheWrite: 0 }, byCategory: {}, writes: {} }
 for (const r of list) {
   if (r.error) continue
   totals.calls += r.calls; totals.contextRead += r.contextRead; totals.output += r.output; totals.costTotal += r.costTotal
   for (const k of ['input', 'output', 'cacheWrite']) totals.cost[k] += r.cost[k]
+  for (const [k, v] of Object.entries(r.writes || {})) totals.writes[k] = (totals.writes[k] || 0) + v
   for (const [k, v] of Object.entries(r.byCategory)) { const c = totals.byCategory[k] || (totals.byCategory[k] = { tokens: 0, cost: 0 }); c.tokens += v.tokens; c.cost += v.cost }
 }
 if (asJson) { process.stdout.write(JSON.stringify({ since, rows: list.map(({ path, ...r }) => r), totals }, null, 2) + '\n'); process.exit(0) }
@@ -155,6 +172,8 @@ for (const r of list) {
 if (list.length > 1) lines.push(pad('all', 16) + pad('', 12) + pad(totals.calls, 7, true) + pad(M(totals.contextRead), 14, true) + pad(M(totals.output), 9, true) + pad($(totals.costTotal), 11, true))
 lines.push('')
 lines.push('Cost by kind: context reads ' + $(totals.cost.input) + ' · output ' + $(totals.cost.output) + ' · cache writes ' + $(totals.cost.cacheWrite))
+const wr = Object.entries(totals.writes).filter(([, v]) => v >= 0.005).sort((a, b) => b[1] - a[1])
+if (wr.length) lines.push('Cache writes by cause: ' + wr.map(([k, v]) => k + ' ' + $(v)).join(' · ') + (wr.length === 1 && wr[0][0] === 'new content' ? ' (no context was written twice)' : ''))
 lines.push('')
 lines.push('What the context held (share of context read, and of its cost):')
 for (const [k, v] of Object.entries(totals.byCategory).sort((a, b) => b[1].tokens - a[1].tokens)) lines.push('  ' + pad(k, 30) + pad(Math.round(100 * v.tokens / (totals.contextRead || 1)) + '%', 5, true) + pad($(v.cost), 10, true))

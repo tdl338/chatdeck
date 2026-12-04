@@ -6,7 +6,10 @@
 // from defaults by role or --model/--effort, and member-to-member messages go through the lead.
 //
 //   team new <id> --name "Auth migration" --goal "..." [--cwd <dir>]   start a team and its lead
-//   team start <name> "<task>" [--role implementer] [--helper short|long] [--model haiku|sonnet|opus] [--effort low..max] [--cwd <dir>] [--with agents,artifacts,skills,mcp | --all-tools]
+//   team start <name> "<task>" [--task "<board title>"|<T id>] [--worktree] [--new] [--role implementer] [--helper short|long] [--model haiku|sonnet|opus] [--effort low..max] [--cwd <dir>] [--with agents,artifacts,skills,mcp | --all-tools]
+//                                     --task: starts with that board task in its Doing; --worktree: its own git worktree;
+//                                     --new: always a new member (Jev may otherwise hand the work to a fitting idle one)
+//   team worktrees [--remove <name>]  members' git worktrees (remove refuses one with uncommitted changes)
 //   team tools [<name> [<kit>]]        a member's tool kit: lean (shell, files, search, web), all, or lean+agents etc.; "+artifacts" adds; changing it restarts the member in its own conversation
 //   team send <to> "<message>"        message a member (Jev routes it; without Jev, through the lead unless --direct)
 //   team send <to> "<message>" --now  lead only: stop its current turn and deliver the message at once
@@ -21,12 +24,13 @@
 //   team send <to> "<message>" --fyi  no reply needed: goes out with its next real message
 //   team send <to> "<message>" --expect  you need an answer back: opens request R<n>; answers come with --re R<n>
 //   team send|report ... --re <R id>   this answers that request (closes it)
-//   team requests [--all]             open requests: who is waiting on whom
+//   team requests [--all] | team requests --close <R id> ["why"]   open requests: who is waiting on whom; close one nobody needs any more
 //   team send|start ... --after-reset hold it until the 5-hour usage limit resets
 //   team usage                        usage limits now, and whether to start new work or hold it
 //   team holds [--cancel <id>]        what is held until the reset
 //   team board | team task add "<title>" [--for <name>] [--after <id>] [--notes "..."]
 //   team task next | take <id> | done <id> "<what>" | move <id> <status> | assign <id> <name> | remove <id>
+//   team task order <id> <id> ...     these come first, in this order (team task next and the board follow it)
 //   team ask "<question>" [--options "a|b"] lead only: a question for the person, collected in Coordination
 //   team questions [--all] | team answer <id> "<answer>"
 //   team perms [--apply <rule,...>] [--remove <rule,...>]   permission rules proposed from what members ran
@@ -47,7 +51,7 @@ import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { runningOf } from './running.mjs'
-import { heldReportsOf, addHeldReport, takeHeldReports, isRoutineReport, REPORT_HOLD_MS, requestsOf, addRequest, closeRequest, usage, addHold, holdsOf, updateHold, addFyi, takeFyis, fyiBlock, addQuestion, questionsOf, updateQuestion, boardOf, addTask, changeTask, nextTaskFor, STATUSES, proposeRules, appliedRules, setRules, settingsPathOf } from './teamkit.mjs'
+import { heldReportsOf, addHeldReport, takeHeldReports, isRoutineReport, REPORT_HOLD_MS, requestsOf, addRequest, closeRequest, usage, addHold, holdsOf, updateHold, addFyi, takeFyis, fyiBlock, addQuestion, questionsOf, updateQuestion, boardOf, addTask, changeTask, nextTaskFor, byRank, orderTasks, STATUSES, proposeRules, appliedRules, setRules, settingsPathOf } from './teamkit.mjs'
 import { ask, jevOn, readChoice, readScore, EFFORT_RUBRIC, MODEL_CRITERIA } from './jev.mjs'
 
 const HOME = process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app')
@@ -134,7 +138,7 @@ async function pickModel(task, role) {
   }
 }
 
-const BOARD_NOTE = 'Work the person gives you directly (typed in your chat) is always yours to do: act on it right away, without asking the lead; the board records it as your task by itself. For team work, you may only work on a board task you have taken: the team\'s task board enforces it, and without one you can only read and use team commands. Before any work, "team task take <id>" for a task assigned to you, or "team task next" for the next open one. If there is none, ask the lead for one (team report "I need a task for ...") and end your turn until it arrives. Follow-up or split-off work you find in your own task (a fix, a missing test, the next step of the same work) you may add for yourself: team task add "<title>" puts it in your Doing and tells the lead. New directions, and work for other members, go through the lead. When a task is finished, "team task done <id> \"<the result in 1-3 lines, and the file with the details>\"": that is your report (the lead gets it as a message), so don\'t also send team report. When the person decides something in your chat that others need to know (a design choice, a change of scope), record it with "team decided \"<the decision>\"": the lead gets it without a turn of its own, so don\'t report it as a message. Send questions to the lead with "team report", never to the person directly (no AskUserQuestion): the lead collects the ones only the person can answer. For a message that needs no reply, add --fyi to "team send".'
+const BOARD_NOTE = 'Work the person gives you directly (typed in your chat) is always yours to do: act on it right away, without asking the lead; the board records it as your task by itself. For team work, you may only work on a board task you have taken: the team\'s task board enforces it, and without one you can only read and use team commands. Before any work, "team task take <id>" for a task assigned to you, or "team task next" for the next open one. If there is none, end your turn: a task the lead adds for you arrives as a message and starts your next turn (the board also tells the lead if you try to work without one). Ask the lead only if nothing has come after it said a task was coming. Follow-up or split-off work you find in your own task (a fix, a missing test, the next step of the same work) you may add for yourself: team task add "<title>" puts it in your Doing and tells the lead. New directions, and work for other members, go through the lead. When a task is finished, "team task done <id> \"<the result in 1-3 lines, and the file with the details>\"": that is your report (the lead gets it as a message), so don\'t also send team report. When the person decides something in your chat that others need to know (a design choice, a change of scope), record it with "team decided \"<the decision>\"": the lead gets it without a turn of its own, so don\'t report it as a message. Send questions to the lead with "team report", never to the person directly (no AskUserQuestion): the lead collects the ones only the person can answer. For a message that needs no reply, add --fyi to "team send".'
 const HANDOFF_NOTE = "When you hand work to someone, attach the sources with --context <file,...> (on team send, team report or team task add) instead of summarising them, and add a line hint where you know the spot: --context src/pace.ts:120-180,docs/SPEC.md:412. The receiver starts there and reads further as it needs. To see what another member actually did, read its own conversation with \"team context <member> --since <task id>\" instead of asking it to explain."
 const BRIEF_NOTE = 'Keep team messages short: every message costs tokens to write and again to read. A report is the result in 1-3 lines plus the path of the file that holds the details; never paste what a file you wrote already says. Don\'t restate what you attach with --context, or paths and facts the receiver already has. To pass a teammate\'s message on, use "team forward <name> --from <member> [\"short note\"]": it copies the original, so you don\'t retype it.'
 // Task titles can run to hundreds of characters; the board keeps them whole, the log only needs enough to recognise the task.
@@ -151,11 +155,13 @@ function leadPrompt(id, info) {
       : 'Choose each worker\'s model and effort yourself with "--model haiku|sonnet|opus" and "--effort low|medium|high|xhigh|max": the cheapest that will do the job well. Without them a default by role is used. Before starting a worker, check "team ls" for an idle one whose last task fits and give it the task with "team send" instead. Workers stay between tasks until you or the person stop them.',
     'Messages from workers arrive tagged <hc from="..."> , and Herdr also tells you when a member finishes or gets stuck. When you have nothing else to do until members report, end your turn: each report arrives as a new message and starts your next turn. Do not hold your turn open waiting for a report (no loops of "hc wait" or checking "team log"): you look busy, it costs tokens, and the person\'s messages wait behind it. Use "hc wait --children any" only for a short wait in the middle of a step. Run long commands in the background, since a message reaches you only once your current command ends.',
     'A message you send with "team send" reaches a busy member at its next step (after its current tool call), usually within seconds; you never need to wait for its turn to end. "team ls" shows "running" for a member stuck in one long command (a build, a test run); a message to it waits until that command ends.',
-    'All work goes through the task board. A member can only work on a board task it has taken (the board enforces it: without one it can only read and use team commands), so give every piece of work as a task: "team task add \"<title>\" --for <member>" assigns it (the member is told), "--after <id>" orders it, and a task without --for waits for whoever is free ("team task next"). When a member asks you for a task, add one for it or tell it to wait. Messages are for questions, answers and context, not new work. Check "team board" for where things stand instead of asking members.',
+    'All work goes through the task board. A member can only work on a board task it has taken (the board enforces it: without one it can only read and use team commands), so give every piece of work as a task: "team task add \"<title>\" --for <member>" assigns it (the member is told), "--after <id>" makes it wait for another, "team task order T4 T2 T7" sets the order they are taken in, and a task without --for waits for whoever is free ("team task next"). Start a member with its first task in one step: team start <name> "<what it is for>" --task "<board title>" (or --task <T id> for one already on the board); it starts with that task in its Doing instead of asking you for one. When a member asks you for a task, add one for it or tell it to wait. Messages are for questions, answers and context, not new work. Check "team board" for where things stand instead of asking members.',
+    'In a git repository, start members who change files with --worktree: each gets its own worktree (<repo>/.claude/worktrees/<name>) and makes its branches there, so nobody waits for the main folder or switches another member\'s branch. A reviewer that only reads and merges with gh needs none. The first time, Claude Code asks whether to trust the new folder and the member waits at that prompt: tell the person to answer it in that member\'s terminal (once per worktree; a member keeps its worktree).',
+    'With Jev on, team start may give the work to an idle member whose last task fits instead of starting a new one (the output says so). Add --new when you want the new member anyway, for example because the idle one has other work coming.',
     HANDOFF_NOTE,
     BRIEF_NOTE + ' Give a task as what to do plus the files to read (--context), not a retelling of them.',
     'Members start with a lean tool kit: shell, files, search and web, no subagents, no skills and no MCP servers, because every tool\'s definition is sent with every request. Give a member more only when its work needs it, on team start: --with agents (subagents), --with artifacts (publishing pages), --with skills, --with mcp (MCP servers), or --all-tools. Later: team tools <name> +artifacts (it restarts in its own conversation). When a member asks for a tool, decide and use team tools.',
-    'When you need something back from a member (an answer, a check, a decision), send it with --expect: it gets a request number and the member answers with --re <number>. Coordination shows you as waiting only on members with an open request or a task in progress, so don\'t use --expect for plain information. Members ask each other the same way; "team ls" shows who is waiting on whom (waitingOn, owes).',
+    'When you need something back from a member (an answer, a check, a decision), send it with --expect: it gets a request number and the member answers with --re <number>. Coordination shows you as waiting only on members with an open request or a task in progress, so don\'t use --expect for plain information. Members ask each other the same way; "team ls" shows who is waiting on whom (waitingOn, owes). When you pass on an answer for someone else, add its --re <number> so the request closes; "team requests --close <number>" closes one nobody needs any more.',
     'Members send their questions to you. Answer what you can. Collect the ones only the person can answer with "team ask \"<question>\" [--options \"a|b|c\"]" and carry on with other work: the person answers in Coordination and the answer comes back to you as a message. Do not use AskUserQuestion: it stops you until the person is back.',
     'Members may add tasks for themselves (follow-up or split-off work from their own task); each goes into their Doing and reaches you as an FYI. Move or remove one that does not fit the plan. Only you give work to other members.',
     'Routine reports (a result or task done that asks nothing of you) are held while you are idle and reach you together within a few minutes; questions, blockers, answers you asked for and the person\'s messages come at once. So handle a batch of reports in one turn.',
@@ -166,10 +172,11 @@ function leadPrompt(id, info) {
     SKILL_NOTE,
   ].join('\n\n')
 }
-function workerPrompt(id, info, name, role, task, lead) {
+function workerPrompt(id, info, name, role, task, lead, extra = {}) {
   return [
     'You are "' + name + '", a ' + role + ' on the team "' + info.name + '" (team id ' + id + '), led by ' + lead + '. Team goal: ' + info.goal,
-    'Your task: ' + task,
+    'Your task: ' + task + (extra.boardTask ? '\nIt is on the board as ' + extra.boardTask.id + ' ("' + shortTitle(extra.boardTask.title, 80) + '"), already in your Doing: start now, and finish it with team task done ' + extra.boardTask.id + ' "<result>".' : ''),
+    ...(extra.worktree ? [worktreeNote(extra.worktree)] : []),
     'Work only on this task. You may start helpers with "team start <name> \"<task>\" --helper short" (ends when its result is accepted) or "--helper long" (stays). ',
     LONG_NOTE,
     BOARD_NOTE,
@@ -253,6 +260,39 @@ function gateSettings(id, name, readsOnly) {
   writeFileSync(p, JSON.stringify({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: cmd, timeout: 20 }] }] } }, null, 2))
   return p
 }
+// Members' git worktrees (team start --worktree): <repo>/.claude/worktrees/<name>, recorded in worktrees.json so a
+// resumed member goes back to its own. Inside the repository folder, so Claude Code's trust in it covers them.
+const worktreesFile = (id) => join(dirOf(id), 'worktrees.json')
+function worktreesOf(id) { try { return JSON.parse(readFileSync(worktreesFile(id), 'utf8')) } catch { return {} } }
+function git(cwd, args) { const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }); return { code: r.status, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() } }
+function makeWorktree(id, name, cwd) {
+  const top = git(cwd, ['rev-parse', '--show-toplevel'])
+  if (top.code !== 0) return { error: cwd + ' is not in a git repository' }
+  const root = resolve(top.out)
+  const path = join(root, '.claude', 'worktrees', name)
+  let created = false
+  if (!existsSync(path)) {
+    // Detached at the remote's main line when there is one (else what the main folder has): the member makes its own branches.
+    const base = ['origin/HEAD', 'origin/main', 'origin/master'].find((b) => git(root, ['rev-parse', '--verify', '--quiet', b]).code === 0) || 'HEAD'
+    const r = git(root, ['worktree', 'add', '--detach', path, base])
+    if (r.code !== 0) return { error: 'git worktree add failed: ' + (r.err || r.out).slice(0, 300) }
+    created = true
+  }
+  // Keep the worktrees (and the copied local settings) out of git status, without touching a tracked file.
+  try {
+    const info = join(resolve(root, git(root, ['rev-parse', '--git-common-dir']).out), 'info'), excl = join(info, 'exclude')
+    let cur = existsSync(excl) ? readFileSync(excl, 'utf8') : ''
+    for (const line of ['/.claude/worktrees/', '.claude/settings.local.json']) if (!cur.split(/\r?\n/).includes(line)) cur += (cur && !cur.endsWith('\n') ? '\n' : '') + line + '\n'
+    mkdirSync(info, { recursive: true }); writeFileSync(excl, cur)
+  } catch {}
+  // The project's local permission rules (not in git) apply in the worktree too.
+  const local = join(root, '.claude', 'settings.local.json')
+  if (existsSync(local)) { try { mkdirSync(join(path, '.claude'), { recursive: true }); writeFileSync(join(path, '.claude', 'settings.local.json'), readFileSync(local)) } catch {} }
+  const all = worktreesOf(id); all[name] = { path: path.replace(/\\/g, '/'), root: root.replace(/\\/g, '/'), at: now() }
+  writeFileSync(worktreesFile(id), JSON.stringify(all, null, 2))
+  return { path: all[name].path, root: all[name].root, created }
+}
+const worktreeNote = (w) => 'You work in your own git worktree, ' + w.path + ' (your current folder), not in the main folder ' + w.root + '. Make your branches here (git switch -c <branch> origin/main, or from the branch you build on), and commit and push from here. Never check out branches in the main folder or in another member\'s worktree. A branch can be checked out in only one worktree at a time: to build on another member\'s branch, have it pushed and branch from origin/<branch>.'
 function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive, parent, picked, resume, task, kit }) {
   const session = resume || randomUUID()
   // Its tool kit: as asked, else as recorded for it, else lean for a new member and every tool for one started before kits.
@@ -281,7 +321,9 @@ function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive
   if (role === 'lead') args.push('--no-parent')
   // hc's own flags go before "--": everything after it is the program's argv.
   // A known session id: "team resume" can always find this member's conversation again.
-  args.push('--json', '--', 'claude', resume ? '--resume' : '--session-id', session, '--model', model, '--effort', effort, ...kitArgs(k, cwd), ...(gate ? ['--settings', gate] : []), prompt)
+  // The self-test starts members without a model: a plain process in the same terminal setup.
+  if (process.env.CHATDECK_SELFTEST === '1' && process.env.CHATDECK_FAKE_MEMBER === '1') args.push('--json', '--', 'node', '-e', 'setInterval(()=>{},1e9)')
+  else args.push('--json', '--', 'claude', resume ? '--resume' : '--session-id', session, '--model', model, '--effort', effort, ...kitArgs(k, cwd), ...(gate ? ['--settings', gate] : []), prompt)
   const r = hc(args)
   let j = null
   try { j = JSON.parse(r.stdout) } catch {}
@@ -516,7 +558,10 @@ async function main() {
   if (cmd === 'start') {
     const roleFlag = flag('--role')
     const helper = flag('--helper')
-    const cwd = flag('--cwd') || info.cwd
+    const taskFlag = flag('--task')
+    const wantWorktree = has('--worktree')
+    const forceNew = has('--new')
+    let cwd = flag('--cwd') || info.cwd
     const name = (argv.shift() || '').toLowerCase().replace(/[^a-z0-9-]/g, '-')
     const task = argv.shift() || ''
     const role = roleFlag || (helper ? 'helper' : 'implementer')
@@ -527,36 +572,62 @@ async function main() {
     const kit = has('--all-tools') ? 'all' : parseKit(flag('--with'))
     if (wantModel && !['haiku', 'sonnet', 'opus'].includes(wantModel)) fail('--model is haiku, sonnet or opus')
     if (wantEffort && !['low', 'medium', 'high', 'xhigh', 'max'].includes(wantEffort)) fail('--effort is low, medium, high, xhigh or max')
-    if (rosterOf().some((m) => nameOf(m) === name)) fail('there is already a member called ' + name)
-    // Reuse an idle worker when Jev thinks one fits.
-    const idle = rosterOf().filter((m) => m.labels.role !== 'lead' && (m.status === 'idle' || m.status === 'done'))
-    if (!helper && !byYou && idle.length && jevOn()) {
+    if (rosterOf().some((m) => nameOf(m) === name)) fail('there is already a member called ' + name + '. Give it work with team task add "<title>" --for ' + name)
+    // --task T12: a task already on the board; check it before starting anyone.
+    const existingTask = taskFlag && /^t\d+$/i.test(taskFlag) ? boardOf(teamId).tasks.find((t) => t.id === taskFlag.toUpperCase()) : null
+    if (taskFlag && /^t\d+$/i.test(taskFlag) && !existingTask) fail('no task ' + taskFlag.toUpperCase() + ' on the board')
+    if (existingTask && existingTask.status === 'done') fail(existingTask.id + ' is already done')
+    // The board task the member starts with: in its Doing before its first step, so it never has to ask for one.
+    const giveTask = (who) => {
+      if (!taskFlag) return null
+      if (existingTask) return changeTask(teamId, existingTask.id, { owner: who, status: 'doing' }, myName, 'given to ' + who + ' as it started')
+      const t = addTask(teamId, { title: taskFlag, owner: who }, myName)
+      return changeTask(teamId, t.id, { status: 'doing' }, myName, 'given to ' + who + ' as it started')
+    }
+    // Reuse an idle worker when Jev thinks one fits. Only one with nothing else on the board, the role and model asked
+    // for, and never with --new: a lead that names a new member usually has plans for the idle ones.
+    const openOn = (n) => boardOf(teamId).tasks.some((t) => t.owner === n && t.status !== 'done')
+    const idle = rosterOf().filter((m) => m.labels.role !== 'lead' && (m.status === 'idle' || m.status === 'done') && !openOn(nameOf(m))
+      && (!roleFlag || m.labels.role === roleFlag) && (!wantModel || m.labels['chatdeck.model'] === wantModel))
+    if (!helper && !byYou && !forceNew && !wantWorktree && idle.length && jevOn()) {
       const criteria = { new: 'Nobody idle fits this task well: start a new worker for it.' }
       for (const m of idle) criteria[nameOf(m)] = 'Idle ' + (m.labels.role || 'worker') + '. Last task: ' + (m.labels['chatdeck.task'] || 'unknown')
       const r = await ask({ task: task.slice(0, 4000) }, { pick: { type: 'choice', instructions: 'A team lead has a new task. Give it to an idle worker whose last task makes it a good fit (it keeps that context), or start a new worker.', criteria } })
       const c = 'fail' in r ? r : readChoice(r.answers.pick, criteria)
       if (!('fail' in c) && c.choice !== 'new') {
         const m = findMember(c.choice)
-        hc(['send', m.address, 'Next task from ' + myName + ': ' + task])
+        const bt = giveTask(nameOf(m))
+        hc(['send', m.address, 'Next task from ' + myName + ': ' + task + (bt ? '\nIt is on the board as ' + bt.id + ', already in your Doing: finish it with team task done ' + bt.id + ' "<result>".' : '')])
         hc(['label', m.address, 'chatdeck.task=' + task.slice(0, 200)])
-        log(teamId, { kind: 'reuse', from: myName, to: nameOf(m), text: task, route: { choice: 'reuse', p: Number(c.p.toFixed(2)), why: 'Last task: ' + (m.labels['chatdeck.task'] || '?') } })
-        out({ reused: nameOf(m), address: m.address })
+        log(teamId, { kind: 'reuse', from: myName, to: nameOf(m), text: task, ...(bt ? { task: bt.id } : {}), route: { choice: 'reuse', p: Number(c.p.toFixed(2)), why: 'Last task: ' + (m.labels['chatdeck.task'] || '?') } })
+        out({ reused: nameOf(m), address: m.address, ...(bt ? { task: bt.id } : {}), note: name + ' was not started: Jev gave this to the idle ' + nameOf(m) + ', whose last task fits. If ' + nameOf(m) + ' should stay free for other work, start ' + name + ' anyway with --new.' })
         return
       }
     }
+    // Its own git worktree: made (or found) before it starts, and it starts there.
+    let worktree = null
+    if (wantWorktree) { const w = makeWorktree(teamId, name, cwd); if (w.error) fail('--worktree: ' + w.error); worktree = w; cwd = w.path }
     const pick = wantModel && wantEffort ? { model: wantModel, effort: wantEffort, why: 'set by you', p: null, by: 'you' } : await pickModel(task, role)
     if (wantModel) pick.model = wantModel
     if (wantEffort) pick.effort = wantEffort
     if (wantModel || wantEffort) { pick.why = 'set by you' + (wantModel && wantEffort ? '' : pick.by === 'jev' ? '; Jev picked the rest' : '; default for the rest'); pick.by = 'you' }
     const lead = info.lead || 'the lead'
     const leadLive = info.lead && (() => { const g = hcJson(['get', info.lead]); const x = g && (g.terminal || g); return x && x.state === 'live' })()
-    const s = spawnClaude({ id: teamId, name, role, life: helper || 'worker', model: pick.model, effort: pick.effort, prompt: workerPrompt(teamId, info, name, role, task, lead), cwd, outlive: helper !== 'short', parent: byYou && leadLive ? info.lead : undefined, picked: pick.by, kit })
-    if (!s.ok) fail('could not start ' + name + ': ' + s.raw.stderr.trim())
+    const before = existingTask ? { owner: existingTask.owner, status: existingTask.status } : null
+    const boardTask = giveTask(name)
+    const s = spawnClaude({ id: teamId, name, role, life: helper || 'worker', model: pick.model, effort: pick.effort, prompt: workerPrompt(teamId, info, name, role, task, lead, { boardTask, worktree }), cwd, outlive: helper !== 'short', parent: byYou && leadLive ? info.lead : undefined, picked: pick.by, kit })
+    if (!s.ok) {
+      // Leave the board as it was: a new task goes, an existing one goes back to its owner and column.
+      if (boardTask && before) changeTask(teamId, boardTask.id, before, myName, name + ' could not start')
+      else if (boardTask) { const b = boardOf(teamId); b.tasks = b.tasks.filter((t) => t.id !== boardTask.id); writeFileSync(join(dirOf(teamId), 'board.json'), JSON.stringify(b, null, 2)) }
+      fail('could not start ' + name + ': ' + s.raw.stderr.trim())
+    }
     hc(['label', s.address, 'chatdeck.task=' + task.slice(0, 200)])
     // Tell the lead about a member the person added, so it plans with it instead of starting a duplicate.
-    if (byYou && leadLive) hc(['send', info.lead, 'The person added "' + name + '" (' + role + ', ' + pick.model + ' · ' + pick.effort + ') to the team. Its responsibility: ' + task + '\nIt reports to you; give it work with "team send ' + name + ' ..." and include it in your plan.'])
-    log(teamId, { kind: 'start', from: myName, to: name, address: s.address, role, life: helper || 'worker', model: pick.model, effort: pick.effort, text: task, route: { choice: 'model', p: pick.p, why: pick.why, score: pick.score, conf: pick.conf } })
-    out({ started: name, address: s.address, model: pick.model, effort: pick.effort, kit })
+    if (byYou && leadLive) hc(['send', info.lead, 'The person added "' + name + '" (' + role + ', ' + pick.model + ' · ' + pick.effort + ') to the team. Its responsibility: ' + task + (boardTask ? '\nIt started on ' + boardTask.id + '.' : '') + '\nIt reports to you; give it work with "team task add \"<title>\" --for ' + name + '" and include it in your plan.'])
+    log(teamId, { kind: 'start', from: myName, to: name, address: s.address, role, life: helper || 'worker', model: pick.model, effort: pick.effort, text: task, ...(boardTask ? { task: boardTask.id } : {}), ...(worktree ? { worktree: worktree.path.replace(/\\/g, '/') } : {}), route: { choice: 'model', p: pick.p, why: pick.why, score: pick.score, conf: pick.conf } })
+    if (boardTask) log(teamId, { kind: 'task', from: myName, to: name, text: boardTask.id + (existingTask ? ' given to ' + name + ' as it started: ' : ' added and started: ') + shortTitle(boardTask.title), task: boardTask.id })
+    out({ started: name, address: s.address, model: pick.model, effort: pick.effort, kit, ...(boardTask ? { task: boardTask.id + ' (in its Doing)' } : { tip: 'Next time add --task "<board title>" so it starts with its task instead of asking you for one.' }), ...(worktree ? { worktree: worktree.path.replace(/\\/g, '/') } : {}), ...(worktree && worktree.created ? { warning: 'A new folder: Claude Code asks once whether to trust it, and ' + name + ' waits at that prompt until the person answers it in ' + name + '\'s terminal (Coordination shows it as stuck on a prompt). Tell the person.' } : {}) })
     return
   }
   const isLead = () => labelsOf(myTerm).role === 'lead'
@@ -588,7 +659,30 @@ async function main() {
     out({ asked: rec.id, note: 'It shows in Coordination under "Questions for you". The answer comes back to you as a message. Carry on with other work, or end your turn.' })
     return
   }
-  if (cmd === 'requests') { out(requestsOf(teamId).filter((r) => has('--all') || r.status === 'open')); return }
+  if (cmd === 'requests') {
+    const close = flag('--close')
+    if (close) {
+      const r = requestsOf(teamId).find((x) => x.id.toLowerCase() === close.toLowerCase()); if (!r) fail('no request ' + close)
+      if (r.status !== 'open') { out({ already: r.status, id: r.id }); return }
+      const why = argv.join(' ').trim() || 'closed by ' + myName
+      closeRequest(teamId, r.id, { status: 'closed', by: myName, why })
+      log(teamId, { kind: 'request', from: myName, to: r.from, text: r.id + ' closed: ' + why, re: r.id })
+      out({ closed: r.id, from: r.from, to: r.to, why }); return
+    }
+    out(requestsOf(teamId).filter((x) => has('--all') || x.status === 'open')); return
+  }
+  if (cmd === 'worktrees') {
+    const all = worktreesOf(teamId), rm = flag('--remove')
+    if (rm) {
+      const w = all[rm.toLowerCase()]; if (!w) fail('no worktree for ' + rm + '. Worktrees: ' + (Object.keys(all).join(', ') || 'none'))
+      if (findMember(rm.toLowerCase())) fail(rm + ' is still running in it: team stop ' + rm + ' first')
+      if (existsSync(w.path)) { const r = git(w.root, ['worktree', 'remove', w.path]); if (r.code !== 0) fail('git refused: ' + (r.err || r.out).slice(0, 300) + ' (commit or push its work first)') }
+      delete all[rm.toLowerCase()]; writeFileSync(worktreesFile(teamId), JSON.stringify(all, null, 2))
+      out({ removed: rm, path: w.path }); return
+    }
+    out(Object.entries(all).map(([n, w]) => { const st = existsSync(w.path) ? git(w.path, ['status', '--porcelain', '--branch']) : null; const lines = st ? st.out.split('\n') : []; return { name: n, path: w.path, branch: st ? (lines[0] || '').replace(/^## /, '') : 'missing', changed: st ? lines.slice(1).filter(Boolean).length : undefined, running: !!findMember(n) } }))
+    return
+  }
   if (cmd === 'questions') { out(questionsOf(teamId).filter((q) => has('--all') || q.status === 'open')); return }
   if (cmd === 'answer') {
     const qid = argv.shift(); const text = argv.join(' ').trim()
@@ -606,7 +700,7 @@ async function main() {
   if (cmd === 'board') {
     const b = boardOf(teamId)
     if (has('--json')) { out(b); return }
-    out(STATUSES.map((s) => { const ts = b.tasks.filter((t) => t.status === s); return ts.length ? s.toUpperCase() + '\n' + ts.map((t) => '  ' + t.id + '  ' + t.title + (t.owner ? '  [' + t.owner + ']' : '') + (t.after ? '  (after ' + t.after + ')' : '')).join('\n') : null }).filter(Boolean).join('\n\n') || 'The board is empty.')
+    out(STATUSES.map((s) => { const ts = b.tasks.filter((t) => t.status === s).sort(byRank); return ts.length ? s.toUpperCase() + '\n' + ts.map((t) => '  ' + t.id + '  ' + t.title + (t.owner ? '  [' + t.owner + ']' : '') + (t.after ? '  (after ' + t.after + ')' : '')).join('\n') : null }).filter(Boolean).join('\n\n') || 'The board is empty.')
     return
   }
   if (cmd === 'task') {
@@ -635,6 +729,14 @@ async function main() {
       if (t.owner && !after) { const m = findMember(t.owner); const fy = takeFyis(teamId, t.owner); hc(['send', m.address, (fy.length ? fyiBlock(fy) + '\n\n' : '') + '<team-message from="' + myName + '">New task ' + t.id + ' on the board for you: ' + title + (notes ? '\n' + notes : '') + '\nMark it with "team task take ' + t.id + '" when you start and "team task done ' + t.id + ' \"<what you did>\"" when it is finished.</team-message>']) }
       ensureWatchdog(teamId)
       out(t); return
+    }
+    if (sub === 'order') {
+      const ids = argv.splice(0).flatMap((x) => x.split(/[ ,]+/)).filter(Boolean)
+      if (!ids.length) fail('task order needs task ids, first first: team task order T10 T17 T19')
+      const r = orderTasks(teamId, ids, myName)
+      if (r.missing) fail('not on the board: ' + r.missing.join(', '))
+      log(teamId, { kind: 'task', from: myName, to: 'board', text: 'order: ' + ids.map((x) => x.toUpperCase()).join(', ') })
+      out({ order: r.order }); return
     }
     const tid = (argv.shift() || '').toUpperCase()
     if (sub === 'next') {
@@ -665,8 +767,10 @@ async function main() {
       log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' done: ' + shortTitle(t.title) + (note && !reported ? ' (' + note.slice(0, 200) + ')' : ''), task: t.id })
       const tip = note.length > 1200 ? 'That result was ' + note.length + ' characters. Next time put the details in a file and give its path, with the result in 1-3 lines.' : undefined
       // The member's next task, if the board has one for it: take it now rather than wait for the lead.
-      const nextT = boardOf(teamId).tasks.find((x) => x.owner === myName && x.status === 'todo') || nextTaskFor(teamId, myName)
-      out({ ...t, history: undefined, reported: reported === 'held' ? HELD_NOTE.replace('Held for the lead', 'Your result is held for the lead') : reported ? 'The lead has your result as a message; no separate team report needed.' : undefined, next: nextT ? nextT.id + ' "' + shortTitle(nextT.title, 60) + '": take it with team task take ' + nextT.id : undefined, tip })
+      const nextT = nextTaskFor(teamId, myName) || [...boardOf(teamId).tasks].sort(byRank).find((x) => x.owner === myName && x.status === 'todo')
+      // Requests this member is still waiting on: worth closing when the task they were for is done.
+      const stillWaiting = requestsOf(teamId).filter((x) => x.status === 'open' && x.from === myName).map((x) => x.id + ' (to ' + x.to + ')')
+      out({ ...t, history: undefined, reported: reported === 'held' ? HELD_NOTE.replace('Held for the lead', 'Your result is held for the lead') : reported ? 'The lead has your result as a message; no separate team report needed.' : undefined, next: nextT ? nextT.id + ' "' + shortTitle(nextT.title, 60) + '": take it with team task take ' + nextT.id : undefined, ...(stillWaiting.length ? { stillWaiting: 'You still have open requests: ' + stillWaiting.join(', ') + '. If you no longer need an answer: team requests --close <id>.' } : {}), tip })
       return
     }
     if (sub === 'move') { const st = (argv.shift() || '').toLowerCase(); if (!STATUSES.includes(st)) fail('status is one of ' + STATUSES.join(', ')); const note = argv.join(' '); const t = changeTask(teamId, tid, { status: st }, myName, 'moved to ' + st + (note ? ': ' + note.slice(0, 200) : '')); if (!t) fail('no task ' + tid); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' → ' + st + (note ? ' (' + note.slice(0, 200) + ')' : ''), task: t.id }); out(t); return }
@@ -678,7 +782,7 @@ async function main() {
   if (cmd === 'perms') {
     const info = teamInfo(teamId); if (!info) fail('perms needs --team <id>')
     const add = flag('--apply'), remove = flag('--remove')
-    if (add || remove) { const allow = setRules(info, add ? add.split(',').map((s) => s.trim()).filter(Boolean) : [], remove ? remove.split(',').map((s) => s.trim()).filter(Boolean) : []); log(teamId, { kind: 'perms', from: 'you', to: 'team', text: (add ? 'allowed ' + add : '') + (add && remove ? '; ' : '') + (remove ? 'removed ' + remove : '') }); out({ file: settingsPathOf(info), allow }); return }
+    if (add || remove) { const A = add ? add.split(',').map((s) => s.trim()).filter(Boolean) : [], R = remove ? remove.split(',').map((s) => s.trim()).filter(Boolean) : []; const allow = setRules(info, A, R); for (const w of Object.values(worktreesOf(teamId))) if (existsSync(w.path)) setRules({ cwd: w.path }, A, R); log(teamId, { kind: 'perms', from: 'you', to: 'team', text: (add ? 'allowed ' + add : '') + (add && remove ? '; ' : '') + (remove ? 'removed ' + remove : '') }); out({ file: settingsPathOf(info), allow }); return }
     const proposals = proposeRules(info, teamTranscripts(teamId))
     out({ file: settingsPathOf(info), applied: appliedRules(info), proposals, rarelyRun: proposals.rare })
     return
@@ -839,7 +943,7 @@ async function main() {
       const g = hcJson(['get', e.address]); const term = g && (g.terminal || g); const L = labelsOf(term)
       const sid = sessionOf(e.address, L)
       if (!sid) { skipped.push({ name, why: 'no saved conversation' }); continue }
-      plan.push({ name, role: L.role || e.role, life: L.life || e.life, model: L['chatdeck.model'] || e.model, effort: L['chatdeck.effort'] || e.effort, picked: L['chatdeck.picked'], task: L['chatdeck.task'] || e.text, sid, cwd: (term && term.cwd) || info.cwd })
+      plan.push({ name, role: L.role || e.role, life: L.life || e.life, model: L['chatdeck.model'] || e.model, effort: L['chatdeck.effort'] || e.effort, picked: L['chatdeck.picked'], task: L['chatdeck.task'] || e.text, sid, cwd: (worktreesOf(teamId)[name] && existsSync(worktreesOf(teamId)[name].path) ? worktreesOf(teamId)[name].path : null) || (term && term.cwd) || info.cwd })
     }
     if (dry) { out({ would: plan.map((p) => ({ name: p.name, role: p.role, model: p.model, effort: p.effort, session: p.sid })), skipped }); return }
     if (!plan.length) { out({ resumed: [], skipped, note: 'nobody to resume' }); return }
@@ -930,7 +1034,10 @@ async function main() {
     if (!m) fail('no such member')
     hc(['kill', m.address])
     log(teamId, { kind: 'stop', from: myName, to: nameOf(m) })
-    out({ stopped: nameOf(m) })
+    // Requests it asked or owed close with it: nobody is left to answer or to read the answer.
+    const closed = requestsOf(teamId).filter((x) => x.status === 'open' && (x.from === nameOf(m) || x.to === nameOf(m))).map((x) => closeRequest(teamId, x.id, { status: 'closed', by: myName, why: nameOf(m) + ' was stopped' }).id)
+    const wt = worktreesOf(teamId)[nameOf(m)]
+    out({ stopped: nameOf(m), ...(closed.length ? { closedRequests: closed } : {}), ...(wt ? { worktree: wt.path + ' is kept (team worktrees --remove ' + nameOf(m) + ' once its work is pushed)' } : {}) })
     return
   }
   // "running": a working member that has been in one tool call for a minute or more; messages reach it only once that ends.

@@ -108,9 +108,19 @@ export function changeTask(id, tid, patch, by, what) {
   saveBoard(id, b); return t
 }
 // Open work a member could pick up: its own first, then unassigned, oldest first; a task waits for the one it comes after.
+// Board order: the lead's order (team task order) first, then oldest first.
+export const byRank = (a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || (Number(String(a.id).slice(1)) || 0) - (Number(String(b.id).slice(1)) || 0)
+// team task order T10 T17 T19: these tasks come first, in this order; tasks ordered before keep their order after them.
+export function orderTasks(id, ids, by) {
+  const b = boardOf(id); const want = ids.map((x) => String(x).toUpperCase())
+  const missing = want.filter((x) => !b.tasks.some((t) => t.id === x)); if (missing.length) return { missing }
+  for (const t of b.tasks) if (t.rank != null && !want.includes(t.id)) t.rank += want.length
+  want.forEach((x, i) => { const t = b.tasks.find((y) => y.id === x); t.rank = i + 1; t.history = [...(t.history || []), { t: now(), by, what: 'ordered ' + (i + 1) + ' of ' + want.length }].slice(-30) })
+  saveBoard(id, b); return { order: [...b.tasks].sort(byRank).filter((t) => t.status !== 'done').map((t) => t.id) }
+}
 export function nextTaskFor(id, name) {
   const b = boardOf(id); const done = new Set(b.tasks.filter((t) => t.status === 'done').map((t) => t.id))
-  const ready = b.tasks.filter((t) => t.status === 'todo' && (!t.after || done.has(t.after)))
+  const ready = b.tasks.filter((t) => t.status === 'todo' && (!t.after || done.has(t.after))).sort(byRank)
   return ready.find((t) => t.owner === name) || ready.find((t) => !t.owner) || null
 }
 
