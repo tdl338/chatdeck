@@ -130,6 +130,12 @@ try {
     return expect(g.code === 0 && t, 'exit ' + g.code + ', task ' + !!t + ' ' + g.err.slice(0, 200))
   })
 
+  check('a team command whose quoted message contains ; or && is allowed without a task', () => {
+    const g = gate('docs', { tool_name: 'Bash', tool_input: { command: 'team send verifier "Go ahead; tree is yours && thanks" --re R9' }, session_id: 's-docs2', tool_use_id: 'toolu_q' })
+    const g2 = gate('docs', { tool_name: 'Bash', tool_input: { command: 'team send verifier "hi"; rm -rf build' }, session_id: 's-docs2', tool_use_id: 'toolu_r' })
+    return expect(g.code === 0 && g2.code === 2, 'quoted: ' + g.code + ', real second command: ' + g2.code)
+  })
+
   check('re-reading a large file whole is refused once; reads inside scripts are left alone', () => {
     const big = join(work, 'big.txt'); writeFileSync(big, 'x'.repeat(60 * 1024))
     const read = (idTool) => gate('verifier', { tool_name: 'Read', tool_input: { file_path: big }, session_id: 's-ver', tool_use_id: idTool }).code

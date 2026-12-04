@@ -86,6 +86,16 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 Then follow steps 4–6 above.
 
+## Updates
+
+Chatdeck has a version, and each version is a tagged release on GitHub. Once a day it checks for a newer release; when there is one, **Update to x.y.z** appears at the bottom of the sidebar. Click it to see what changed, then choose **Update now**, **Later** or **Skip this version**. Nothing is installed without your click.
+
+- **Update now** runs that release's `install.ps1 -Update`. It replaces Chatdeck's own files and keeps the old ones in `chatdeck-data/backups`. Your teams, history, settings, layout and keys stay as they are.
+- From a terminal: `node ~/.config/herdr-app/mods/chatdeck/bin/update.mjs check --force`, then `... apply`.
+- **Don't check for updates** in the same box turns the check off; `update.mjs on` turns it back on. The check is one request to GitHub's public API and sends nothing about you or your work.
+
+Releasing (maintainers): move the Unreleased notes in CHANGELOG.md under `## x.y.z (date)`, set `version` in `mods/chatdeck/mod.json`, merge to main, then run `node scripts/release.mjs`.
+
 ## Contributing and security
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Please report security problems privately, as [SECURITY.md](SECURITY.md) describes.
