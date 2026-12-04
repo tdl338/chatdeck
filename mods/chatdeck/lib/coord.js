@@ -67,6 +67,7 @@ export class Coord extends View {
           this.log = (raw || "").split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
           const rj = async (f, d) => { const s = await readTextFile(DATA() + "/teams/" + id + "/" + f).catch(() => null); try { return s ? JSON.parse(s) : d; } catch { return d; } };
           this.board = await rj("board.json", { tasks: [] });
+          this.requests = (await rj("requests.json", [])).filter((r) => r.status === "open");
           this.questions = (await rj("questions.json", [])).filter((q) => q.status === "open");
           this.holds = (await rj("holds.json", [])).filter((h) => h.status === "held");
           // The team's watchdog runs while it has live members (it ends by itself once they're gone).
@@ -98,9 +99,19 @@ export class Coord extends View {
     const secs = Math.round((Date.now() - Date.parse(r.since)) / 1000);
     return secs >= 60 ? { ...r, secs, label: "running " + (secs >= 3600 ? Math.floor(secs / 3600) + "h " + Math.floor((secs % 3600) / 60) + "m" : Math.floor(secs / 60) + "m") } : null;
   }
+  // Whom an idle member is really waiting on: teammates it asked for an answer (an open request, team send --expect),
+  // and for the lead also members that hold a board task in progress. A member that's just busy elsewhere doesn't count.
   waitingOn(m) {
-    if (m.role !== "lead" || !(m.status === "idle" || m.status === "done")) return [];
-    return this.members().filter((x) => x.role !== "lead" && x.status === "working").map((x) => x.name);
+    if (!(m.status === "idle" || m.status === "done")) return [];
+    const live = new Set(this.members().map((x) => x.name));
+    const names = new Set();
+    for (const r of this.requests || []) if (r.from === m.name && live.has(r.to)) names.add(r.to);
+    if (m.role === "lead") for (const x of this.board?.tasks || []) if (x.status === "doing" && x.owner && x.owner !== "lead" && live.has(x.owner)) names.add(x.owner);
+    return [...names];
+  }
+  waitingWhy(m) {
+    const w = this.waitingOn(m);
+    return w.map((n) => { const rs = (this.requests || []).filter((r) => r.from === m.name && r.to === n).map((r) => r.id + " " + String(r.text || "").slice(0, 60)); const ts = m.role !== "lead" ? [] : (this.board?.tasks || []).filter((x) => x.status === "doing" && x.owner === n).map((x) => x.id + " " + x.title.slice(0, 60)); return n + ": " + [...rs, ...ts].join("; "); }).join("\n");
   }
   statusText(m) {
     // An idle lead whose members are still working is waiting for their reports, not stuck: say on whom.
@@ -481,11 +492,11 @@ export class Coord extends View {
       .on_size_change((s, cx) => { const z = Number(settings().zoom) || 1; const w = s.width / z, h = s.height / z; if (Math.abs(w - this.size.width) > 2 || Math.abs(h - this.size.height) > 2) { this.size = { width: w, height: h }; cx.notify(); } })
       // Counts are drawn last so a node never hides one, even where a small panel leaves them no clear spot.
       .children(layers).children(ms.map(node)).children(chips)
-      // Under an idle lead: who it is waiting on, as a label outside the circle (the circle only says "waiting").
+      // Under an idle member: who it is waiting on, as a label outside the circle (the circle only says "waiting").
       .children(ms.filter((m) => this.waitingOn(m).length).map((m) => { const [x, y] = pos.get(m.name) ?? [cx0, cy0]; const w = this.waitingOn(m);
         return h_flex().id("wait-" + m.address).absolute().left(Math.round(x - 160)).top(Math.round(y + L / 2 + 8)).w(320).justify_center()
           .child(h_flex().id("wait-p-" + m.address).max_w(320).h(22).px(10).gap(6).items_center().rounded_full().border(1).border_color(t.border).bg(t.surface)
-            .tooltip("The lead is idle while these members work: " + w.join(", "))
+            .tooltip((m.role === "lead" ? "The lead is waiting for answers or finished tasks from:\n" : m.name + " is waiting for answers from:\n") + this.waitingWhy(m))
             .child(div().flex_none().text_size(11).text_color(t.dim).child("waiting on"))
             .child(div().min_w(0).truncate().text_size(11).font_semibold().text_color(t.foreground).child(w.length > 3 ? w.slice(0, 3).join(", ") + " +" + (w.length - 3) : w.join(", ")))); }))
       .when(!ms.length, (e) => e.child(v_flex().size_full().px(24).items_center().justify_center().gap(6).child(div().text_center().text_size(14).text_color(t.foreground).child("This team has no live sessions"))
@@ -516,7 +527,7 @@ export class Coord extends View {
         .children(L.map((e, i) => v_flex().id("le-" + i).py(9).px(10).gap(4).rounded(8).hover((h) => h.bg(t.hover)).cursor_pointer()
           .on_click((_e, cx) => { const m = ms.find((x) => x.name === (e.from === "you" ? e.to : e.from)); if (m) this.select(m.address, cx); })
           .child(h_flex().flex_wrap().gap(6).items_center().text_size(11.5)
-            .child(div().font_semibold().text_color(who(e.from)).child(e.from)).child(div().text_color(t.dim).child({ start: "started", reuse: "gave the next task to", stop: "stopped", resume: "resumed", watch: "→", task: "· board ·", ask: "asked", answer: "answered", hold: "held for after the reset ·", fyi: "FYI →", perms: "changed permissions ·" }[e.kind] ?? "→"))
+            .child(div().font_semibold().text_color(who(e.from)).child(e.from)).child(div().text_color(t.dim).child({ start: "started", reuse: "gave the next task to", stop: "stopped", resume: "resumed", watch: "→", task: "· board ·", ask: "asked", answer: "answered", hold: "held for after the reset ·", fyi: "FYI →", perms: "changed permissions ·", decision: "recorded a decision for", tools: "changed the tool kit of" }[e.kind] ?? "→"))
             .when(e.route?.choice === "lead" || e.route?.choice === "unsure", (x) => x.child(div().text_color(PURPLE).child("lead →")))
             .child(div().text_color(who(e.to)).child(e.to)).child(div().flex_1()).child(div().font_family(mono).text_color(t.dim).child(hhmm(e.t))))
           .when(Boolean(e.text), (x) => x.child(div().text_size(12.5).line_height(1.45).text_color(t.muted).child(e.kind === "start" ? e.text + " (" + e.model + ", " + e.effort + ")" : e.text)))

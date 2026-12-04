@@ -12,7 +12,7 @@
 import { readFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
-import { HOME, SESSIONS, hc, hcJson, labelsOf, readJson, writeJson, teamFile, appendLog, readLog, usage, holdsOf, updateHold, fyisOf, takeFyis, addFyi, fyiBlock, boardOf, questionsOf, now } from './teamkit.mjs'
+import { requestsOf, HOME, SESSIONS, hc, hcJson, labelsOf, readJson, writeJson, teamFile, appendLog, readLog, usage, holdsOf, updateHold, fyisOf, takeFyis, addFyi, fyiBlock, boardOf, questionsOf, now } from './teamkit.mjs'
 
 const argv = process.argv.slice(2)
 const id = argv[argv.indexOf('--team') + 1]
@@ -20,10 +20,14 @@ if (!id || argv.indexOf('--team') < 0) { process.stderr.write('watchdog: --team 
 const ONCE = argv.includes('--once')
 // --dry: one look, printing what it would do; it sends nothing and changes no file.
 const DRY = argv.includes('--dry')
+// Slash commands go out as from no terminal: from inside one (the watchdog runs in an hc terminal) hc may wrap
+// the text in an <hc from=…> tag, and Claude Code would take it as a chat message instead of a command.
+const sendCommand = (address, text) => { if (DRY) { process.stdout.write('[dry] hc send ' + address + ' "' + text.slice(0, 140) + '"\n'); return { code: 0 } } const env = { ...process.env }; delete env.HC_TERMINAL_ID; const r = spawnSync('hc', ['send', address, text], { encoding: 'utf8', env }); return { code: r.status ?? 1, stdout: r.stdout || '', stderr: r.stderr || '' } }
 const send = (args) => DRY ? (process.stdout.write('[dry] hc send ' + args.slice(0, -1).join(' ') + ' "' + String(args.at(-1)).slice(0, 140) + '"\n'), { code: 0 }) : hc(['send', ...args])
 const MIN = 60000
 const T = { idle: 5 * MIN, blocked: 3 * MIN, noReportTurn: 2 * MIN, compactIdle: 3 * MIN, compactEvery: 30 * MIN, gone: 10 * MIN }
-const CTX = { member: 200000, lead: 300000 }
+// Compaction thresholds. afterTask: a member that has just finished a task and holds none in Doing.
+const CTX = { member: 200000, lead: 300000, afterTask: 150000 }
 const TEAM = join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs')
 
 const say = (to, text) => { if (!DRY) appendLog(id, { kind: 'watch', from: 'watchdog', to, text }); process.stdout.write((DRY ? '[dry] ' : '') + new Date().toLocaleTimeString() + '  ' + to + ': ' + text + '\n') }
@@ -72,6 +76,8 @@ function runHeld(h, lead) {
   const r = spawnSync('node', [TEAM, h.cmd, ...h.args, '--team', id], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: from || '' } })
   updateHold(id, h.id, { status: r.status === 0 ? 'sent' : 'failed', doneAt: now(), result: (r.stdout || r.stderr || '').slice(0, 300) })
   say(h.args[0] || 'team', 'usage limit reset: ran held ' + h.id + ' (' + h.cmd + ')' + (r.status === 0 ? '' : ', which failed: ' + (r.stderr || '').trim().slice(0, 200)))
+  // Refused: the one who held it gets the exact error, so it can fix the command and send it again.
+  if (r.status !== 0 && from) hc(['send', from, '<team-message from="watchdog">Your held command ' + h.id + ' ran after the usage limit reset and was refused, so nothing went out:\n' + (r.stderr || r.stdout || '').trim().slice(0, 1200) + '\nThe command was: team ' + h.cmd + ' ' + h.args.map((a) => /\s/.test(a) ? JSON.stringify(a) : a).join(' ') + '</team-message>'])
 }
 
 function tick() {
@@ -111,9 +117,11 @@ function tick() {
     // a turn ended: did it report anything (message, board, question)?
     if (p.state === 'working' && m.state !== 'working' && m.role !== 'lead' && p.turnStart && t - p.turnStart >= T.noReportTurn && !S.limitStopped[m.name]) {
       const since = new Date(p.turnStart).toISOString()
-      const said = readLog(id).some((e) => e.from === m.name && e.t >= since && ['msg', 'task', 'ask', 'fyi', 'hold'].includes(e.kind))
+      const said = readLog(id).some((e) => e.from === m.name && e.t >= since && ['msg', 'task', 'ask', 'fyi', 'hold', 'decision'].includes(e.kind))
       if (!said && !p.turnNudged) {
-        send(['--if', 'idle', m.address, '<team-message from="watchdog">Your last turn ended without a report to the lead. If you finished or are stuck, tell the lead with team report (and mark your board task). If you are still mid-task, carry on.</team-message>'])
+        // Not --if idle: Herdr shows a finished turn nobody has looked at yet as "done", and --if idle refuses it.
+        // The member isn't working (checked above), and a message reaching a member that just started is harmless.
+        send([m.address, '<team-message from="watchdog">Your last turn ended without a report to the lead. If you finished, run team task done <id> "<result in 1-3 lines>" (that reports to the lead); if you are stuck, team report. If you are still mid-task, carry on.</team-message>'])
         say(m.name, 'turn ended without a report: reminded it'); p.turnNudged = true
       }
     }
@@ -128,6 +136,20 @@ function tick() {
     if (m.state !== p.state) p.since = t
     p.state = m.state
   }
+  // a request (team send --expect) still unanswered while its member sits idle
+  S.reminded = S.reminded || {}
+  for (const r of requestsOf(id).filter((x) => x.status === 'open' && !S.reminded[x.id] && t - Date.parse(x.at) >= T.idle)) {
+    const m = ms.find((y) => y.name === r.to)
+    // The member asked isn't running any more: tell whoever asked, so it stops waiting.
+    if (!m) {
+      const asker = ms.find((y) => y.name === r.from)
+      if (asker) { send([asker.address, '<team-message from="watchdog">' + r.to + ' is not running, so ' + r.id + ' ("' + String(r.text || '').slice(0, 120) + '") will not be answered. Ask the lead (team report) or someone else.</team-message>']); say(r.from, r.id + ': ' + r.to + ' is not running, told ' + r.from) }
+      S.reminded[r.id] = true; continue
+    }
+    if (m.state === 'working' || m.state === 'blocked') continue
+    send([m.address, '<team-message from="watchdog">' + r.from + ' is still waiting for your answer to ' + r.id + ': "' + String(r.text || '').slice(0, 200) + '". Answer with: team send ' + r.from + ' "<answer>" --re ' + r.id + '</team-message>'])
+    say(r.to, 'reminded it of ' + r.id + ' from ' + r.from); S.reminded[r.id] = true
+  }
   // everyone idle for a while
   const anyBusy = ms.some((m) => m.state === 'working' || m.state === 'blocked')
   if (anyBusy) { S.idleSince = null; S.idleNudged = false }
@@ -140,7 +162,8 @@ function tick() {
       let text = null
       if (open.length) text = 'Everyone has been idle for ' + Math.round((t - S.idleSince) / MIN) + ' minutes and the board has ' + open.length + ' open task' + (open.length === 1 ? '' : 's') + ': ' + open.slice(0, 5).map((x) => x.id + ' ' + x.title.slice(0, 60) + (x.owner ? ' [' + x.owner + ']' : '') + ' (' + x.status + ')').join('; ') + '. Hand them out, unblock them, or close the ones no longer needed.' + (asked ? ' ' + asked + ' question(s) still wait on the person: work around them where you can.' : '')
       else if (!asked && !held) text = 'Everyone has been idle for ' + Math.round((t - S.idleSince) / MIN) + ' minutes and the board is empty. If the goal is not met yet, put the next tasks on the board and hand them out. If it is met, write the digest (team digest --write "...") and end your turn.'
-      if (text) { send(['--if', 'idle', lead.address, '<team-message from="watchdog">' + text + '</team-message>']); say('lead', 'team idle: nudged the lead') }
+      // Not --if idle: a lead whose finished turn nobody has looked at shows "done", which --if idle refuses.
+      if (text) { send([lead.address, '<team-message from="watchdog">' + text + '</team-message>']); say('lead', 'team idle: nudged the lead') }
       S.idleNudged = true
     }
   }
@@ -154,15 +177,25 @@ function tick() {
     say(m.name, r.status === 0 ? 'reloaded in its own conversation to add the task-board gate' : 'could not reload it: ' + (r.stderr || '').trim().slice(0, 200))
   }
 
-  // 4. Large contexts: compact an idle member between tasks.
+  // 4. Large contexts. A member at rest (Herdr shows "idle", or "done" for a finished turn nobody has looked at yet):
+  //    - right after it finishes a task, with nothing in Doing, from CTX.afterTask, so each task starts small;
+  //    - otherwise after 3 idle minutes from CTX.member (the lead: CTX.lead), at most every 30 minutes.
+  //    Each step re-reads the whole context, so a smaller one makes every later step cheaper.
+  const tasksNow = boardOf(id).tasks
   for (const m of ms) {
     const p = S.members[m.name]
-    if (m.state === 'working' || m.state === 'blocked' || !p.since || t - p.since < T.compactIdle) continue
-    if (p.compactedAt && t - p.compactedAt < T.compactEvery) continue
+    if (m.state === 'working' || m.state === 'blocked' || !p.since) continue
     const tok = contextTokens(m.address)
-    if (tok < (m.role === 'lead' ? CTX.lead : CTX.member)) continue
-    const r = send(['--if', 'idle', m.address, '/compact Keep: your role and task, decisions made and why, open items, file paths, who you are waiting on, and what you were about to do next.'])
-    if (r.code === 0) { p.compactedAt = t; say(m.name, 'compacted while idle (' + Math.round(tok / 1000) + 'k tokens of context)') }
+    const since = p.compactedAt || 0
+    const finished = m.role !== 'lead' && t - p.since >= MIN
+      && !tasksNow.some((x) => x.owner === m.name && x.status === 'doing')
+      && tasksNow.some((x) => x.owner === m.name && x.status === 'done' && Date.parse(x.updated) > since)
+    const afterTask = finished && tok >= CTX.afterTask
+    const idleLong = t - p.since >= T.compactIdle && tok >= (m.role === 'lead' ? CTX.lead : CTX.member) && !(p.compactedAt && t - p.compactedAt < T.compactEvery)
+    if (!afterTask && !idleLong) continue
+    const r = sendCommand(m.address, '/compact Keep: your role and task, decisions made and why, open items, file paths, who you are waiting on, and what you were about to do next.')
+    if (r.code === 0) { p.compactedAt = t; say(m.name, (afterTask ? 'compacted after its task' : 'compacted while idle') + ' (' + Math.round(tok / 1000) + 'k tokens of context)') }
+    else say(m.name, 'could not compact it: ' + (r.stderr || r.stdout).trim().split('\n')[0].slice(0, 160))
   }
 
   // 5. FYIs for members that are busy anyway.

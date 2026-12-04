@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Teams: cost and communication
+- **Lean tool kits.** Members start with shell, files, search and web only; no subagents, skills or MCP servers (a first request drops from about 27k to 15k tokens). Add more with `team start --with agents|artifacts|skills|mcp` or `--all-tools`, or later with `team tools <name> +artifacts` (restarts it in its own conversation). Without the Skill tool the team skill's text goes into the member's instructions. Members started before kits keep every tool until one is set.
+- **Compaction between tasks.** The watchdog compacts a member that finished a task and holds over 150k tokens, and now also compacts members Herdr shows as "done" (a finished turn nobody looked at), which it skipped before. Slash commands go out without the sender's terminal id.
+- **`task done` is the report.** The result goes to the lead as a message (closing its open request), so no separate `team report`.
+- **`team decided "<decision>"`.** A decision the person made in a member's chat is kept in `decisions.json` and reaches the lead as an FYI; `team decisions` lists them.
+- **`team forward <name> --from <member>`.** Passes a message on unchanged instead of retyping it; a question keeps its request number.
+- **Requests between members.** `--expect` / `--re` work member to member: answers go straight back, Coordination shows any idle member's "waiting on", `team ls` shows `waitingOn`, `owes` and the current task, and the watchdog tells an asker when the member it asked has ended.
+- **Shorter messages.** Instructions ask for a 1–3 line result plus a file path, no restating of attached files, and short test output. Long sends get a tip. Task lines in the log are shortened.
+- **Re-read guard.** Reading a large file whole a second time is refused once, with how to read just the part needed (only for reads the model makes itself, not reads inside a REPL script).
+- **The person can give a member work directly**; the board records it as "From you: …" and tells the lead.
+- `--context` files with line hints, `team context <member>`, request IDs, clearer refusals, and held FYIs delivered on resume.
+
 ### Chat
 - Team messages no longer show Claude Code's `<pasted_content>` tags, and messages a member received mid-turn now appear in its chat.
 - FYIs show as their own card ("FYI · no reply needed").
