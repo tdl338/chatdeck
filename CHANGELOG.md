@@ -4,7 +4,19 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
-Nothing yet.
+## 0.1.7 (2026-12-05)
+
+- **Much shorter team instructions.** A member started with about 3,400 tokens of rules (the lead 3,800), a third of them said twice: the prompt's notes, then the whole team skill pasted in for lean members. Now a member gets about 650 tokens and the lead about 540: only the rules that matter on every turn, per role. The rest is in `team help <topic>` (board, requests, messages, worktrees, kits, usage, context, helpers, start, questions), read when needed. The team skill is the same short text.
+- `team reload <names> --reason plugins` restarts members (the lead too) in their own conversations to pick up updated plugins, with a note that nothing else changed.
+- Resuming or reloading a member no longer pastes the team skill into its conversation again.
+- **Hooks that enforce what the Trader team got wrong** (in each member's `--settings` file):
+  - **No branch switching in a shared folder.** `git checkout <branch>` / `git switch` is refused in the team's main folder when the member has its own worktree or others work there, and in another member's worktree, with how to make or use a worktree instead. Restoring files (`git checkout -- <file>`) is fine. (Trader members switched the shared folder's branch 52 times.)
+  - **Rules and state back after a compaction.** A SessionStart hook gives a compacted member the short rules plus its Doing task, next tasks, the requests it owes or waits on, and its worktree (`team brief`); the lead gets the board counts, open requests and members.
+  - **A turn that ends without a report is asked once.** A Stop hook: a member with a task in Doing that sent the team nothing this turn (and isn't waiting on an answer), or that owes an answer, is asked once to finish with `task done`, report a blocker, or say it is pausing. Never twice in a row, once per task every 20 minutes.
+  - **Members compact earlier: at 250k tokens instead of the person's 400k,** since a member's task is usually one long turn the watchdog can't compact in the middle (Trader members reached 282k and 351k). `CHATDECK_MEMBER_COMPACT` sets it; 0 leaves your setting.
+  - **Permission rules are the person's.** No team session (lead included) writes `.claude/settings*.json`, and `team perms --apply/--remove` works only from Coordination or a terminal outside the team. A session proposes and asks; you allow it in Coordination › Permissions.
+  - Running members get these hooks when they next start or reload.
+- **The commands teach at the moment of use.** A message that names an open request without `--re` says how to close it, and removing a task points to `team task order`, on top of the existing hints (refusals with the right command, `task done` naming the next task, `start` without `--task`).
 
 ## 0.1.6 (2026-12-04)
 
