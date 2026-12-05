@@ -259,6 +259,70 @@ try {
     return expect(req && req.status === 'closed' && c.json && c.json.closed === rid, 'req ' + JSON.stringify(req) + ' ' + c.err.slice(0, 120))
   })
 
+  check('hints at the point of use: --re for a named request, team help topics, task order on remove', () => {
+    const q = team('engine', ['send', 'docs', 'Is the guide current?', '--expect', '--direct'])
+    const rid = q.json && q.json.request
+    const r = team('lead', ['send', 'engine', 'Answer to ' + rid + ': yes, it is current.'])
+    const h = team(null, ['help', 'requests'])
+    const t = team(null, ['task', 'add', 'Temp']).json
+    const rm = team(null, ['task', 'remove', t.id])
+    team('lead', ['requests', '--close', rid || 'R0'])
+    return expect(r.json && /--re /.test(r.json.reTip || '') && /--expect opens/.test(h.out) && rm.json && /task order/.test(rm.json.tip || ''), 'reTip ' + (r.json && r.json.reTip) + ' | help ' + h.out.slice(0, 60) + ' | rm ' + JSON.stringify(rm.json))
+  })
+
+  check('hooks: a member cannot switch the branch of the shared main folder; its own worktree is fine', () => {
+    const repo = join(work, 'shared'); mkdirSync(repo, { recursive: true })
+    const g = (...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8' })
+    g('init', '-q'); writeFileSync(join(repo, 'a.txt'), 'a'); g('add', '.'); g('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'one')
+    const info = file('team.json', {}); writeJson(join(dir, 'team.json'), { ...info, cwd: repo })
+    // engine and verifier both started without worktrees: the main folder is shared
+    for (const n of ['engine', 'verifier']) spawnSync('node', ['-e', 'require("fs").appendFileSync(process.argv[1], JSON.stringify({t:new Date().toISOString(),kind:"start",from:"lead",to:process.argv[2],role:"implementer"})+"\\n")', join(dir, 'log.jsonl'), n])
+    team(null, ['task', 'add', 'Branch work', '--for', 'engine']); const tid = file('board.json', { tasks: [] }).tasks.filter((x) => x.owner === 'engine' && x.status === 'todo').pop().id; team('engine', ['task', 'take', tid])
+    const sw = gate('engine', { tool_name: 'Bash', tool_input: { command: 'git switch -c feature' }, cwd: repo, session_id: 's-e', tool_use_id: 'toolu_g1' })
+    const restore = gate('engine', { tool_name: 'Bash', tool_input: { command: 'git checkout -- a.txt' }, cwd: repo, session_id: 's-e', tool_use_id: 'toolu_g2' })
+    const wtPath = join(repo, '.claude', 'worktrees', 'engine'); g('worktree', 'add', '-q', '--detach', wtPath)
+    writeJson(join(dir, 'worktrees.json'), { engine: { path: wtPath.replace(/\\/g, '/'), root: repo.replace(/\\/g, '/') } })
+    const inOwn = gate('engine', { tool_name: 'Bash', tool_input: { command: 'git switch -c feature' }, cwd: wtPath, session_id: 's-e', tool_use_id: 'toolu_g3' })
+    const viaCd = gate('engine', { tool_name: 'Bash', tool_input: { command: 'cd ' + repo + ' && git checkout main' }, cwd: wtPath, session_id: 's-e', tool_use_id: 'toolu_g4' })
+    writeJson(join(dir, 'team.json'), info); writeJson(join(dir, 'worktrees.json'), {})
+    return expect(sw.code === 2 && /main folder/.test(sw.err) && restore.code === 0 && inOwn.code === 0 && viaCd.code === 2, 'switch ' + sw.code + ' ' + sw.err.slice(0, 120) + ' | restore ' + restore.code + ' | own ' + inOwn.code + ' ' + inOwn.err.slice(0, 100) + ' | cd ' + viaCd.code)
+  })
+
+  check('hooks: no team session writes Claude Code settings; perms --apply is the person\'s', () => {
+    const w = gate('engine', { tool_name: 'Write', tool_input: { file_path: join(work, '.claude', 'settings.local.json'), content: '{}' }, session_id: 's-e', tool_use_id: 'toolu_s1' })
+    const sh = gate('engine', { tool_name: 'Bash', tool_input: { command: 'echo {} > .claude/settings.local.json' }, session_id: 's-e', tool_use_id: 'toolu_s2' })
+    const rd = gate('engine', { tool_name: 'Read', tool_input: { file_path: join(work, '.claude', 'settings.local.json') }, session_id: 's-e', tool_use_id: 'toolu_s3' })
+    const f = join(work, 'hook-lead.json'); writeFileSync(f, JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: 'C:/x/.claude/settings.json' }, tool_use_id: 'toolu_s4' }))
+    const lead = spawnSync('node', [GATE, '--team', id, '--name', 'lead', '--reads-only'], { encoding: 'utf8', input: readFileSync(f), env: { ...base, HC_TERMINAL_ID: terms.lead } })
+    const pm = team('lead', ['perms', '--apply', 'Bash(gh pr merge:*)'])
+    return expect(w.code === 2 && sh.code === 2 && rd.code === 0 && lead.status === 2 && pm.code !== 0 && /only the person/.test(pm.err + pm.out), [w.code, sh.code, rd.code, lead.status, pm.code].join(','))
+  })
+
+  check('hooks: a turn ending with a task in Doing and nothing sent is asked once; after a report it is not', () => {
+    const stop = (extra) => { const f = join(work, 'stop-' + Date.now() + '.json'); writeFileSync(f, JSON.stringify(extra)); const r = spawnSync('node', [GATE, '--team', id, '--name', 'engine', '--event', 'stop'], { encoding: 'utf8', input: readFileSync(f), env: { ...base, HC_TERMINAL_ID: terms.engine } }); let j = null; try { j = JSON.parse(r.stdout) } catch {} return j }
+    const idle = transcript('stop-idle', [{ type: 'user', message: { role: 'user', content: '<team-message from="lead">go</team-message>' } }, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_x', name: 'Bash', input: { command: 'cargo build' } }] } }])
+    const first = stop({ transcript_path: idle, stop_hook_active: false })
+    const again = stop({ transcript_path: idle, stop_hook_active: true })
+    const repeat = stop({ transcript_path: idle, stop_hook_active: false })
+    const reported = transcript('stop-rep', [{ type: 'user', message: { role: 'user', content: 'go' } }, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_y', name: 'Bash', input: { command: 'team task done T9 "built"' } }] } }])
+    writeJson(join(dir, 'stop-nudges.json'), {})
+    const after = stop({ transcript_path: reported, stop_hook_active: false })
+    return expect(first && first.decision === 'block' && /task done/.test(first.reason) && !again && !repeat && !after, JSON.stringify({ first, again, repeat, after }).slice(0, 300))
+  })
+
+  check('hooks: after a compaction the member gets the rules and its current state back', () => {
+    const r = spawnSync('node', [GATE, '--team', id, '--name', 'engine', '--event', 'session-start'], { encoding: 'utf8', input: '{"source":"compact"}', env: { ...base, HC_TERMINAL_ID: terms.engine } })
+    let j = null; try { j = JSON.parse(r.stdout) } catch {}
+    const ctx = j && j.hookSpecificOutput && j.hookSpecificOutput.additionalContext || ''
+    const gs = readJson(join(dir, 'gate', 'probe1.json'), null)
+    return expect(/How the team works/.test(ctx) && /In your Doing: T\d+/.test(ctx), 'ctx ' + ctx.slice(-200) + ' ' + r.stderr.slice(0, 200))
+  })
+
+  check('hooks: a member\'s settings file has the board, compaction and stop hooks and an earlier compaction', () => {
+    const gs = readJson(join(dir, 'gate', 'probe1.json'), null)
+    return expect(gs && gs.hooks.PreToolUse && gs.hooks.SessionStart[0].matcher === 'compact' && gs.hooks.Stop && gs.modelSettings && gs.modelSettings['claude-opus-5-5'].autoCompactWindow === 250000, JSON.stringify(gs).slice(0, 300))
+  })
+
   if (LIVE) {
     check('live: a lean member starts without the Skill tool and reports with team report', () => {
       const s = team(null, ['start', 'probe', 'Send the lead the single word ok with team report, then stop.', '--role', 'tester', '--model', 'haiku', '--effort', 'low', '--cwd', LIVE_CWD])

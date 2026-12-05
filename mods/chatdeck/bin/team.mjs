@@ -138,38 +138,40 @@ async function pickModel(task, role) {
   }
 }
 
-const BOARD_NOTE = 'Work the person gives you directly (typed in your chat) is always yours to do: act on it right away, without asking the lead; the board records it as your task by itself. For team work, you may only work on a board task you have taken: the team\'s task board enforces it, and without one you can only read and use team commands. Before any work, "team task take <id>" for a task assigned to you, or "team task next" for the next open one. If there is none, end your turn: a task the lead adds for you arrives as a message and starts your next turn (the board also tells the lead if you try to work without one). Ask the lead only if nothing has come after it said a task was coming. Follow-up or split-off work you find in your own task (a fix, a missing test, the next step of the same work) you may add for yourself: team task add "<title>" puts it in your Doing and tells the lead. New directions, and work for other members, go through the lead. When a task is finished, "team task done <id> \"<the result in 1-3 lines, and the file with the details>\"": that is your report (the lead gets it as a message), so don\'t also send team report. When the person decides something in your chat that others need to know (a design choice, a change of scope), record it with "team decided \"<the decision>\"": the lead gets it without a turn of its own, so don\'t report it as a message. Send questions to the lead with "team report", never to the person directly (no AskUserQuestion): the lead collects the ones only the person can answer. For a message that needs no reply, add --fyi to "team send".'
-const HANDOFF_NOTE = "When you hand work to someone, attach the sources with --context <file,...> (on team send, team report or team task add) instead of summarising them, and add a line hint where you know the spot: --context src/pace.ts:120-180,docs/SPEC.md:412. The receiver starts there and reads further as it needs. To see what another member actually did, read its own conversation with \"team context <member> --since <task id>\" instead of asking it to explain."
-const BRIEF_NOTE = 'Keep team messages short: every message costs tokens to write and again to read. A report is the result in 1-3 lines plus the path of the file that holds the details; never paste what a file you wrote already says. Don\'t restate what you attach with --context, or paths and facts the receiver already has. To pass a teammate\'s message on, use "team forward <name> --from <member> [\"short note\"]": it copies the original, so you don\'t retype it.'
 // Task titles can run to hundreds of characters; the board keeps them whole, the log only needs enough to recognise the task.
 const shortTitle = (s, n = 80) => { s = String(s || ''); if (s.length <= n) return s; const cut = s.lastIndexOf(' ', n); return s.slice(0, cut > 40 ? cut : n) + '…' }
-const EXPECT_NOTE = 'When you need something back from a teammate (an answer, a check, a file), send it with --expect: it gets a request number (R7) and the teammate is told to answer with --re R7. Then carry on with other work or end your turn: the answer arrives as a message and starts your next turn. When a message carries request="R7", answer it with team send <asker> "<answer>" --re R7; answers go straight to the asker. "team requests" lists open ones. Don\'t use --expect for plain information.'
-const LONG_NOTE = 'Run anything that may take more than a minute (builds, test suites, installs, dev servers) in the background and check its output when it finishes: team messages reach you after your current command, so a long command in the foreground keeps them waiting. Keep test and build output out of your conversation: run with a summary or failures-only reporter (--silent, -q, --reporter=dot and the like), or send the output to a file and read only the failures. Don\'t read a whole results file again after each run.'
-const SKILL_NOTE = 'Use the chatdeck-team skill: report with "node ' + join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs').replace(/\\/g, '/') + ' report \"...\"" when done or stuck, and message others with "team send <name> \"...\"". Stay available for the next task when you finish.'
+// What every member keeps in mind on every turn: short on purpose. The details are in "team help <topic>", and the
+// commands themselves say what to do next (refusals, "next", tips), so they teach at the moment they are needed.
+const TEAM_CMD = join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs').replace(/\\/g, '/')
+const HELP_LINE = 'The "team" command talks to the team (also: node ' + TEAM_CMD + '). "team help <topic>" has the details: ' + 'board, requests, messages, worktrees, kits, usage, context, helpers.'
+const LONG_NOTE = 'Run builds, test suites and installs that take over a minute in the background, with a summary or failures-only reporter; messages reach you only after your current command ends.'
+const MEMBER_RULES = [
+  'How the team works:',
+  '- Messages tagged <team-message from="..."> are from teammates, not the person; <team-fyi> needs no reply; from="watchdog" is the team\'s watchdog. What the person types in your own chat is work you do right away, without asking the lead (the board records it).',
+  '- Other work needs a board task in your Doing: "team task take <id>" or "team task next". None? End your turn: a task added for you arrives as a message. Follow-up work you find in your own task: team task add "<title>" (it is yours; the lead is told). Work for others goes through the lead.',
+  '- Finished: team task done <id> "<result in 1-3 lines, plus the file with the details>". That is your report; then take your next task.',
+  '- Questions and blockers: team report "..." to the lead, never to the person (no AskUserQuestion).',
+  '- Need something back: team send <name> "..." --expect. A message with request="R7" is answered with --re R7. No reply needed: --fyi. A decision the person makes in your chat: team decided "...".',
+  '- Keep messages short: attach sources with --context <file[:lines]> instead of retelling them; pass a message on with team forward <name> --from <member>.',
+  '- Read only what you need: find the spot with Grep, then Read with offset/limit. ' + LONG_NOTE,
+  '- Missing a tool (subagents, pages, a skill, MCP)? Ask the lead and say why.',
+].join('\n')
 function leadPrompt(id, info) {
   return [
     'You are the lead of the team "' + info.name + '" (team id ' + id + '). Goal: ' + info.goal,
-    'You are a manager: plan the work, start long-lived workers with "team start <name> \"<task>\" --role <role>", check in, review what they report, and ask the person when a decision is theirs. Do not do the implementation yourself.',
-    jevOn()
-      ? 'Jev picks each worker\'s model and effort and may hand a new task to an idle worker instead of starting one. Workers stay between tasks until you or the person stop them.'
-      : 'Choose each worker\'s model and effort yourself with "--model haiku|sonnet|opus" and "--effort low|medium|high|xhigh|max": the cheapest that will do the job well. Without them a default by role is used. Before starting a worker, check "team ls" for an idle one whose last task fits and give it the task with "team send" instead. Workers stay between tasks until you or the person stop them.',
-    'Messages from workers arrive tagged <hc from="..."> , and Herdr also tells you when a member finishes or gets stuck. When you have nothing else to do until members report, end your turn: each report arrives as a new message and starts your next turn. Do not hold your turn open waiting for a report (no loops of "hc wait" or checking "team log"): you look busy, it costs tokens, and the person\'s messages wait behind it. Use "hc wait --children any" only for a short wait in the middle of a step. Run long commands in the background, since a message reaches you only once your current command ends.',
-    'A message you send with "team send" reaches a busy member at its next step (after its current tool call), usually within seconds; you never need to wait for its turn to end. "team ls" shows "running" for a member stuck in one long command (a build, a test run); a message to it waits until that command ends.',
-    'All work goes through the task board. A member can only work on a board task it has taken (the board enforces it: without one it can only read and use team commands), so give every piece of work as a task: "team task add \"<title>\" --for <member>" assigns it (the member is told), "--after <id>" makes it wait for another, "team task order T4 T2 T7" sets the order they are taken in, and a task without --for waits for whoever is free ("team task next"). Start a member with its first task in one step: team start <name> "<what it is for>" --task "<board title>" (or --task <T id> for one already on the board); it starts with that task in its Doing instead of asking you for one. When a member asks you for a task, add one for it or tell it to wait. Messages are for questions, answers and context, not new work. Check "team board" for where things stand instead of asking members.',
-    'In a git repository, start members who change files with --worktree: each gets its own worktree (<repo>/.claude/worktrees/<name>) and makes its branches there, so nobody waits for the main folder or switches another member\'s branch. A reviewer that only reads and merges with gh needs none. The first time, Claude Code asks whether to trust the new folder and the member waits at that prompt: tell the person to answer it in that member\'s terminal (once per worktree; a member keeps its worktree).',
-    'With Jev on, team start may give the work to an idle member whose last task fits instead of starting a new one (the output says so). Add --new when you want the new member anyway, for example because the idle one has other work coming.',
-    HANDOFF_NOTE,
-    BRIEF_NOTE + ' Give a task as what to do plus the files to read (--context), not a retelling of them.',
-    'Members start with a lean tool kit: shell, files, search and web, no subagents, no skills and no MCP servers, because every tool\'s definition is sent with every request. Give a member more only when its work needs it, on team start: --with agents (subagents), --with artifacts (publishing pages), --with skills, --with mcp (MCP servers), or --all-tools. Later: team tools <name> +artifacts (it restarts in its own conversation). When a member asks for a tool, decide and use team tools.',
-    'When you need something back from a member (an answer, a check, a decision), send it with --expect: it gets a request number and the member answers with --re <number>. Coordination shows you as waiting only on members with an open request or a task in progress, so don\'t use --expect for plain information. Members ask each other the same way; "team ls" shows who is waiting on whom (waitingOn, owes). When you pass on an answer for someone else, add its --re <number> so the request closes; "team requests --close <number>" closes one nobody needs any more.',
-    'Members send their questions to you. Answer what you can. Collect the ones only the person can answer with "team ask \"<question>\" [--options \"a|b|c\"]" and carry on with other work: the person answers in Coordination and the answer comes back to you as a message. Do not use AskUserQuestion: it stops you until the person is back.',
-    'Members may add tasks for themselves (follow-up or split-off work from their own task); each goes into their Doing and reaches you as an FYI. Move or remove one that does not fit the plan. Only you give work to other members.',
-    'Routine reports (a result or task done that asks nothing of you) are held while you are idle and reach you together within a few minutes; questions, blockers, answers you asked for and the person\'s messages come at once. So handle a batch of reports in one turn.',
-    'A member\'s "team task done" is its report: the result arrives as a message from it. Decisions the person makes in a member\'s chat reach you as FYIs ("team decisions" lists them all): record them in the spec in batches when you next update it, not one turn per decision.',
-    'Check "team usage" before starting or handing out a big task. If it says hold, do not start it now: add --after-reset to the "team send" or "team start" and it goes out by itself when the 5-hour limit resets. Let work already running finish.',
-    'For a message that needs no reply (a thanks, a heads-up), use "team send <name> \"...\" --fyi": it goes out with that member\'s next real message instead of starting a turn. A watchdog also keeps the team moving: it nudges you if everyone is idle with work open, and tells you when a member is stuck on a prompt.',
-    'Use "team send <name> \"...\" --now" only when the member\'s current work would be wasted (a changed requirement, a wrong direction, a stop) or when it is stuck in a long command and the message cannot wait. --now stops its current turn and delivers the message immediately.',
-    SKILL_NOTE,
+    'You manage: plan, start members, give work as board tasks, review results, and ask the person for the decisions that are theirs. Do not implement yourself. ' + HELP_LINE.replace('helpers.', 'helpers, start, questions.'),
+    [
+      'How you run the team:',
+      '- Start a member with its first task: team start <name> "<what it is for>" --role <role> --task "<board title>"' + (jevOn() ? ' (Jev picks model and effort, and may give the work to an idle member that fits; --new starts the new one anyway).' : ' --model haiku|sonnet|opus --effort low..max (the cheapest that does the job well). First check team ls for an idle member whose last task fits.') + ' Add --worktree for members who change files in a git repository, and --with agents|artifacts|skills|mcp only when the work needs it.',
+      '- All work is board tasks: team task add "<title>" --for <member> --context <files>; team task order T4 T2 T7 sets the order; team board shows where things stand (check it instead of asking members).',
+      '- A member\'s "task done" is its report. Routine reports arrive together in batches: handle a batch in one turn. Members may add follow-up tasks for themselves (you get an FYI); move or remove ones that do not fit.',
+      '- When nothing needs you, end your turn: reports start your next one. No waiting loops ("hc wait", checking team log).',
+      '- Need an answer: --expect. Answering, or passing on an answer for someone: --re R7. Pass a message on unchanged: team forward <to> --from <member>. No reply needed: --fyi. Stop a member\'s turn (--now) only when its current work would be wasted.',
+      '- Questions only the person can answer: team ask "<question>" --options "a|b", then carry on; the answer comes back as a message. Never AskUserQuestion.',
+      '- Before big work, team usage; if it says hold, add --after-reset.',
+      '- Decisions the person made in a member\'s chat reach you as FYIs: fold them into the spec in batches.',
+      '- Give tasks as what to do plus --context files, in a few lines.',
+    ].join('\n'),
   ].join('\n\n')
 }
 function workerPrompt(id, info, name, role, task, lead, extra = {}) {
@@ -177,15 +179,22 @@ function workerPrompt(id, info, name, role, task, lead, extra = {}) {
     'You are "' + name + '", a ' + role + ' on the team "' + info.name + '" (team id ' + id + '), led by ' + lead + '. Team goal: ' + info.goal,
     'Your task: ' + task + (extra.boardTask ? '\nIt is on the board as ' + extra.boardTask.id + ' ("' + shortTitle(extra.boardTask.title, 80) + '"), already in your Doing: start now, and finish it with team task done ' + extra.boardTask.id + ' "<result>".' : ''),
     ...(extra.worktree ? [worktreeNote(extra.worktree)] : []),
-    'Work only on this task. You may start helpers with "team start <name> \"<task>\" --helper short" (ends when its result is accepted) or "--helper long" (stays). ',
-    LONG_NOTE,
-    BOARD_NOTE,
-    HANDOFF_NOTE,
-    BRIEF_NOTE,
-    EXPECT_NOTE,
-    'You have the tools your work was expected to need. If you need one you don\'t have (subagents, publishing pages, a skill, an MCP server), ask the lead with team report and say why.',
-    SKILL_NOTE,
+    MEMBER_RULES,
+    HELP_LINE,
   ].join('\n\n')
+}
+// "team help <topic>": the details the prompts leave out, read when needed.
+const HELP = {
+  board: 'Task board. team board | team task add "<title>" [--for <name>] [--after <id>] [--notes ".."] [--context files] | team task next | take <id> | done <id> "<result>" [--now] [--context files] | move <id> todo|doing|review|blocked|done | assign <id> <name> | order <id> <id> ... | remove <id>.\nMembers work only on a task in their Doing (the board enforces it; without one: read and team/hc commands only). A member adds tasks only for itself (straight into its Doing, FYI to the lead). "task done" reports to the lead (held with other routine reports while the lead is idle; --now sends at once) and names your next task. Work the person types in your chat is recorded as "From you: …" by itself.',
+  requests: 'Requests. team send <name> "<question>" --expect opens R<n>; the receiver answers with team send <asker> "<answer>" --re R<n> (or team report ... --re R<n> to the lead); answers go straight to the asker. Passing on someone else\'s answer: add its --re. team requests [--all] lists them; team requests --close R<n> ["why"] closes one nobody needs. Stopping a member closes the requests it asked or owed. team ls shows waitingOn and owes. The watchdog reminds a member sitting on a request.',
+  messages: 'Messages. team send <name> "<message>" (Jev may route it through the lead; --direct for a plain fact). --fyi: no reply needed, goes with the next real message. --now (lead): stop the member\'s turn and deliver at once. team report "<message>": to the lead; one that asks nothing is held with other routine reports while the lead is idle (questions, blockers and --now go at once). team forward <to> --from <member> ["note"]: pass a message on unchanged (keeps its request number). team decided "<decision>": record the person\'s decision; the lead gets an FYI; team decisions lists them. Keep messages to the result in 1-3 lines plus a file path.',
+  worktrees: 'Worktrees. team start <name> ... --worktree gives a member its own git worktree, <repo>/.claude/worktrees/<name>, detached at origin\'s main line. Make branches there (git switch -c <branch> origin/main), commit and push from there; never check out branches in the main folder or another member\'s worktree (a branch can be checked out in only one). The first time, Claude Code asks the person to trust the folder. team worktrees [--remove <name>] lists them or removes a stopped member\'s (git refuses one with uncommitted changes).',
+  kits: 'Tool kits. Members start lean: shell, files, search, web; no subagents, skills or MCP servers (each tool definition is sent with every request). team start ... --with agents|artifacts|skills|mcp or --all-tools; later team tools <name> +artifacts (restarts it in its own conversation); team tools lists kits.',
+  usage: 'Usage limits. team usage gives ok, careful or hold. Near the limit, add --after-reset to team send or team start and it goes out when the 5-hour limit resets; team holds [--cancel <id>] lists what is held.',
+  context: 'Sources. --context <file[:lines],...> on team send, team report, team task add and task done attaches files for the receiver to read itself; a line hint (src/pace.ts:120-180) says where to start. team context <member> [--since <task id>] [--last 40] shows what a member actually did, from its own conversation. Read only what you need; the board refuses a second whole read of a large file once. The watchdog compacts a member with a large conversation between tasks: keep what must survive in files or on the board.',
+  helpers: 'Helpers. team start <name> "<task>" --helper short (ends once its result is accepted) or --helper long (stays). team stop <name> ends a member; team resume [<name>...] brings ended members back into their own conversations.',
+  start: 'Starting members (lead). team start <name> "<what it is for>" --role implementer|tester|reviewer|writer --task "<board title>"|<T id> [--model haiku|sonnet|opus] [--effort low..max] [--worktree] [--with ...] [--new] [--cwd <dir>] [--after-reset]. Without --task it waits for a task from you. With Jev on it may give the work to an idle member that fits (the output says so); --new starts the new member anyway.',
+  questions: 'Questions for the person (lead). team ask "<question>" [--options "a|b|c"]: shown in Coordination; the answer comes back as a message. team questions [--all]; team answer <id> "<answer>"; team drop-question <id>. Never AskUserQuestion: it stops you until the person is back.',
 }
 // The Claude conversation a member's terminal last ran: the status-line bridge saves it per terminal
 // (it follows /clear), and members started since this version also carry it as a label.
@@ -231,7 +240,6 @@ function parseKit(spec, current = 'lean') {
   }
   return ['lean', ...Object.keys(KIT_EXTRAS).filter((x) => have.has(x))].join('+')
 }
-const kitHasSkill = (kit) => kit === 'all' || /\+(artifacts|skills)\b/.test(kit)
 function kitArgs(kit, cwd) {
   if (kit === 'all') return []
   const extras = kit.split('+').slice(1)
@@ -246,18 +254,28 @@ function kitArgs(kit, cwd) {
   return args
 }
 // Without the Skill tool a member can't load the chatdeck-team skill: its text goes into the instructions instead.
-function skillBlock(lead) {
-  try {
-    const body = readFileSync(join(homedir(), '.claude', 'skills', 'chatdeck-team', 'SKILL.md'), 'utf8').replace(/^---[\s\S]*?\n---\s*/, '').trim()
-    return lead + '\n\n' + body
-  } catch { return SKILL_NOTE }
-}
-
+// The hooks a team session runs with (--settings): PreToolUse (task board, re-read guard, branch switching, settings
+// writes), SessionStart after a compaction (the rules and current state back), and Stop for members (a turn that
+// ends without a report). Members also compact earlier than the person's own sessions: a member's whole task is
+// usually one long turn, so only Claude Code's own threshold can compact it in the middle (CHATDECK_MEMBER_COMPACT,
+// tokens; 0 leaves the person's setting).
+const MEMBER_COMPACT = Number(process.env.CHATDECK_MEMBER_COMPACT ?? 250000)
 function gateSettings(id, name, readsOnly) {
   const p = join(dirOf(id), 'gate', name + '.json')
   const cmd = 'node "' + join(HOME, 'mods', 'chatdeck', 'bin', 'taskgate.mjs').replace(/\\/g, '/') + '" --team ' + id + ' --name ' + name + (readsOnly ? ' --reads-only' : '')
+  const hooks = {
+    PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: cmd, timeout: 20 }] }],
+    SessionStart: [{ matcher: 'compact', hooks: [{ type: 'command', command: cmd + ' --event session-start', timeout: 20 }] }],
+    ...(readsOnly ? {} : { Stop: [{ hooks: [{ type: 'command', command: cmd + ' --event stop', timeout: 20 }] }] }),
+  }
+  let modelSettings
+  if (!readsOnly && MEMBER_COMPACT > 0) {
+    let models = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']
+    try { models = [...new Set([...models, ...Object.keys(JSON.parse(readFileSync(join(homedir(), '.claude', 'settings.json'), 'utf8')).modelSettings || {})])] } catch {}
+    modelSettings = Object.fromEntries(models.map((m) => [m, { autoCompactWindow: MEMBER_COMPACT }]))
+  }
   mkdirSync(join(dirOf(id), 'gate'), { recursive: true })
-  writeFileSync(p, JSON.stringify({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: cmd, timeout: 20 }] }] } }, null, 2))
+  writeFileSync(p, JSON.stringify({ hooks, ...(modelSettings ? { modelSettings } : {}) }, null, 2))
   return p
 }
 // Members' git worktrees (team start --worktree): <repo>/.claude/worktrees/<name>, recorded in worktrees.json so a
@@ -298,9 +316,8 @@ function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive
   // Its tool kit: as asked, else as recorded for it, else lean for a new member and every tool for one started before kits.
   const k = kit || kitsOf(id)[name] || (resume ? 'all' : 'lean')
   if (kit || !resume) setKit(id, name, k)
-  if (!kitHasSkill(k)) prompt = resume
-    ? prompt + '\n\n' + skillBlock('Your Skill tool is off in this conversation, so the team skill is here instead:')
-    : prompt.replace(SKILL_NOTE, skillBlock('The team commands and rules (the chatdeck-team skill; you have no Skill tool, so it is here):'))
+  // The rules are in the first message (short, with "team help" for details), so a resumed member, which keeps its
+  // conversation, gets nothing added: the skill is no longer pasted in again on every resume.
   // The lead runs the same hook for its re-read guard only (--reads-only); it has no task-board gate.
   const gate = gateSettings(id, name, role === 'lead')
   // Back in its own conversation (resume, reload): FYIs held for it come along with the note, so changes made while
@@ -425,6 +442,8 @@ async function main() {
   // --after-reset: hold this send or start until the 5-hour usage limit resets; the watchdog runs it then.
   const afterReset = has('--after-reset')
   const rawArgs = argv.slice()
+  if (cmd === 'help' && argv[0] && HELP[argv[0].toLowerCase()]) { out(HELP[argv[0].toLowerCase()]); return }
+  if (cmd === 'help' && argv[0]) { out('No topic "' + argv[0] + '". Topics: ' + Object.keys(HELP).join(', ') + '. "team help" alone lists every command.'); return }
   if (!cmd || cmd === 'help' || cmd === '--help') { out(readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); return }
   if (cmd === 'teams') {
     let ids = []
@@ -671,6 +690,34 @@ async function main() {
     }
     out(requestsOf(teamId).filter((x) => has('--all') || x.status === 'open')); return
   }
+  // The short rules plus this member's state now: what a member needs after a compaction blurred its first message.
+  if (cmd === 'brief') {
+    const who = (flag('--name') || myName).toLowerCase()
+    const m = findMember(who)
+    const role = who === 'lead' ? 'lead' : (m && m.labels.role) || 'member'
+    const tasks = boardOf(teamId).tasks
+    const doing = tasks.filter((t) => t.owner === who && t.status === 'doing'), todo = tasks.filter((t) => t.owner === who && t.status === 'todo').sort(byRank)
+    const reqs = requestsOf(teamId).filter((x) => x.status === 'open')
+    const wt = worktreesOf(teamId)[who]
+    const state = [
+      'Your state now (from the board, after the compaction):',
+      doing.length ? '- In your Doing: ' + doing.map((t) => t.id + ' "' + shortTitle(t.title, 100) + '"').join('; ') : '- Nothing in your Doing.',
+      ...(todo.length ? ['- Next for you: ' + todo.slice(0, 3).map((t) => t.id + ' "' + shortTitle(t.title, 60) + '"').join('; ')] : []),
+      ...(reqs.filter((x) => x.to === who).length ? ['- You owe answers: ' + reqs.filter((x) => x.to === who).map((x) => x.id + ' to ' + x.from).join(', ') + ' (answer with --re).'] : []),
+      ...(reqs.filter((x) => x.from === who).length ? ['- You are waiting on: ' + reqs.filter((x) => x.from === who).map((x) => x.id + ' from ' + x.to).join(', ') + '.'] : []),
+      ...(wt ? ['- ' + worktreeNote(wt)] : []),
+    ].join('\n')
+    const leadState = role !== 'lead' ? null : [
+      'The team now (after the compaction):',
+      '- Board: ' + STATUSES.map((s) => s + ' ' + tasks.filter((t) => t.status === s).length).join(', ') + ' (team board for the tasks).',
+      ...(reqs.length ? ['- Open requests: ' + reqs.map((x) => x.id + ' ' + x.from + '→' + x.to).join(', ')] : []),
+      ...(questionsOf(teamId).filter((q) => q.status === 'open').length ? ['- Questions waiting for the person: ' + questionsOf(teamId).filter((q) => q.status === 'open').map((q) => q.id).join(', ')] : []),
+      '- Members: ' + rosterOf().filter((x) => x.labels.role !== 'lead').map((x) => nameOf(x) + ' ' + x.status).join(', '),
+    ].join('\n')
+    const rules = role === 'lead' ? leadPrompt(teamId, info).split('\n\n').slice(1).join('\n\n') : [MEMBER_RULES, HELP_LINE].join('\n\n')
+    out('You are "' + who + '" on the team "' + info.name + '" (' + role + '). Your conversation was just compacted; these are the team rules and your current state.\n\n' + rules + '\n\n' + (leadState || state))
+    return
+  }
   if (cmd === 'worktrees') {
     const all = worktreesOf(teamId), rm = flag('--remove')
     if (rm) {
@@ -775,13 +822,16 @@ async function main() {
     }
     if (sub === 'move') { const st = (argv.shift() || '').toLowerCase(); if (!STATUSES.includes(st)) fail('status is one of ' + STATUSES.join(', ')); const note = argv.join(' '); const t = changeTask(teamId, tid, { status: st }, myName, 'moved to ' + st + (note ? ': ' + note.slice(0, 200) : '')); if (!t) fail('no task ' + tid); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' → ' + st + (note ? ' (' + note.slice(0, 200) + ')' : ''), task: t.id }); out(t); return }
     if (sub === 'assign') { const who = (argv.shift() || '').toLowerCase(); if (!findMember(who)) fail('no member named ' + who + '. The team has: ' + (rosterOf().map(nameOf).join(', ') || 'nobody running')); const t = changeTask(teamId, tid, { owner: who }, myName, 'assigned to ' + who); if (!t) fail('no task ' + tid); log(teamId, { kind: 'task', from: myName, to: who, text: t.id + ' assigned: ' + shortTitle(t.title), task: t.id }); out(t); return }
-    if (sub === 'remove') { const b = boardOf(teamId); const t = b.tasks.find((x) => x.id === tid); if (!t) fail('no task ' + tid); b.tasks = b.tasks.filter((x) => x.id !== tid); writeFileSync(join(dirOf(teamId), 'board.json'), JSON.stringify(b, null, 2)); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' removed: ' + shortTitle(t.title), task: t.id }); out({ removed: tid }); return }
+    if (sub === 'remove') { const b = boardOf(teamId); const t = b.tasks.find((x) => x.id === tid); if (!t) fail('no task ' + tid); b.tasks = b.tasks.filter((x) => x.id !== tid); writeFileSync(join(dirOf(teamId), 'board.json'), JSON.stringify(b, null, 2)); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' removed: ' + shortTitle(t.title), task: t.id }); out({ removed: tid, tip: 'Removing a task to add it again later only changes its order: team task order <id> <id> ... does that without new ids.' }); return }
     fail('task commands: add, next, take, done, move, assign, remove')
   }
   // Permission rules for the team's folder, proposed from the commands members ran, applied only when the person says so.
   if (cmd === 'perms') {
     const info = teamInfo(teamId); if (!info) fail('perms needs --team <id>')
     const add = flag('--apply'), remove = flag('--remove')
+    // Only the person applies rules (from Coordination > Permissions, or a terminal outside the team): a team session
+    // proposes them and asks.
+    if ((add || remove) && myTerm && labelsOf(myTerm).team) fail('only the person changes permission rules. Tell them which rule you need (lead: team ask "Allow <rule>?"); they allow it in Coordination > Permissions.')
     if (add || remove) { const A = add ? add.split(',').map((s) => s.trim()).filter(Boolean) : [], R = remove ? remove.split(',').map((s) => s.trim()).filter(Boolean) : []; const allow = setRules(info, A, R); for (const w of Object.values(worktreesOf(teamId))) if (existsSync(w.path)) setRules({ cwd: w.path }, A, R); log(teamId, { kind: 'perms', from: 'you', to: 'team', text: (add ? 'allowed ' + add : '') + (add && remove ? '; ' : '') + (remove ? 'removed ' + remove : '') }); out({ file: settingsPathOf(info), allow }); return }
     const proposals = proposeRules(info, teamTranscripts(teamId))
     out({ file: settingsPathOf(info), applied: appliedRules(info), proposals, rarelyRun: proposals.rare })
@@ -911,7 +961,10 @@ async function main() {
     // A nudge toward short messages: long ones cost tokens to write and again to read.
     const own = FWD ? 0 : argv.join(' ').length
     const tip = own > 1200 ? 'That message was ' + own + ' characters. Next time put the details in a file and send its path, with the result in 1-3 lines.' : undefined
-    out({ sent: held ? 'held' : viaLead ? 'through lead' : 'direct', ...(held ? { note: HELD_NOTE } : {}), route, ...(FWD ? { forwarded: FWD.from } : {}), ...(tip ? { tip } : {}), ...(request ? { request: request.id, note: nameOf(target) + ' is asked to answer with --re ' + request.id } : {}), ...(answered ? { answered: answered.id } : {}), ...(warn ? { warning: warn } : {}) })
+    // Taught where it's needed: a message that names an open request without --re leaves it open.
+    const named = !re && !answered && !request ? requestsOf(teamId).find((x) => x.status === 'open' && new RegExp('\\b' + x.id + '\\b', 'i').test(text)) : null
+    const reTip = named ? 'If this answers ' + named.id + ' (' + named.from + ' asked ' + named.to + '), send it with --re ' + named.id + ' so the request closes: team requests --close ' + named.id + ' closes it now.' : undefined
+    out({ sent: held ? 'held' : viaLead ? 'through lead' : 'direct', ...(held ? { note: HELD_NOTE } : {}), route, ...(FWD ? { forwarded: FWD.from } : {}), ...(tip ? { tip } : {}), ...(request ? { request: request.id, note: nameOf(target) + ' is asked to answer with --re ' + request.id } : {}), ...(answered ? { answered: answered.id } : {}), ...(warn ? { warning: warn } : {}), ...(reTip ? { reTip } : {}) })
     return
   }
   // Bring ended members back, each into its own conversation, attached to the (live or resumed) lead.
@@ -954,7 +1007,9 @@ async function main() {
     const resumed = []
     for (const p of plan) {
       const isLead = p.role === 'lead'
-      const note = isLead && reason !== 'kit'
+      const note = reason === 'plugins'
+        ? 'Chatdeck restarted you in this same conversation to pick up updated plugins. Nothing else changed: carry on where you left off.'
+        : isLead && reason !== 'kit'
         ? 'Herdr restarted and the team was resumed. You are the lead again' + (workers.length ? '; these members are back in their own conversations: ' + workers.join(', ') : '') + '. Check where each one stands with "team ls" and carry on with the plan.'
         : reason === 'kit'
           ? 'Chatdeck restarted you in this same conversation with a different tool kit (' + (kitsOf(teamId)[p.name] || 'all') + '). Carry on where you left off. If you need a tool you no longer have, ask the lead with team report.'
@@ -1000,7 +1055,7 @@ async function main() {
     for (const n of names) {
       const m = findMember(n)
       if (!m) { skipped.push({ name: n, why: 'not running' }); continue }
-      if (m.labels.role === 'lead' && reason !== 'kit') { skipped.push({ name: n, why: 'the lead has no gate' }); continue }
+      if (m.labels.role === 'lead' && reason === 'gate') { skipped.push({ name: n, why: 'the lead has no gate' }); continue }
       if (m.status === 'working' && !force) { skipped.push({ name: n, why: 'working: reloads once idle' }); continue }
       if (m.status === 'blocked') { skipped.push({ name: n, why: 'waiting on a prompt' }); continue }
       hc(['kill', m.address])
