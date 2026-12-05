@@ -6,8 +6,8 @@
 //   node taskgate.mjs --team <id> --name <member>     (stdin: the hook's JSON)
 import { readFileSync, statSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { join } from 'node:path'
-import { HOME, SESSIONS, boardOf, nextTaskFor, changeTask, addTask, addFyi, appendLog, readJson, writeJson, teamFile } from './teamkit.mjs'
+import { join, resolve } from 'node:path'
+import { HOME, SESSIONS, boardOf, nextTaskFor, changeTask, addTask, addFyi, appendLog, readJson, writeJson, teamFile, readLog, requestsOf } from './teamkit.mjs'
 import { openSync, readSync, fstatSync, closeSync } from 'node:fs'
 // The exact command, with the script's full path: it works even where "team" isn't on PATH.
 const TEAM_JS = join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs').replace(/\\/g, '/')
@@ -23,6 +23,74 @@ const tool = input.tool_name || ''
 const ti = input.tool_input || {}
 const allow = () => process.exit(0)
 if (!team || !name || process.env.CHATDECK_NO_GATE) allow()
+const event = arg('--event') || 'pre-tool'
+const isLeadHook = argv.includes('--reads-only')
+
+// ---- After a compaction (SessionStart, source "compact"): the summary blurs the first message, which held the
+// rules, the task and the worktree. Put the short rules and the exact current state back.
+if (event === 'session-start') {
+  const r = spawnSync('node', [TEAM_JS, 'brief', '--name', name, '--team', team], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: '' } })
+  const text = (r.stdout || '').trim()
+  if (r.status === 0 && text) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } }))
+  allow()
+}
+
+// ---- A turn ending (Stop): a member with a task in Doing that sent the team nothing this turn, and isn't waiting
+// on an answer, is asked once to finish with task done or say what blocks it. Never twice in a row, and at most once
+// per task every 20 minutes, so it can't loop or nag. The watchdog's later reminder stays as a backup.
+if (event === 'stop') {
+  if (isLeadHook || input.stop_hook_active || process.env.CHATDECK_NO_STOP_CHECK) allow()
+  const doing = boardOf(team).tasks.filter((t) => t.owner === name && t.status === 'doing')
+  const reqs = requestsOf(team).filter((x) => x.status === 'open')
+  const owes = reqs.filter((x) => x.to === name), waits = reqs.filter((x) => x.from === name)
+  if ((!doing.length || waits.length) && !owes.length) allow()
+  // What this turn did: the tool calls since the last message that started it.
+  let sent = false, answered = new Set()
+  try {
+    const lines = readFileSync(input.transcript_path, 'utf8').trim().split('\n')
+    for (let i = lines.length - 1; i >= 0; i--) {
+      let e; try { e = JSON.parse(lines[i]) } catch { continue }
+      const c = e.message && e.message.content
+      if (e.type === 'user' && !e.isMeta && !(Array.isArray(c) && c.some((x) => x.type === 'tool_result'))) break
+      if (e.type !== 'assistant' || !Array.isArray(c)) continue
+      for (const x of c) if (x.type === 'tool_use') {
+        const s = String((x.input && (x.input.command || x.input.code)) || '')
+        if (/\bteam(?:\.mjs["']?|\.cmd)?\s+(task\s+(done|move|add)|report|send|forward|decided|ask)\b/.test(s)) sent = true
+        for (const m of s.matchAll(/--re\s+(R\d+)/gi)) answered.add(m[1].toUpperCase())
+      }
+    }
+  } catch { allow() }
+  const owedNow = owes.filter((x) => !answered.has(x.id))
+  const needTask = doing.length && !waits.length && !sent
+  if (!needTask && !owedNow.length) allow()
+  const f = teamFile(team, 'stop-nudges.json'), N = readJson(f, {})
+  const key = (doing[0] ? doing[0].id : '') + '|' + owedNow.map((x) => x.id).join(',')
+  const prev = N[name]
+  if (prev && prev.key === key && Date.now() - Date.parse(prev.at) < 20 * 60000) allow()
+  N[name] = { key, at: new Date().toISOString() }; writeJson(f, N)
+  const t = doing[0]
+  const parts = []
+  if (needTask) parts.push('You have ' + t.id + ' ("' + String(t.title).slice(0, 80) + '") in Doing and sent the team nothing this turn. If it is finished: ' + teamCmdText('task done ' + t.id + ' "<result in 1-3 lines>"') + '. If something blocks it: ' + teamCmdText('report "<what blocks it>"') + '.')
+  if (owedNow.length) parts.push('You owe an answer to ' + owedNow.map((x) => x.id + ' from ' + x.from).join(', ') + ': ' + teamCmdText('send <asker> "<answer>" --re <id>') + '.')
+  parts.push('If you are deliberately pausing (a background build is running, or you are waiting on a teammate), say so in one line and end your turn again: this reminder comes only once.')
+  appendLog(team, { kind: 'watch', from: 'board', to: name, text: 'turn ended without ' + (needTask ? 'a report on ' + t.id : '') + (needTask && owedNow.length ? ' or ' : '') + (owedNow.length ? 'an answer to ' + owedNow.map((x) => x.id).join(', ') : '') + ': asked once' })
+  process.stdout.write(JSON.stringify({ decision: 'block', reason: 'Before you end your turn: ' + parts.join(' ') }))
+  allow()
+}
+
+// ---- Permission rules are the person's (PreToolUse, lead and members): no team session writes Claude Code
+// settings. A proposed rule goes through "team perms", which the person allows in Coordination > Permissions.
+{
+  const SETTINGS = /[\\/]\.claude[\\/]settings(\.local)?\.json\b/i
+  const SETTINGS_REL = /(^|[\s"'`(=,])\.claude[\\/]settings(\.local)?\.json\b|[\\/]\.claude[\\/]settings(\.local)?\.json\b/i
+  const writesFile = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool) && SETTINGS_REL.test(' ' + String(ti.file_path || ti.notebook_path || ''))
+  const shellText = tool === 'Bash' || tool === 'PowerShell' ? String(ti.command || '') : tool === 'REPL' ? String(ti.code || '') : ''
+  const shellWrites = shellText && SETTINGS_REL.test(shellText) && /(>|\btee\b|Set-Content|Add-Content|Out-File|\bsed\s+-i|\b(cp|mv|Copy-Item|Move-Item|Remove-Item|rm)\b|\b(write|edit)\s*\(|writeFile|appendFile|update-config)/i.test(shellText)
+  if (writesFile || shellWrites) {
+    process.stderr.write('Not changed: Claude Code\'s settings (permission rules among them) are the person\'s to change, not a team session\'s. To propose a permission rule, run ' + teamCmdText('perms') + ' to see the proposals and tell ' + (isLeadHook ? 'the person' : 'the lead') + ' which one you need' + (isLeadHook ? ' (team ask "Allow <rule>?", or ask them to use Permissions in Coordination)' : ' (team report)') + '; the person allows it in Coordination > Permissions. If the person asked for this change in your chat, ask them to apply it there.\n')
+    process.exit(2)
+  }
+}
 
 // Re-reading a large file whole: every Read stays in the conversation until it is compacted, and each later step
 // reads the whole conversation again, so a second full copy of a big file costs on every step after it. The first
@@ -58,7 +126,47 @@ function rereadGuard() {
   process.exit(2)
 }
 rereadGuard()
-if (argv.includes('--reads-only')) allow()
+if (isLeadHook) allow()
+
+// ---- Branch switching in a shared folder (PreToolUse, members): "git checkout <branch>" / "git switch" changes the
+// files of everyone working in that folder. Allowed in the member's own worktree or a folder nobody else uses.
+function gitGuard() {
+  const text = tool === 'Bash' || tool === 'PowerShell' ? String(ti.command || '') : tool === 'REPL' ? [...String(ti.code || '').matchAll(/\$`([^`]*)`/g)].map((m) => m[1]).join(' ; ') : ''
+  if (!/\bgit\b[^;&|]*\b(checkout|switch)\b/.test(text)) return
+  const cwd0 = input.cwd || process.cwd()
+  let cwd = cwd0, hit = null
+  for (const part of text.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, (q) => q.replace(/[;&|]/g, ' ')).split(/\s*(?:&&|\|\||;)\s*/)) {
+    const cd = /^\s*(?:cd|Set-Location|pushd)\s+(?:-d\s+)?["']?([^"']+?)["']?\s*$/i.exec(part)
+    if (cd) { cwd = resolve(cwd, cd[1]); continue }
+    const g = /^\s*git\s+(?:-C\s+["']?([^"'\s]+)["']?\s+)?(?:-c\s+\S+\s+)*(checkout|switch)\b(.*)$/i.exec(part)
+    if (!g) continue
+    const rest = g[3] || ''
+    // Restoring files (checkout -- path, checkout <ref> -- path) changes no branch.
+    if (g[2] === 'checkout' && /(^|\s)--(\s|$)/.test(rest)) continue
+    hit = { dir: g[1] ? resolve(cwd, g[1]) : cwd, cmd: part.trim() }; break
+  }
+  if (!hit) return
+  const top = spawnSync('git', ['-C', hit.dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' })
+  if (top.status !== 0) return
+  const norm = (p) => resolve(String(p).trim()).replace(/\\/g, '/').toLowerCase()
+  const here = norm(top.stdout)
+  const wts = readJson(teamFile(team, 'worktrees.json'), {})
+  const own = wts[name] && norm(wts[name].path)
+  if (own && here === own) return
+  const other = Object.entries(wts).find(([n, w]) => n !== name && norm(w.path) === here)
+  // Who works in the main folder: members started (or resumed) without a worktree and not stopped since.
+  const info = readJson(teamFile(team, 'team.json'), {})
+  const main = info.cwd ? (() => { const r = spawnSync('git', ['-C', info.cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }); return r.status === 0 ? norm(r.stdout) : null })() : null
+  const live = new Map()
+  for (const e of readLog(team)) { if ((e.kind === 'start' || e.kind === 'resume') && e.to && e.role !== 'lead' && e.to !== 'lead') live.set(e.to, true); if (e.kind === 'stop' && e.to) live.delete(e.to) }
+  const sharers = [...live.keys()].filter((n) => n !== name && !wts[n])
+  const shared = here === main && (own || sharers.length)
+  if (!other && !shared) return
+  process.stderr.write('Not run: ' + hit.cmd.slice(0, 100) + ' would switch the branch of ' + top.stdout.trim() + ', ' + (other ? other[0] + '\'s worktree' : 'the team\'s main folder, which ' + (sharers.length ? sharers.join(', ') + (sharers.length > 1 ? ' also work' : ' also works') + ' in' : 'others use')) + ', and change their files under them. '
+    + (own ? 'Work in your own worktree, ' + wts[name].path + ': cd there and switch branches there.' : 'Make your own worktree and work there: git worktree add ../' + top.stdout.trim().split(/[\\/]/).pop() + '-' + name + ' <branch> (or ask the lead to restart you with --worktree). To build on another member\'s branch, have it pushed and branch from origin/<branch>.') + '\n')
+  process.exit(2)
+}
+gitGuard()
 
 const b = boardOf(team)
 const mine = b.tasks.filter((t) => t.owner === name && t.status !== 'done')
