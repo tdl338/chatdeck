@@ -178,6 +178,29 @@ try {
     return expect(a.json && a.json.kit === 'lean+agents' && b.json && b.json.kit === 'lean+agents+artifacts' && c.code !== 0 && /unknown tool kit part/.test(c.err + c.out), 'got ' + [a.json && a.json.kit, b.json && b.json.kit, c.code].join(', '))
   })
 
+  // A known MCP server list, so no check runs `claude mcp list`.
+  writeJson(join(dir, 'mcp-servers.json'), { at: new Date().toISOString(), servers: [
+    { id: 'claude-in-chrome', name: 'Claude in Chrome', kind: 'builtin', status: 'built into Claude Code' },
+    { id: 'Fireflies', name: 'claude.ai Fireflies', kind: 'connector', url: 'https://api.fireflies.ai/mcp', status: 'Connected' },
+    { id: 'Acme_Ops', name: 'claude.ai Acme Ops', kind: 'connector', url: 'https://ops.example/mcp', status: 'Connected' },
+    { id: 'app-stack', name: 'app-stack', kind: 'server', status: 'Connected' },
+  ] })
+
+  check('tool kits: MCP servers one by one (mcp:<id>), every server (mcp), and none (-mcp)', () => {
+    const k = (spec) => { const r = team(null, ['tools', 'ghost2', spec]); return r.json ? r.json.kit : 'error: ' + (r.err + r.out).trim().slice(0, 120) }
+    const steps = [
+      [k('lean+artifacts'), 'lean+artifacts'],
+      [k('+mcp:fireflies,mcp:claude.ai_acme_ops'), 'lean+artifacts+mcp:Fireflies+mcp:Acme_Ops'],
+      [k('+mcp:app-stack'), 'lean+artifacts+mcp:Fireflies+mcp:Acme_Ops+mcp:app-stack'],
+      [k('-mcp:acme_ops'), 'lean+artifacts+mcp:Fireflies+mcp:app-stack'],
+      [k('+mcp'), 'lean+artifacts+mcp'],
+      [k('-mcp'), 'lean+artifacts'],
+    ]
+    const bad = team(null, ['tools', 'ghost2', '+mcp:nosuchserver'])
+    const off = steps.filter(([got, want]) => got !== want)
+    return expect(!off.length && bad.code !== 0 && /unknown MCP server/.test(bad.err + bad.out), 'got ' + off.map(([g, w]) => g + ' (want ' + w + ')').join('; ') + ', unknown: ' + bad.code)
+  })
+
   check('a member adds a task for itself (in its Doing, FYI to the lead) but not for others', () => {
     const own = team('verifier', ['task', 'add', 'Add a regression test for seed 4242'])
     const other = team('verifier', ['task', 'add', 'Fix the parser', '--for', 'engine'])
@@ -323,6 +346,19 @@ try {
     return expect(gs && gs.hooks.PreToolUse && gs.hooks.SessionStart[0].matcher === 'compact' && gs.hooks.Stop && gs.modelSettings && gs.modelSettings['claude-opus-5-5'].autoCompactWindow === 250000, JSON.stringify(gs).slice(0, 300))
   })
 
+  check('a member given MCP servers gets only those (allowlist by name and URL), with ToolSearch; a lean one gets none', () => {
+    const env = { ...base, CHATDECK_FAKE_MEMBER: '1', HC_TERMINAL_ID: '' }
+    const r = spawnSync('node', [TEAMJS, 'start', 'probe3', 'Read meeting notes', '--with', 'mcp:Fireflies,mcp:app-stack', '--model', 'haiku', '--effort', 'low'], { encoding: 'utf8', env })
+    let j = null; try { j = JSON.parse(r.stdout) } catch {}
+    if (j && j.address) terms.probe3 = j.address
+    const gs = readJson(join(dir, 'gate', 'probe3.json'), {}), lean = readJson(join(dir, 'gate', 'probe1.json'), {})
+    const allow = JSON.stringify(gs.allowedMcpServers || [])
+    const shown = team(null, ['tools', 'probe3']).json || {}
+    return expect(/"serverUrl":"https:\/\/api\.fireflies\.ai\/mcp"/.test(allow) && /"serverName":"app-stack"/.test(allow) && /"serverName":"chatdeck-none"/.test(allow) && !/Acme/.test(allow)
+      && /\bToolSearch\b/.test(shown.tools || '') && /Fireflies, app-stack/.test(shown.mcp || '') && !lean.allowedMcpServers,
+      'allow ' + allow + ', tools ' + JSON.stringify(shown) + ', lean ' + JSON.stringify(lean.allowedMcpServers))
+  })
+
   if (LIVE) {
     check('live: a lean member starts without the Skill tool and reports with team report', () => {
       const s = team(null, ['start', 'probe', 'Send the lead the single word ok with team report, then stop.', '--role', 'tester', '--model', 'haiku', '--effort', 'low', '--cwd', LIVE_CWD])
@@ -335,7 +371,7 @@ try {
       for (let i = 0; i < 45 && !rep && !trust; i++) { sleep(2000); rep = log().find((e) => e.from === 'probe' && e.to === 'lead'); trust = /trust (this|the files in this) folder/i.test(hc(['read', s.json.address]).stdout) }
       if (trust) return expect(false, 'Claude Code asks whether to trust ' + LIVE_CWD + ': run the self-test from a folder you already use with Claude Code, or pass --cwd <folder>')
       bridges.push(join(SESSIONS, s.json.address + '.json'))
-      return expect(tools && !/\bSkill\b/.test(tools) && args.includes('--strict-mcp-config') && rep, 'tools ' + tools + ', report ' + !!rep)
+      return expect(tools && !/\bSkill\b/.test(tools) && args.includes('--strict-mcp-config') && args.includes('--no-chrome') && rep, 'tools ' + tools + ', report ' + !!rep)
     })
   }
 } finally {

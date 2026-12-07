@@ -6,11 +6,12 @@
 // from defaults by role or --model/--effort, and member-to-member messages go through the lead.
 //
 //   team new <id> --name "Auth migration" --goal "..." [--cwd <dir>]   start a team and its lead
-//   team start <name> "<task>" [--task "<board title>"|<T id>] [--worktree] [--new] [--role implementer] [--helper short|long] [--model haiku|sonnet|opus] [--effort low..max] [--cwd <dir>] [--with agents,artifacts,skills,mcp | --all-tools]
+//   team start <name> "<task>" [--task "<board title>"|<T id>] [--worktree] [--new] [--role implementer] [--helper short|long] [--model haiku|sonnet|opus] [--effort low..max] [--cwd <dir>] [--with agents,artifacts,skills,mcp:<server> | --all-tools]
 //                                     --task: starts with that board task in its Doing; --worktree: its own git worktree;
 //                                     --new: always a new member (Jev may otherwise hand the work to a fitting idle one)
 //   team worktrees [--remove <name>]  members' git worktrees (remove refuses one with uncommitted changes)
 //   team tools [<name> [<kit>]]        a member's tool kit: lean (shell, files, search, web), all, or lean+agents etc.; "+artifacts" adds; changing it restarts the member in its own conversation
+//   team mcp [--refresh]              MCP servers a member can be given one by one: team tools <name> +mcp:<id>
 //   team send <to> "<message>"        message a member (Jev routes it; without Jev, through the lead unless --direct)
 //   team send <to> "<message>" --now  lead only: stop its current turn and deliver the message at once
 //   team report "<message>"           tell your lead (done, stuck, a question)
@@ -162,7 +163,7 @@ function leadPrompt(id, info) {
     'You manage: plan, start members, give work as board tasks, review results, and ask the person for the decisions that are theirs. Do not implement yourself. ' + HELP_LINE.replace('helpers.', 'helpers, start, questions.'),
     [
       'How you run the team:',
-      '- Start a member with its first task: team start <name> "<what it is for>" --role <role> --task "<board title>"' + (jevOn() ? ' (Jev picks model and effort, and may give the work to an idle member that fits; --new starts the new one anyway).' : ' --model haiku|sonnet|opus --effort low..max (the cheapest that does the job well). First check team ls for an idle member whose last task fits.') + ' Add --worktree for members who change files in a git repository, and --with agents|artifacts|skills|mcp only when the work needs it.',
+      '- Start a member with its first task: team start <name> "<what it is for>" --role <role> --task "<board title>"' + (jevOn() ? ' (Jev picks model and effort, and may give the work to an idle member that fits; --new starts the new one anyway).' : ' --model haiku|sonnet|opus --effort low..max (the cheapest that does the job well). First check team ls for an idle member whose last task fits.') + ' Add --worktree for members who change files in a git repository, and --with agents|artifacts|skills|mcp:<server> only when the work needs it (team mcp lists servers).',
       '- All work is board tasks: team task add "<title>" --for <member> --context <files>; team task order T4 T2 T7 sets the order; team board shows where things stand (check it instead of asking members).',
       '- A member\'s "task done" is its report. Routine reports arrive together in batches: handle a batch in one turn. Members may add follow-up tasks for themselves (you get an FYI); move or remove ones that do not fit.',
       '- When nothing needs you, end your turn: reports start your next one. No waiting loops ("hc wait", checking team log).',
@@ -189,7 +190,7 @@ const HELP = {
   requests: 'Requests. team send <name> "<question>" --expect opens R<n>; the receiver answers with team send <asker> "<answer>" --re R<n> (or team report ... --re R<n> to the lead); answers go straight to the asker. Passing on someone else\'s answer: add its --re. team requests [--all] lists them; team requests --close R<n> ["why"] closes one nobody needs. Stopping a member closes the requests it asked or owed. team ls shows waitingOn and owes. The watchdog reminds a member sitting on a request.',
   messages: 'Messages. team send <name> "<message>" (Jev may route it through the lead; --direct for a plain fact). --fyi: no reply needed, goes with the next real message. --now (lead): stop the member\'s turn and deliver at once. team report "<message>": to the lead; one that asks nothing is held with other routine reports while the lead is idle (questions, blockers and --now go at once). team forward <to> --from <member> ["note"]: pass a message on unchanged (keeps its request number). team decided "<decision>": record the person\'s decision; the lead gets an FYI; team decisions lists them. Keep messages to the result in 1-3 lines plus a file path.',
   worktrees: 'Worktrees. team start <name> ... --worktree gives a member its own git worktree, <repo>/.claude/worktrees/<name>, detached at origin\'s main line. Make branches there (git switch -c <branch> origin/main), commit and push from there; never check out branches in the main folder or another member\'s worktree (a branch can be checked out in only one). The first time, Claude Code asks the person to trust the folder. team worktrees [--remove <name>] lists them or removes a stopped member\'s (git refuses one with uncommitted changes).',
-  kits: 'Tool kits. Members start lean: shell, files, search, web; no subagents, skills or MCP servers (each tool definition is sent with every request). team start ... --with agents|artifacts|skills|mcp or --all-tools; later team tools <name> +artifacts (restarts it in its own conversation); team tools lists kits.',
+  kits: 'Tool kits. Members start lean: shell, files, search, web; no subagents, skills or MCP servers (each tool definition is sent with every request). team start ... --with agents|artifacts|skills or --all-tools; later team tools <name> +artifacts (restarts it in its own conversation); team tools lists kits. MCP servers: give only the ones the work needs, one by one: team mcp lists them (team mcp --refresh reads them again), then --with mcp:Fireflies,mcp:serena or team tools <name> +mcp:Fireflies (-mcp:<id> takes one away). +mcp gives every server (rarely needed). Claude in Chrome is mcp:claude-in-chrome.',
   usage: 'Usage limits. team usage gives ok, careful or hold. Near the limit, add --after-reset to team send or team start and it goes out when the 5-hour limit resets; team holds [--cancel <id>] lists what is held.',
   context: 'Sources. --context <file[:lines],...> on team send, team report, team task add and task done attaches files for the receiver to read itself; a line hint (src/pace.ts:120-180) says where to start. team context <member> [--since <task id>] [--last 40] shows what a member actually did, from its own conversation. Read only what you need; the board refuses a second whole read of a large file once. The watchdog compacts a member with a large conversation between tasks: keep what must survive in files or on the board.',
   helpers: 'Helpers. team start <name> "<task>" --helper short (ends once its result is accepted) or --helper long (stays). team stop <name> ends a member; team resume [<name>...] brings ended members back into their own conversations.',
@@ -220,38 +221,112 @@ function formerMembers(id) {
 // list (measured on a first request: 27.1k tokens with all tools, 14.6k with the lean kit). Members start lean; the
 // lead adds what a member's work needs. Unknown names (REPL and Poll without Code Mode) are ignored by Claude Code.
 const KIT_BASE = ['REPL', 'Poll', 'Bash', 'PowerShell', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'TaskStop', 'TaskOutput', 'BashOutput', 'KillShell']
-const KIT_EXTRAS = { agents: ['Agent'], artifacts: ['Artifact', 'ArtifactComments', 'ArtifactData', 'Skill'], skills: ['Skill'], mcp: [] }
+// MCP tools reach the model through ToolSearch: Claude Code lists their names and loads a definition when it's needed.
+// Without ToolSearch it can't defer them, so every MCP tool's full definition goes into the context, then back in after
+// each compaction: a member with all MCP servers and no ToolSearch compacted on every turn (790 tools, about 500k
+// tokens). So every kit with MCP tools (the artifacts pages server included) also gets ToolSearch.
+const KIT_EXTRAS = { agents: ['Agent'], artifacts: ['Artifact', 'ArtifactComments', 'ArtifactData', 'Skill', 'ToolSearch'], skills: ['Skill'], mcp: ['ToolSearch'] }
 const kitsFile = (id) => join(dirOf(id), 'kits.json')
 function kitsOf(id) { try { return JSON.parse(readFileSync(kitsFile(id), 'utf8')) } catch { return {} } }
 function setKit(id, name, kit) { const k = kitsOf(id); k[name] = kit; mkdirSync(dirOf(id), { recursive: true }); writeFileSync(kitsFile(id), JSON.stringify(k, null, 2)) }
-// "lean", "all", "agents,artifacts", "+artifacts" (added to the current kit), "-agents" (taken from it).
-function parseKit(spec, current = 'lean') {
-  const s = String(spec || '').trim().toLowerCase()
-  if (!s || s === 'lean') return 'lean'
-  if (s === 'all') return 'all'
-  const have = new Set(current === 'all' ? Object.keys(KIT_EXTRAS) : current.split('+').slice(1))
-  const relative = /^[+-]/.test(s)
-  if (!relative) have.clear()
-  for (const part of s.split(/[,\s]+|(?=[+-])/).filter(Boolean)) {
-    const sign = part[0] === '-' ? '-' : '+', word = part.replace(/^[+-]/, '')
-    if (word === 'lean' || !word) continue
-    if (!(word in KIT_EXTRAS)) fail('unknown tool kit part "' + word + '". Kits: lean (shell, files, search, web), all, or lean plus any of: ' + Object.keys(KIT_EXTRAS).join(', '))
-    if (sign === '-') have.delete(word); else have.add(word)
+
+// MCP servers a member can be given one at a time (kit part "mcp:<server>"; bare "mcp" is every server).
+// The list comes from `claude mcp list` in the team's folder (it checks each server, so it takes a while) and is kept
+// for a day in mcp-servers.json; `team mcp --refresh` reads it again. A claude.ai connector's id is its name without
+// "claude.ai " and with spaces as "_" ("Acme Ops" is Acme_Ops), the way its tools are named. Claude in Chrome is
+// built into Claude Code and not in that list: members get --no-chrome unless they're given it.
+const CHROME = 'claude-in-chrome'
+const mcpFile = (id) => join(dirOf(id), 'mcp-servers.json')
+const mcpIdOf = (name) => { const m = /^claude\.ai (.+)$/.exec(name); return m ? m[1].replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') : name }
+function listMcp(cwd) {
+  const r = spawnSync('claude', ['mcp', 'list'], { cwd: cwd || undefined, encoding: 'utf8', timeout: 180000, shell: process.platform === 'win32' })
+  const servers = [{ id: CHROME, name: 'Claude in Chrome', kind: 'builtin', status: 'built into Claude Code' }]
+  for (const line of String(r.stdout || '').split(/\r?\n/)) {
+    const m = /^(.+?): (\S.*?) - ([✔✗!⏸].*)$/u.exec(line.trim())
+    if (!m) continue
+    const connector = /^claude\.ai /.test(m[1])
+    servers.push({ id: mcpIdOf(m[1]), name: m[1], kind: connector ? 'connector' : 'server', ...(connector ? { url: m[2].replace(/\s+\((HTTP|SSE)\)$/, '') } : {}), status: m[3].replace(/^[✔✗!⏸]\s*/u, '') })
   }
-  return ['lean', ...Object.keys(KIT_EXTRAS).filter((x) => have.has(x))].join('+')
+  if (servers.length < 2 && r.status !== 0) fail('could not list MCP servers: ' + String(r.stderr || r.error || 'claude mcp list failed').trim().slice(0, 200))
+  return servers
 }
-function kitArgs(kit, cwd) {
-  if (kit === 'all') return []
-  const extras = kit.split('+').slice(1)
-  const tools = [...KIT_BASE, ...extras.flatMap((x) => KIT_EXTRAS[x] || [])]
-  const args = ['--tools', [...new Set(tools)].join(',')]
-  // No MCP servers but the project's own .mcp.json, unless the kit asks for them.
-  if (!extras.includes('mcp')) {
-    args.push('--strict-mcp-config')
-    const proj = cwd && join(cwd, '.mcp.json')
-    if (proj && existsSync(proj)) args.push('--mcp-config', proj)
+function mcpServersOf(id, cwd, refresh) {
+  let cached = null
+  try { cached = JSON.parse(readFileSync(mcpFile(id), 'utf8')) } catch {}
+  if (!refresh && cached && Array.isArray(cached.servers) && Date.now() - Date.parse(cached.at) < 24 * 3600 * 1000) return cached.servers
+  const servers = listMcp(cwd)
+  mkdirSync(dirOf(id), { recursive: true })
+  writeFileSync(mcpFile(id), JSON.stringify({ at: now(), cwd: cwd || null, servers }, null, 2))
+  return servers
+}
+// A name the lead typed ("fireflies", "claude.ai Fireflies", "claude_ai_Fireflies") to the server's id, or null.
+function findMcp(servers, word) {
+  const w = String(word).toLowerCase().replace(/^claude[._]ai[ _]/, '').replace(/\s+/g, '_')
+  return servers.find((s) => s.id.toLowerCase() === w || s.name.toLowerCase() === w) || null
+}
+
+// "lean", "all", "agents,artifacts", "+artifacts" (added to the current kit), "-agents" (taken from it),
+// "+mcp:Fireflies" (one MCP server), "+mcp" (every MCP server), "-mcp" (none). Server parts are separated by commas,
+// spaces or "+", since server names may contain "-". `servers` (from mcpServersOf) is read only when a server is named.
+function parseKit(spec, current = 'lean', servers = () => []) {
+  const s = String(spec || '').trim()
+  if (!s || s.toLowerCase() === 'lean') return 'lean'
+  if (s.toLowerCase() === 'all') return 'all'
+  const parts = current === 'all' ? Object.keys(KIT_EXTRAS) : current.split('+').slice(1)
+  const have = new Set(parts.filter((p) => !p.startsWith('mcp:')))
+  const picked = new Set(parts.filter((p) => p.startsWith('mcp:')).map((p) => p.slice(4)))
+  if (!/^[+-]/.test(s)) { have.clear(); picked.clear() }
+  for (const m of s.matchAll(/([+-]?)(mcp:[^\s,+]+|[A-Za-z]+)/g)) {
+    const sign = m[1] || '+', word = m[2].toLowerCase()
+    if (word === 'lean') continue
+    if (word.startsWith('mcp:')) {
+      const name = m[2].slice(4)
+      if (sign === '-') { for (const p of picked) if (p.toLowerCase() === name.toLowerCase() || findMcp([{ id: p, name: p }], name)) picked.delete(p); continue }
+      const found = findMcp(servers(), name)
+      if (!found) fail('unknown MCP server "' + name + '". team mcp lists the servers a member can be given (team mcp --refresh reads them again).')
+      picked.add(found.id)
+      continue
+    }
+    if (!(word in KIT_EXTRAS)) fail('unknown tool kit part "' + word + '". Kits: lean (shell, files, search, web), all, or lean plus any of: ' + Object.keys(KIT_EXTRAS).join(', ') + ', mcp:<server> (team mcp lists them)')
+    if (sign === '-') { have.delete(word); if (word === 'mcp') picked.clear() } else have.add(word)
   }
-  return args
+  // Every server ("mcp") covers any single one.
+  const one = have.has('mcp') ? [] : [...picked].sort((a, b) => a.localeCompare(b)).map((p) => 'mcp:' + p)
+  return ['lean', ...Object.keys(KIT_EXTRAS).filter((x) => have.has(x)), ...one].join('+')
+}
+
+// What a kit means for Claude Code: its argv, and the MCP allowlist for the member's settings file (null: none).
+//   No MCP: --strict-mcp-config (only the project's own .mcp.json).
+//   Some servers (mcp:<server>, or the artifacts kit, whose pages server loads only without --strict-mcp-config):
+//     allowedMcpServers with just those servers and the project's own. Servers are matched by name, claude.ai
+//     connectors by URL. A list with no name in it lets no connector through, so a placeholder name always goes in.
+//   Every server (mcp): nothing narrowed.
+// Claude in Chrome is off (--no-chrome) unless the kit has it or every server.
+function kitPlan(kit, cwd, servers = () => []) {
+  if (kit === 'all') return { args: [], allow: null, missing: [] }
+  const parts = kit.split('+').slice(1)
+  const extras = parts.filter((p) => !p.startsWith('mcp:'))
+  const picked = parts.filter((p) => p.startsWith('mcp:')).map((p) => p.slice(4))
+  const everyServer = extras.includes('mcp')
+  const tools = [...KIT_BASE, ...extras.flatMap((x) => KIT_EXTRAS[x] || []), ...(picked.length ? ['ToolSearch'] : [])]
+  const args = ['--tools', [...new Set(tools)].join(',')]
+  if (!everyServer && !picked.includes(CHROME)) args.push('--no-chrome')
+  if (everyServer) return { args, allow: null, missing: [] }
+  const proj = cwd && join(cwd, '.mcp.json')
+  const projArgs = proj && existsSync(proj) ? ['--mcp-config', proj] : []
+  const named = picked.filter((p) => p !== CHROME)
+  if (!named.length && !extras.includes('artifacts')) return { args: [...args, '--strict-mcp-config', ...projArgs], allow: null, missing: [] }
+  let projNames = []
+  if (projArgs.length) { try { projNames = Object.keys(JSON.parse(readFileSync(proj, 'utf8')).mcpServers || {}) } catch {} }
+  const list = named.length ? servers() : []
+  const allow = [{ serverName: 'chatdeck-none' }, ...projNames.map((n) => ({ serverName: n }))]
+  const missing = []
+  for (const p of named) {
+    const s = findMcp(list, p)
+    if (!s) missing.push(p)
+    else allow.push(s.kind === 'connector' && s.url ? { serverUrl: s.url } : { serverName: s.name })
+  }
+  return { args: [...args, ...projArgs], allow, missing }
 }
 // Without the Skill tool a member can't load the chatdeck-team skill: its text goes into the instructions instead.
 // The hooks a team session runs with (--settings): PreToolUse (task board, re-read guard, branch switching, settings
@@ -260,7 +335,8 @@ function kitArgs(kit, cwd) {
 // usually one long turn, so only Claude Code's own threshold can compact it in the middle (CHATDECK_MEMBER_COMPACT,
 // tokens; 0 leaves the person's setting).
 const MEMBER_COMPACT = Number(process.env.CHATDECK_MEMBER_COMPACT ?? 250000)
-function gateSettings(id, name, readsOnly) {
+// allow: the kit's MCP allowlist (kitPlan), written as allowedMcpServers; null leaves MCP servers alone.
+function gateSettings(id, name, readsOnly, allow = null) {
   const p = join(dirOf(id), 'gate', name + '.json')
   const cmd = 'node "' + join(HOME, 'mods', 'chatdeck', 'bin', 'taskgate.mjs').replace(/\\/g, '/') + '" --team ' + id + ' --name ' + name + (readsOnly ? ' --reads-only' : '')
   const hooks = {
@@ -275,7 +351,7 @@ function gateSettings(id, name, readsOnly) {
     modelSettings = Object.fromEntries(models.map((m) => [m, { autoCompactWindow: MEMBER_COMPACT }]))
   }
   mkdirSync(join(dirOf(id), 'gate'), { recursive: true })
-  writeFileSync(p, JSON.stringify({ hooks, ...(modelSettings ? { modelSettings } : {}) }, null, 2))
+  writeFileSync(p, JSON.stringify({ hooks, ...(modelSettings ? { modelSettings } : {}), ...(allow ? { allowedMcpServers: allow } : {}) }, null, 2))
   return p
 }
 // Members' git worktrees (team start --worktree): <repo>/.claude/worktrees/<name>, recorded in worktrees.json so a
@@ -319,7 +395,9 @@ function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive
   // The rules are in the first message (short, with "team help" for details), so a resumed member, which keeps its
   // conversation, gets nothing added: the skill is no longer pasted in again on every resume.
   // The lead runs the same hook for its re-read guard only (--reads-only); it has no task-board gate.
-  const gate = gateSettings(id, name, role === 'lead')
+  const teamCwd = (teamInfo(id) || {}).cwd
+  const plan = kitPlan(k, cwd, () => mcpServersOf(id, teamCwd || cwd, false))
+  const gate = gateSettings(id, name, role === 'lead', plan.allow)
   // Back in its own conversation (resume, reload): FYIs held for it come along with the note, so changes made while
   // it was away reach it at once instead of waiting for its next team message.
   const fyHeld = resume ? takeFyis(id, name) : []
@@ -340,7 +418,7 @@ function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive
   // A known session id: "team resume" can always find this member's conversation again.
   // The self-test starts members without a model: a plain process in the same terminal setup.
   if (process.env.CHATDECK_SELFTEST === '1' && process.env.CHATDECK_FAKE_MEMBER === '1') args.push('--json', '--', 'node', '-e', 'setInterval(()=>{},1e9)')
-  else args.push('--json', '--', 'claude', resume ? '--resume' : '--session-id', session, '--model', model, '--effort', effort, ...kitArgs(k, cwd), ...(gate ? ['--settings', gate] : []), prompt)
+  else args.push('--json', '--', 'claude', resume ? '--resume' : '--session-id', session, '--model', model, '--effort', effort, ...plan.args, ...(gate ? ['--settings', gate] : []), prompt)
   const r = hc(args)
   let j = null
   try { j = JSON.parse(r.stdout) } catch {}
@@ -354,6 +432,8 @@ function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive
     const screen = hc(['read', address, '--lines', '0']).stdout.trim().split('\n').filter(Boolean).slice(-3).join(' ')
     return { ok: false, address, raw: { ...r, stderr: 'it exited at once (code ' + term.exit_code + ')' + (screen ? ': ' + screen : '') } }
   }
+  // A server the kit names that this machine no longer has: started without it, and said so.
+  if (plan.missing.length) process.stderr.write('MCP servers not found, started without them: ' + plan.missing.join(', ') + ' (team mcp --refresh)\n')
   return { ok: true, address, raw: r }
 }
 
@@ -588,7 +668,7 @@ async function main() {
     // Started by the person (from Chatdeck, not from a team member): exactly who they asked for, attached to the lead.
     const byYou = !myTerm || !labelsOf(myTerm).team
     const wantModel = flag('--model'), wantEffort = flag('--effort')
-    const kit = has('--all-tools') ? 'all' : parseKit(flag('--with'))
+    const kit = has('--all-tools') ? 'all' : parseKit(flag('--with'), 'lean', () => mcpServersOf(teamId, (teamInfo(teamId) || {}).cwd, false))
     if (wantModel && !['haiku', 'sonnet', 'opus'].includes(wantModel)) fail('--model is haiku, sonnet or opus')
     if (wantEffort && !['low', 'medium', 'high', 'xhigh', 'max'].includes(wantEffort)) fail('--effort is low, medium, high, xhigh or max')
     if (rosterOf().some((m) => nameOf(m) === name)) fail('there is already a member called ' + name + '. Give it work with team task add "<title>" --for ' + name)
@@ -1031,6 +1111,14 @@ async function main() {
   // Restart members in their own conversations (to pick up new settings such as the task-board gate).
   // A working member is left alone unless --force: the watchdog reloads it once it's idle.
   // A member's tool kit: shown, or changed and the member restarted in its own conversation to take it up.
+  // The MCP servers a member can be given (team tools <name> +mcp:<id>), from claude mcp list in the team's folder.
+  if (cmd === 'mcp') {
+    const info = teamInfo(teamId) || {}
+    const servers = mcpServersOf(teamId, info.cwd, has('--refresh'))
+    const kits = kitsOf(teamId)
+    out(servers.map((s) => ({ id: s.id, name: s.name, kind: s.kind, status: s.status, members: Object.keys(kits).filter((n) => kits[n] === 'all' || kits[n].split('+').includes('mcp') || kits[n].split('+').includes('mcp:' + s.id)) })))
+    return
+  }
   if (cmd === 'tools') {
     const who = (argv.shift() || '').toLowerCase()
     const kits = kitsOf(teamId)
@@ -1038,8 +1126,9 @@ async function main() {
     const m = findMember(who)
     const current = kits[who] || 'all'
     const spec = argv.join(' ').trim()
-    if (!spec) { out({ name: who, kit: current, tools: current === 'all' ? 'every tool' : kitArgs(current, info.cwd)[1] }); return }
-    const kit = spec === 'all' ? 'all' : parseKit(spec, current)
+    const servers = () => mcpServersOf(teamId, info.cwd, false)
+    if (!spec) { const plan = kitPlan(current, info.cwd, servers); out({ name: who, kit: current, tools: current === 'all' ? 'every tool' : plan.args[1], mcp: current === 'all' || current.split('+').includes('mcp') ? 'every server' : (current.split('+').filter((p) => p.startsWith('mcp:')).map((p) => p.slice(4)).join(', ') || 'none') }); return }
+    const kit = spec === 'all' ? 'all' : parseKit(spec, current, servers)
     if (kit === current) { out({ name: who, kit, changed: false }); return }
     setKit(teamId, who, kit)
     log(teamId, { kind: 'tools', from: myName, to: who, text: current + ' → ' + kit })
