@@ -7,7 +7,8 @@
 //     a member stuck on a permission prompt or question for 3 minutes,
 //   - compacts a member whose context grew large, while it is idle between tasks,
 //   - hands FYIs to members that are busy anyway (they land between tool calls, starting no turn),
-//   - delivers routine reports held for the idle lead, several in one turn.
+//   - delivers routine reports held for the idle lead, several in one turn,
+//   - reminds the lead of a short helper's result waiting in Review, and accepts it when the lead doesn't answer.
 // It writes what it does to the team log (kind "watch") and ends when the team has had no live member for 10 minutes.
 //   node watchdog.mjs --team <id> [--once]
 import { readFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs'
@@ -26,7 +27,7 @@ const DRY = argv.includes('--dry')
 const sendCommand = (address, text) => { if (DRY) { process.stdout.write('[dry] hc send ' + address + ' "' + text.slice(0, 140) + '"\n'); return { code: 0 } } const env = { ...process.env }; delete env.HC_TERMINAL_ID; const r = spawnSync('hc', ['send', address, text], { encoding: 'utf8', env }); return { code: r.status ?? 1, stdout: r.stdout || '', stderr: r.stderr || '' } }
 const send = (args) => DRY ? (process.stdout.write('[dry] hc send ' + args.slice(0, -1).join(' ') + ' "' + String(args.at(-1)).slice(0, 140) + '"\n'), { code: 0 }) : hc(['send', ...args])
 const MIN = 60000
-const T = { idle: 5 * MIN, blocked: 3 * MIN, noReportTurn: 2 * MIN, compactIdle: 3 * MIN, compactEvery: 30 * MIN, gone: 10 * MIN }
+const T = { idle: 5 * MIN, blocked: 3 * MIN, noReportTurn: 2 * MIN, compactIdle: 3 * MIN, compactEvery: 30 * MIN, gone: 10 * MIN, review: 10 * MIN, autoAccept: 30 * MIN }
 // Compaction thresholds. afterTask: a member that has just finished a task and holds none in Doing.
 const CTX = { member: 200000, lead: 300000, afterTask: 150000 }
 const TEAM = join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs')
@@ -66,7 +67,7 @@ function roster() {
     const g = hcJson(['get', t.address]); const x = g && (g.terminal || g); const L = labelsOf(x)
     if (L.team !== id) continue
     const st = x.status && typeof x.status === 'object' ? x.status : { state: x.status || t.status }
-    out.push({ address: t.address, name: L['chatdeck.name'] || t.name, role: L.role || 'worker', gated: Boolean(L['chatdeck.gate']), state: st.state === 'error' ? 'blocked' : st.state || 'idle', kind: st.kind || null, msg: st.msg || null })
+    out.push({ address: t.address, name: L['chatdeck.name'] || t.name, role: L.role || 'worker', life: L.life || null, gated: Boolean(L['chatdeck.gate']), state: st.state === 'error' ? 'blocked' : st.state || 'idle', kind: st.kind || null, msg: st.msg || null })
   }
   return out
 }
@@ -224,6 +225,28 @@ function tick() {
         if (r.code === 0) say('lead', 'delivered ' + list.length + ' held report' + (list.length === 1 ? '' : 's') + ' (' + list.map((h) => h.from).join(', ') + '): ' + why)
         else { for (const h of list) addHeldReport(id, h); for (const f of fy) addFyi(id, f) }
       }
+    }
+  }
+  // 7. A short helper's result in Review waits for the lead: team accept (ends the helper) or team reject. A lead at
+  //    rest that hasn't decided T.review after the result reached it is reminded once; T.autoAccept after that, the
+  //    watchdog accepts it, so a helper never lingers because the lead forgot. An idle helper costs no tokens, so
+  //    this can be patient.
+  S.reviews = S.reviews || {}
+  const inReview = boardOf(id).tasks.filter((x) => x.status === 'review')
+  for (const k of Object.keys(S.reviews)) if (!inReview.some((x) => x.id === k)) delete S.reviews[k]
+  for (const x of inReview) {
+    const h = ms.find((m) => m.name === x.owner)
+    if (!h || h.life !== 'short' || !lead || lead.state === 'working' || lead.state === 'blocked') continue
+    const r = S.reviews[x.id] || (S.reviews[x.id] = {})
+    const since = Date.parse(x.reviewAt || x.updated)
+    if (!r.nudgedAt && t - since >= T.review) {
+      send([lead.address, '<team-message from="watchdog">' + x.owner + '\'s result for ' + x.id + ' ("' + String(x.title).slice(0, 80) + '") is waiting in Review: team accept ' + x.id + ' takes it and ends ' + x.owner + '; team reject ' + x.id + ' "<what to fix>" sends it back. With no answer in ' + Math.round(T.autoAccept / MIN) + ' minutes it is accepted.</team-message>'])
+      say('lead', x.id + ' from ' + x.owner + ' waits in Review: reminded the lead'); r.nudgedAt = t
+    } else if (r.nudgedAt && t - r.nudgedAt >= T.autoAccept) {
+      if (DRY) { say(x.owner, 'would accept ' + x.id + ' (no answer from the lead)'); continue }
+      const a = spawnSync('node', [TEAM, 'accept', x.id, '--auto', '--team', id], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: '' } })
+      say(x.owner, a.status === 0 ? x.id + ': no answer from the lead, accepted it and ended ' + x.owner : 'could not accept ' + x.id + ': ' + (a.stderr || a.stdout || '').trim().split('\n')[0].slice(0, 160))
+      delete S.reviews[x.id]
     }
   }
   if (!DRY) writeJson(stateFile, S)

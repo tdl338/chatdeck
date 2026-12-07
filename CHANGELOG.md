@@ -4,6 +4,15 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+## 0.1.10 (2026-12-07)
+
+- **Accept or reject a short helper's result.** A short helper's `team task done` now puts its task in Review (the board's Review column) and goes to the lead at once, not with the batched reports. `team accept <T id>` takes the result and ends the helper; `team reject <T id> "<what to fix>"` sends the task back to the same helper, which fixes it in its own conversation instead of a new helper starting over. Only the lead (or you) decides. Before, `--helper short` was documented to end "once its result is accepted", but nothing did: finished helpers stayed until the lead's terminal ended.
+- **A lead that forgets is covered.** The watchdog reminds the lead once when a result has waited in Review for 10 minutes, and accepts it (ending the helper) 30 minutes after that.
+- **Short helpers no longer die with the lead's terminal.** Reloading or restarting the lead used to kill a short helper in the middle of its task.
+- Jev never hands new work to an idle short helper.
+- `team accept` also ends a short helper whose task finished before this version.
+- Self-test: two new checks (Review, reject, accept, only the lead decides; the watchdog's reminder and accept).
+
 ## 0.1.9 (2026-12-07)
 
 - **Usage limits are the account's.** The 5-hour and weekly usage in the status bar is always the newest any session reported, each window on its own, without windows that have reset. In Coordination with no member selected it showed the first live terminal's own last report, which could be days old (5-hour 0%, week 4% when the account was at 49% and 15%); an idle member's bar had the same problem.

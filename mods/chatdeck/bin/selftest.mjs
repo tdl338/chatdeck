@@ -359,6 +359,49 @@ try {
       'allow ' + allow + ', tools ' + JSON.stringify(shown) + ', lean ' + JSON.stringify(lean.allowedMcpServers))
   })
 
+  // Short helpers: task done goes to Review; the lead accepts (the helper ends) or rejects (back to the same helper).
+  const startHelper = (name, title) => {
+    const env = { ...base, CHATDECK_FAKE_MEMBER: '1', HC_TERMINAL_ID: '' }
+    const r = spawnSync('node', [TEAMJS, 'start', name, 'Look into ' + title, '--helper', 'short', '--task', title, '--model', 'haiku', '--effort', 'low'], { encoding: 'utf8', env })
+    let j = null; try { j = JSON.parse(r.stdout) } catch {}
+    if (j && j.address) terms[name] = j.address
+    const t = file('board.json', { tasks: [] }).tasks.find((x) => x.title === title)
+    return { address: j && j.address, tid: t && t.id, err: (r.stderr || '') + (r.stdout || '') }
+  }
+  const taskOf = (tid) => file('board.json', { tasks: [] }).tasks.find((x) => x.id === tid) || {}
+  const isLive = (address) => { const g = hcJson(['get', address]); const x = g && (g.terminal || g); return !!x && x.state === 'live' }
+
+  check('a short helper\'s task done goes to Review; reject sends it back, only the lead decides, accept ends the helper', () => {
+    const h = startHelper('scout1', 'Scout: whiteboard store shape')
+    if (!h.address || !h.tid) return expect(false, 'start: ' + h.err.slice(0, 200))
+    const g = hcJson(['get', h.address]); const detached = (g && (g.terminal || g)).die_with_parent === false
+    const d1 = team('scout1', ['task', 'done', h.tid, 'Store is a JSON doc with layers'])
+    const inReview = taskOf(h.tid).status === 'review' && d1.json && /for review/.test(d1.json.review || '')
+    const byMember = team('engine', ['accept', h.tid])
+    const rej = team('lead', ['reject', h.tid, 'Also list the comment fields'])
+    const back = taskOf(h.tid).status === 'doing' && rej.json && rej.json.delivered === true
+    team('scout1', ['task', 'done', h.tid, 'Store shape plus comment fields'])
+    const acc = team('lead', ['accept', h.tid])
+    sleep(500)
+    const ended = taskOf(h.tid).status === 'done' && acc.json && acc.json.stopped === 'scout1' && !isLive(h.address)
+    return expect(detached && inReview && byMember.code !== 0 && back && ended,
+      'detached ' + detached + ', review ' + inReview + ', member refused ' + (byMember.code !== 0) + ', sent back ' + back + ', accepted and ended ' + ended + ' ' + JSON.stringify(acc.json || acc.err).slice(0, 160))
+  })
+
+  check('the watchdog reminds the lead of a result waiting in Review, then accepts it and ends the helper', () => {
+    const h = startHelper('scout2', 'Scout: comment threads')
+    if (!h.address || !h.tid) return expect(false, 'start: ' + h.err.slice(0, 200))
+    team('scout2', ['task', 'done', h.tid, 'Threads are flat'])
+    const b = file('board.json', { tasks: [] }); b.tasks.find((x) => x.id === h.tid).reviewAt = new Date(Date.now() - 11 * 60000).toISOString(); writeJson(join(dir, 'board.json'), b)
+    const first = watchOnce()
+    const reminded = /waits in Review: reminded the lead/.test(first)
+    const S = readJson(join(dir, 'watch-state.json'), {}); S.reviews[h.tid].nudgedAt = Date.now() - 31 * 60000; writeJson(join(dir, 'watch-state.json'), S)
+    const second = watchOnce()
+    sleep(500)
+    const accepted = taskOf(h.tid).status === 'done' && /accepted it and ended scout2/.test(second) && !isLive(h.address)
+    return expect(reminded && accepted, 'reminded ' + reminded + ', accepted ' + accepted + ' | ' + first.trim().slice(-160) + ' | ' + second.trim().slice(-160))
+  })
+
   if (LIVE) {
     check('live: a lean member starts without the Skill tool and reports with team report', () => {
       const s = team(null, ['start', 'probe', 'Send the lead the single word ok with team report, then stop.', '--role', 'tester', '--model', 'haiku', '--effort', 'low', '--cwd', LIVE_CWD])

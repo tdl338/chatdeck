@@ -10,6 +10,8 @@
 //                                     --task: starts with that board task in its Doing; --worktree: its own git worktree;
 //                                     --new: always a new member (Jev may otherwise hand the work to a fitting idle one)
 //   team worktrees [--remove <name>]  members' git worktrees (remove refuses one with uncommitted changes)
+//   team accept <T id>                lead: take a short helper's result in Review; the helper ends
+//   team reject <T id> "<what to fix>"  lead: send a result in Review back to the member that did it
 //   team tools [<name> [<kit>]]        a member's tool kit: lean (shell, files, search, web), all, or lean+agents etc.; "+artifacts" adds; changing it restarts the member in its own conversation
 //   team mcp [--refresh]              MCP servers a member can be given one by one: team tools <name> +mcp:<id>
 //   team send <to> "<message>"        message a member (Jev routes it; without Jev, through the lead unless --direct)
@@ -166,6 +168,7 @@ function leadPrompt(id, info) {
       '- Start a member with its first task: team start <name> "<what it is for>" --role <role> --task "<board title>"' + (jevOn() ? ' (Jev picks model and effort, and may give the work to an idle member that fits; --new starts the new one anyway).' : ' --model haiku|sonnet|opus --effort low..max (the cheapest that does the job well). First check team ls for an idle member whose last task fits.') + ' Add --worktree for members who change files in a git repository, and --with agents|artifacts|skills|mcp:<server> only when the work needs it (team mcp lists servers).',
       '- All work is board tasks: team task add "<title>" --for <member> --context <files>; team task order T4 T2 T7 sets the order; team board shows where things stand (check it instead of asking members).',
       '- A member\'s "task done" is its report. Routine reports arrive together in batches: handle a batch in one turn. Members may add follow-up tasks for themselves (you get an FYI); move or remove ones that do not fit.',
+      '- A short helper (--helper short) finishes into Review: team accept <T id> takes the result and ends the helper; team reject <T id> "<what to fix>" sends it back to the same helper, which keeps its context.',
       '- When nothing needs you, end your turn: reports start your next one. No waiting loops ("hc wait", checking team log).',
       '- Need an answer: --expect. Answering, or passing on an answer for someone: --re R7. Pass a message on unchanged: team forward <to> --from <member>. No reply needed: --fyi. Stop a member\'s turn (--now) only when its current work would be wasted.',
       '- Questions only the person can answer: team ask "<question>" --options "a|b", then carry on; the answer comes back as a message. Never AskUserQuestion.',
@@ -180,6 +183,7 @@ function workerPrompt(id, info, name, role, task, lead, extra = {}) {
     'You are "' + name + '", a ' + role + ' on the team "' + info.name + '" (team id ' + id + '), led by ' + lead + '. Team goal: ' + info.goal,
     'Your task: ' + task + (extra.boardTask ? '\nIt is on the board as ' + extra.boardTask.id + ' ("' + shortTitle(extra.boardTask.title, 80) + '"), already in your Doing: start now, and finish it with team task done ' + extra.boardTask.id + ' "<result>".' : ''),
     ...(extra.worktree ? [worktreeNote(extra.worktree)] : []),
+    ...(extra.short ? ['You are a short-lived helper. When you finish, team task done <id> "<result>" sends your result to the lead for review; then end your turn. The lead accepts it (you end) or sends it back with what to fix (carry on in this conversation).'] : []),
     MEMBER_RULES,
     HELP_LINE,
   ].join('\n\n')
@@ -193,7 +197,7 @@ const HELP = {
   kits: 'Tool kits. Members start lean: shell, files, search, web; no subagents, skills or MCP servers (each tool definition is sent with every request). team start ... --with agents|artifacts|skills or --all-tools; later team tools <name> +artifacts (restarts it in its own conversation); team tools lists kits. MCP servers: give only the ones the work needs, one by one: team mcp lists them (team mcp --refresh reads them again), then --with mcp:Fireflies,mcp:serena or team tools <name> +mcp:Fireflies (-mcp:<id> takes one away). +mcp gives every server (rarely needed). Claude in Chrome is mcp:claude-in-chrome.',
   usage: 'Usage limits. team usage gives ok, careful or hold. Near the limit, add --after-reset to team send or team start and it goes out when the 5-hour limit resets; team holds [--cancel <id>] lists what is held.',
   context: 'Sources. --context <file[:lines],...> on team send, team report, team task add and task done attaches files for the receiver to read itself; a line hint (src/pace.ts:120-180) says where to start. team context <member> [--since <task id>] [--last 40] shows what a member actually did, from its own conversation. Read only what you need; the board refuses a second whole read of a large file once. The watchdog compacts a member with a large conversation between tasks: keep what must survive in files or on the board.',
-  helpers: 'Helpers. team start <name> "<task>" --helper short (ends once its result is accepted) or --helper long (stays). team stop <name> ends a member; team resume [<name>...] brings ended members back into their own conversations.',
+  helpers: 'Helpers. team start <name> "<task>" --helper short (its task done goes to Review: team accept <T id> takes the result and ends it, team reject <T id> "<what to fix>" sends it back; the watchdog reminds you after 10 minutes and accepts it 30 minutes later) or --helper long (stays). team stop <name> ends a member; team resume [<name>...] brings ended members back into their own conversations.',
   start: 'Starting members (lead). team start <name> "<what it is for>" --role implementer|tester|reviewer|writer --task "<board title>"|<T id> [--model haiku|sonnet|opus] [--effort low..max] [--worktree] [--with ...] [--new] [--cwd <dir>] [--after-reset]. Without --task it waits for a task from you. With Jev on it may give the work to an idle member that fits (the output says so); --new starts the new member anyway.',
   questions: 'Questions for the person (lead). team ask "<question>" [--options "a|b|c"]: shown in Coordination; the answer comes back as a message. team questions [--all]; team answer <id> "<answer>"; team drop-question <id>. Never AskUserQuestion: it stops you until the person is back.',
 }
@@ -686,7 +690,7 @@ async function main() {
     // Reuse an idle worker when Jev thinks one fits. Only one with nothing else on the board, the role and model asked
     // for, and never with --new: a lead that names a new member usually has plans for the idle ones.
     const openOn = (n) => boardOf(teamId).tasks.some((t) => t.owner === n && t.status !== 'done')
-    const idle = rosterOf().filter((m) => m.labels.role !== 'lead' && (m.status === 'idle' || m.status === 'done') && !openOn(nameOf(m))
+    const idle = rosterOf().filter((m) => m.labels.role !== 'lead' && m.labels.life !== 'short' && (m.status === 'idle' || m.status === 'done') && !openOn(nameOf(m))
       && (!roleFlag || m.labels.role === roleFlag) && (!wantModel || m.labels['chatdeck.model'] === wantModel))
     if (!helper && !byYou && !forceNew && !wantWorktree && idle.length && jevOn()) {
       const criteria = { new: 'Nobody idle fits this task well: start a new worker for it.' }
@@ -714,7 +718,7 @@ async function main() {
     const leadLive = info.lead && (() => { const g = hcJson(['get', info.lead]); const x = g && (g.terminal || g); return x && x.state === 'live' })()
     const before = existingTask ? { owner: existingTask.owner, status: existingTask.status } : null
     const boardTask = giveTask(name)
-    const s = spawnClaude({ id: teamId, name, role, life: helper || 'worker', model: pick.model, effort: pick.effort, prompt: workerPrompt(teamId, info, name, role, task, lead, { boardTask, worktree }), cwd, outlive: helper !== 'short', parent: byYou && leadLive ? info.lead : undefined, picked: pick.by, kit })
+    const s = spawnClaude({ id: teamId, name, role, life: helper || 'worker', model: pick.model, effort: pick.effort, prompt: workerPrompt(teamId, info, name, role, task, lead, { boardTask, worktree, short: helper === 'short' }), cwd, outlive: true, parent: byYou && leadLive ? info.lead : undefined, picked: pick.by, kit })
     if (!s.ok) {
       // Leave the board as it was: a new task goes, an existing one goes back to its owner and column.
       if (boardTask && before) changeTask(teamId, boardTask.id, before, myName, name + ' could not start')
@@ -877,7 +881,10 @@ async function main() {
       const nowFlag = has('--now')
       const ctxDone = contextFiles(flag('--context'))
       const note = argv.join(' ').trim()
-      const t = changeTask(teamId, tid, { status: 'done', result: note || undefined }, myName, 'done' + (note ? ': ' + note.slice(0, 200) : ''))
+      // A short helper's result goes to Review: the lead accepts it (team accept, which ends the helper) or sends it
+      // back (team reject). It needs the lead's decision, so it is never held with the routine reports.
+      const isShort = labelsOf(myTerm).life === 'short' && myName !== 'lead' && myName !== 'you'
+      const t = changeTask(teamId, tid, { status: isShort ? 'review' : 'done', result: note || undefined, ...(isShort ? { reviewAt: now() } : {}) }, myName, (isShort ? 'done, in Review' : 'done') + (note ? ': ' + note.slice(0, 200) : ''))
       if (!t) fail('no task ' + tid)
       // A member's "task done" is its report: the lead gets the result as a message, so there is no separate team report.
       let reported = false
@@ -886,18 +893,18 @@ async function main() {
         if (leadM) {
           const open = requestsOf(teamId).filter((x) => x.status === 'open' && x.to === myName && x.from === 'lead')
           const answered = open.length === 1 ? closeRequest(teamId, open[0].id, { by: myName, matched: true }) : null
-          const body = t.id + ' done: ' + shortTitle(t.title) + (note ? '\n' + note : '') + contextBlock(ctxDone)
-          const how = deliverToLead(leadM, '<team-message from="' + myName + '"' + (answered ? ' re="' + answered.id + '"' : '') + '>' + body + '</team-message>', !nowFlag && !answered && isRoutineReport(note))
+          const body = t.id + ' done: ' + shortTitle(t.title) + (note ? '\n' + note : '') + contextBlock(ctxDone) + (isShort ? '\n(Short helper, in Review: team accept ' + t.id + ' takes it and ends ' + myName + '; team reject ' + t.id + ' "<what to fix>" sends it back.)' : '')
+          const how = deliverToLead(leadM, '<team-message from="' + myName + '"' + (answered ? ' re="' + answered.id + '"' : '') + '>' + body + '</team-message>', !isShort && !nowFlag && !answered && isRoutineReport(note))
           if (how !== 'failed') { reported = how; log(teamId, { kind: 'msg', from: myName, to: 'lead', text: body, route: { choice: 'direct', why: 'task done' }, task: t.id, ...(how === 'held' ? { held: true } : {}), ...(answered ? { re: answered.id } : {}) }) }
         }
       }
-      log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' done: ' + shortTitle(t.title) + (note && !reported ? ' (' + note.slice(0, 200) + ')' : ''), task: t.id })
+      log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + (isShort ? ' done, in Review: ' : ' done: ') + shortTitle(t.title) + (note && !reported ? ' (' + note.slice(0, 200) + ')' : ''), task: t.id })
       const tip = note.length > 1200 ? 'That result was ' + note.length + ' characters. Next time put the details in a file and give its path, with the result in 1-3 lines.' : undefined
       // The member's next task, if the board has one for it: take it now rather than wait for the lead.
-      const nextT = nextTaskFor(teamId, myName) || [...boardOf(teamId).tasks].sort(byRank).find((x) => x.owner === myName && x.status === 'todo')
+      const nextT = isShort ? null : nextTaskFor(teamId, myName) || [...boardOf(teamId).tasks].sort(byRank).find((x) => x.owner === myName && x.status === 'todo')
       // Requests this member is still waiting on: worth closing when the task they were for is done.
       const stillWaiting = requestsOf(teamId).filter((x) => x.status === 'open' && x.from === myName).map((x) => x.id + ' (to ' + x.to + ')')
-      out({ ...t, history: undefined, reported: reported === 'held' ? HELD_NOTE.replace('Held for the lead', 'Your result is held for the lead') : reported ? 'The lead has your result as a message; no separate team report needed.' : undefined, next: nextT ? nextT.id + ' "' + shortTitle(nextT.title, 60) + '": take it with team task take ' + nextT.id : undefined, ...(stillWaiting.length ? { stillWaiting: 'You still have open requests: ' + stillWaiting.join(', ') + '. If you no longer need an answer: team requests --close <id>.' } : {}), tip })
+      out({ ...t, history: undefined, reported: reported === 'held' ? HELD_NOTE.replace('Held for the lead', 'Your result is held for the lead') : reported ? 'The lead has your result as a message; no separate team report needed.' : undefined, next: nextT ? nextT.id + ' "' + shortTitle(nextT.title, 60) + '": take it with team task take ' + nextT.id : undefined, ...(stillWaiting.length ? { stillWaiting: 'You still have open requests: ' + stillWaiting.join(', ') + '. If you no longer need an answer: team requests --close <id>.' } : {}), tip , ...(isShort ? { review: 'Your result is with the lead for review: it accepts it (you end) or sends it back with what to fix. End your turn now.' } : {}) })
       return
     }
     if (sub === 'move') { const st = (argv.shift() || '').toLowerCase(); if (!STATUSES.includes(st)) fail('status is one of ' + STATUSES.join(', ')); const note = argv.join(' '); const t = changeTask(teamId, tid, { status: st }, myName, 'moved to ' + st + (note ? ': ' + note.slice(0, 200) : '')); if (!t) fail('no task ' + tid); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' → ' + st + (note ? ' (' + note.slice(0, 200) + ')' : ''), task: t.id }); out(t); return }
@@ -1171,6 +1178,40 @@ async function main() {
     }
     const r = conversationExcerpt(teamId, who, { since, until, last, max })
     out(who + "'s conversation" + (since ? ' since ' + since.slice(0, 16).replace('T', ' ') + (until ? ' until ' + until.slice(0, 16).replace('T', ' ') : '') : ', last ' + r.shown + ' steps') + ' (' + r.shown + ' of ' + r.steps + ' steps):\n' + r.text)
+    return
+  }
+  // A result in Review (a short helper's task done): accept takes it (a short helper then ends); reject sends the
+  // task back to whoever did it, with what to fix. The lead or the person decides; the watchdog accepts (--auto)
+  // when the lead hasn't answered for a while.
+  if (cmd === 'accept' || cmd === 'reject') {
+    const auto = has('--auto')
+    const by = auto ? 'watchdog' : myName
+    if (!auto && labelsOf(myTerm).team && labelsOf(myTerm).role !== 'lead') fail('only the lead accepts or rejects a result')
+    const key = (argv.shift() || '').trim()
+    if (!key) fail(cmd + ' needs a task id: team ' + cmd + ' T7' + (cmd === 'reject' ? ' "<what to fix>"' : ''))
+    const tasks = boardOf(teamId).tasks
+    const t = tasks.find((x) => x.id.toLowerCase() === key.toLowerCase()) || tasks.filter((x) => x.owner === key.toLowerCase() && x.status === 'review').pop()
+    if (!t) fail('no task ' + key + ' (give a task id, or a member with a result in Review: team board)')
+    const m = t.owner ? findMember(t.owner) : null
+    const isShort = !!m && m.labels.life === 'short'
+    if (cmd === 'accept') {
+      // A short helper whose task was already done (before this version) can be accepted too, just to end it.
+      if (t.status !== 'review' && !(t.status === 'done' && isShort)) fail(t.id + ' is ' + t.status + ', not in Review')
+      if (t.status === 'review') changeTask(teamId, t.id, { status: 'done' }, by, auto ? 'accepted by the watchdog (no answer from the lead)' : 'accepted')
+      log(teamId, { kind: 'task', from: by, to: t.owner || 'board', text: t.id + ' accepted' + (auto ? ' (no answer from the lead)' : '') + ': ' + shortTitle(t.title), task: t.id })
+      let stopped
+      if (isShort) { const r = spawnSync('node', [join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs'), 'stop', nameOf(m), '--team', teamId], { encoding: 'utf8', env: process.env }); if (r.status === 0) stopped = nameOf(m) }
+      out({ accepted: t.id, ...(stopped ? { stopped } : {}) })
+      return
+    }
+    const why = argv.join(' ').trim()
+    if (!why) fail('reject needs what to fix: team reject ' + t.id + ' "<what to fix>"')
+    if (t.status !== 'review') fail(t.id + ' is ' + t.status + ', not in Review')
+    if (!m) fail((t.owner || 'nobody') + ' is not running, so nobody can fix ' + t.id + ' in place: team task assign ' + t.id + ' <member> and team task move ' + t.id + ' todo')
+    changeTask(teamId, t.id, { status: 'doing', reviewAt: undefined }, by, 'sent back: ' + why.slice(0, 200))
+    const r = hc(['send', m.address, '<team-message from="' + by + '">' + t.id + ' sent back for another pass: ' + why + '\nIt is in your Doing again. Fix it, then team task done ' + t.id + ' "<result>".</team-message>'])
+    log(teamId, { kind: 'task', from: by, to: nameOf(m), text: t.id + ' sent back: ' + why, task: t.id })
+    out({ rejected: t.id, to: nameOf(m), delivered: r.code === 0 })
     return
   }
   if (cmd === 'stop') {
