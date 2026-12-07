@@ -8,7 +8,10 @@ import { S, currentAddress, bridge, frugal, effortName, fmtTokens, isCoord, span
 
 export async function loadStatus(addr) {
   let b = await bridge(addr);
-  if (addr && !b?.rate_limits) { const l = liveLimits((await latestLimits())?.rate_limits); if (l) b = { ...(b ?? {}), rate_limits: l }; }
+  // Usage limits are the account's, not one session's: always the newest any session reported, without windows
+  // that have reset since. A conversation idle for days would otherwise show its own old numbers (or 0%).
+  const l = liveLimits((await latestLimits())?.rate_limits)
+  if (l || b) b = { ...(b ?? {}), rate_limits: l ?? undefined };
   const f = b?.session_id ? await frugal(b.session_id) : null;
   return { b, f };
 }

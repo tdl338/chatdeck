@@ -212,7 +212,8 @@ export async function latestLimits() {
   if (Date.now() - limitsCache.at < 20000) return limitsCache.v;
   let v = null;
   try {
-    const js = "const fs=require('fs'),p=require('path');const d=process.argv[1];let best=null;for(const n of fs.readdirSync(d)){if(!n.endsWith('.json'))continue;try{const j=JSON.parse(fs.readFileSync(p.join(d,n),'utf8'));if(j.rate_limits&&(!best||j.at>best.at))best={at:j.at,rate_limits:j.rate_limits}}catch{}}process.stdout.write(JSON.stringify(best))";
+    // Each window (5-hour, weekly) from the newest session that reported it: a session may report only some of them.
+    const js = "const fs=require('fs'),p=require('path');const d=process.argv[1];const w={};let at=null;for(const n of fs.readdirSync(d)){if(!n.endsWith('.json'))continue;try{const j=JSON.parse(fs.readFileSync(p.join(d,n),'utf8'));if(!j.rate_limits||!j.at)continue;for(const[k,v]of Object.entries(j.rate_limits)){if(v&&(!w[k]||j.at>w[k].at))w[k]={at:j.at,v}}if(!at||j.at>at)at=j.at}catch{}}const rl={};for(const k in w)rl[k]=w[k].v;process.stdout.write(JSON.stringify(at?{at,rate_limits:rl}:null))";
     const r = await exec("node", ["-e", js, DATA() + "/sessions"]);
     v = JSON.parse(r.stdout || "null");
   } catch {}

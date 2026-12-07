@@ -94,7 +94,8 @@ export class Coord extends View {
         if (sel && terminals().length && !terminals().some((x) => x.address === sel && x.state === "live")) { setS("teamSel", null); sel = null; this.status = null; }
         this.syncChat(cx, sel);
         if (sel) this.status = await loadStatus(sel);
-        else for (const m of terminals().filter((x) => x.state === "live")) { const s = await loadStatus(m.address); if (s?.b?.rate_limits) { this.usage = { b: { rate_limits: s.b.rate_limits } }; break; } }
+        // No member selected: the account's usage limits alone, the newest any session reported.
+        else { const s = await loadStatus(null); this.usage = s?.b?.rate_limits ? { b: { rate_limits: s.b.rate_limits } } : null; }
       } catch {}
       this.loading = false;
       cx.notify();

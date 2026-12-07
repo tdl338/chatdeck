@@ -4,6 +4,8 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+- **Usage limits are the account's.** The 5-hour and weekly usage in the status bar is always the newest any session reported, each window on its own, without windows that have reset. In Coordination with no member selected it showed the first live terminal's own last report, which could be days old (5-hour 0%, week 4% when the account was at 49% and 15%); an idle member's bar had the same problem.
+
 ## 0.1.8 (2026-12-07)
 
 - **MCP servers one at a time.** The lead gives a member only the MCP servers its work needs, the way it gives tools: `team mcp` lists them (from `claude mcp list` in the team's folder, kept for a day; `--refresh` reads them again), then `team start … --with mcp:Fireflies,mcp:serena` or `team tools <name> +mcp:Fireflies` (`-mcp:<id>` takes one away). A claude.ai connector's id is its name without "claude.ai " (`Acme_Ops`). The member's settings file gets an `allowedMcpServers` list with just those servers and the project's own `.mcp.json` ones. `+mcp` still gives every server.
