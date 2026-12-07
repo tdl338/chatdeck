@@ -4,6 +4,8 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+## 0.1.8 (2026-12-07)
+
 - **MCP servers one at a time.** The lead gives a member only the MCP servers its work needs, the way it gives tools: `team mcp` lists them (from `claude mcp list` in the team's folder, kept for a day; `--refresh` reads them again), then `team start … --with mcp:Fireflies,mcp:serena` or `team tools <name> +mcp:Fireflies` (`-mcp:<id>` takes one away). A claude.ai connector's id is its name without "claude.ai " (`Acme_Ops`). The member's settings file gets an `allowedMcpServers` list with just those servers and the project's own `.mcp.json` ones. `+mcp` still gives every server.
 - **MCP tools stay deferred.** The `mcp` and `artifacts` kits, and any kit with a server, now include ToolSearch. Without it Claude Code can't defer MCP tools and puts every definition in the context: a Live Meeting Tool member given every server carried 790 tool definitions (about 500k tokens) and compacted on every turn. With the same kit narrowed to its two servers, a request starts at about 29k.
 - **The artifacts kit has the pages tools.** Its `mcp__claude-artifacts__*` tools load only without `--strict-mcp-config`, so a member with that kit now gets the allowlist instead (no other servers).
