@@ -4,17 +4,22 @@
 //   - runs commands held with --after-reset once the 5-hour usage limit has reset,
 //   - tells members that stopped on a usage limit to carry on once it resets,
 //   - nudges a stalled team: everyone idle for 5 minutes, a member whose turn ended without a report,
-//     a member stuck on a permission prompt or question for 3 minutes,
+//     a member stuck on a permission prompt or question for 3 minutes, or one that never got past starting up,
+//   - nudges a stalled member, whatever the others are doing: idle for 10 minutes with a task in Doing, or with one
+//     assigned to it that it never took; the lead hears of it when a reminder didn't help,
 //   - compacts a member whose context grew large, while it is idle between tasks,
 //   - hands FYIs to members that are busy anyway (they land between tool calls, starting no turn),
 //   - delivers routine reports held for the idle lead, several in one turn,
 //   - reminds the lead of a short helper's result waiting in Review, and accepts it when the lead doesn't answer.
-// It writes what it does to the team log (kind "watch") and ends when the team has had no live member for 10 minutes.
+// It writes what it does to the team log (kind "watch"), including a message it could not deliver, and ends when the
+// team has had no live member for 10 minutes. It runs under a small supervisor: when Chatdeck's code changes on disk
+// it exits and the supervisor starts it again on the new code, so an update reaches it without a restart by hand.
 //   node watchdog.mjs --team <id> [--once]
 import { readFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
-import { heldReportsOf, takeHeldReports, addHeldReport, REPORT_HOLD_MS, requestsOf, HOME, SESSIONS, hc, hcJson, labelsOf, readJson, writeJson, teamFile, appendLog, readLog, usage, holdsOf, updateHold, fyisOf, takeFyis, addFyi, fyiBlock, boardOf, questionsOf, now } from './teamkit.mjs'
+import { fileURLToPath } from 'node:url'
+import { watchdogCode, byRank, heldReportsOf, takeHeldReports, addHeldReport, REPORT_HOLD_MS, requestsOf, HOME, SESSIONS, hc, hcJson, labelsOf, readJson, writeJson, teamFile, appendLog, readLog, usage, holdsOf, updateHold, fyisOf, takeFyis, addFyi, fyiBlock, boardOf, questionsOf, now } from './teamkit.mjs'
 
 const argv = process.argv.slice(2)
 const id = argv[argv.indexOf('--team') + 1]
@@ -27,7 +32,10 @@ const DRY = argv.includes('--dry')
 const sendCommand = (address, text) => { if (DRY) { process.stdout.write('[dry] hc send ' + address + ' "' + text.slice(0, 140) + '"\n'); return { code: 0 } } const env = { ...process.env }; delete env.HC_TERMINAL_ID; const r = spawnSync('hc', ['send', address, text], { encoding: 'utf8', env }); return { code: r.status ?? 1, stdout: r.stdout || '', stderr: r.stderr || '' } }
 const send = (args) => DRY ? (process.stdout.write('[dry] hc send ' + args.slice(0, -1).join(' ') + ' "' + String(args.at(-1)).slice(0, 140) + '"\n'), { code: 0 }) : hc(['send', ...args])
 const MIN = 60000
-const T = { idle: 5 * MIN, blocked: 3 * MIN, noReportTurn: 2 * MIN, compactIdle: 3 * MIN, compactEvery: 30 * MIN, gone: 10 * MIN, review: 10 * MIN, autoAccept: 30 * MIN }
+const T = { idle: 5 * MIN, blocked: 3 * MIN, noReportTurn: 2 * MIN, compactIdle: 3 * MIN, compactEvery: 30 * MIN, gone: 10 * MIN, review: 10 * MIN, autoAccept: 30 * MIN, stall: 10 * MIN, noStatus: 3 * MIN, retry: 2 * MIN }
+// The supervised watchdog (--child) exits with RESTART when its code changed; the supervisor starts it again.
+const CHILD = argv.includes('--child'), RESTART = 75
+const CODE = watchdogCode().stamp, PARENT = process.ppid
 // Compaction thresholds. afterTask: a member that has just finished a task and holds none in Doing.
 const CTX = { member: 200000, lead: 300000, afterTask: 150000 }
 const TEAM = join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs')
@@ -40,6 +48,11 @@ function tail(path, max = 96 * 1024) {
     const fd = openSync(path, 'r')
     try { const size = fstatSync(fd).size, len = Math.min(size, max), b = Buffer.alloc(len); readSync(fd, b, 0, len, size - len); const t = b.toString('utf8'); return len < size ? t.slice(t.indexOf('\n') + 1) : t } finally { closeSync(fd) }
   } catch { return '' }
+}
+// The last lines of a terminal's screen, for saying what a member is stuck on.
+function screenEnd(address) {
+  const r = hc(['read', address])
+  return (r.stdout || '').split('\n').map((l) => l.replace(/[─━▔▁]+/g, '').trim()).filter(Boolean).slice(-6).join(' / ').slice(0, 300)
 }
 const bridgeOf = (address) => readJson(join(SESSIONS, address + '.json'), null)
 // The last thing the agent wrote: was it Claude Code's own error message for a usage limit?
@@ -67,7 +80,11 @@ function roster() {
     const g = hcJson(['get', t.address]); const x = g && (g.terminal || g); const L = labelsOf(x)
     if (L.team !== id) continue
     const st = x.status && typeof x.status === 'object' ? x.status : { state: x.status || t.status }
-    out.push({ address: t.address, name: L['chatdeck.name'] || t.name, role: L.role || 'worker', life: L.life || null, gated: Boolean(L['chatdeck.gate']), state: st.state === 'error' ? 'blocked' : st.state || 'idle', kind: st.kind || null, msg: st.msg || null })
+    // No status at all from a Claude Code terminal: its session never started (Herdr shows nothing until it does), as
+    // when it waits on a prompt before the first turn. tick() treats that as stuck once it lasts.
+    const prog = String((x.argv || (x.foreground && x.foreground.argv) || [])[0] || '')
+    const claude = /(^|[\\/])claude(\.exe|\.cmd)?$/i.test(prog)
+    out.push({ address: t.address, name: L['chatdeck.name'] || t.name, role: L.role || 'worker', life: L.life || null, gated: Boolean(L['chatdeck.gate']), state: st.state === 'error' ? 'blocked' : st.state || 'idle', kind: st.kind || null, msg: st.msg || null, noStatus: claude && !st.state })
   }
   return out
 }
@@ -91,6 +108,19 @@ function tick() {
   const u = usage()
   if (DRY) process.stdout.write('[dry] sees ' + ms.map((m) => m.name + ' ' + m.state + (m.kind ? '(' + m.kind + ')' : '') + ' ' + Math.round(contextTokens(m.address) / 1000) + 'k').join(', ') + '; usage 5h ' + (u.fiveHour ? u.fiveHour.pct + '%' : '?') + ', ' + u.advice + '\n')
   const limitNear = u.known && u.fiveHour && u.fiveHour.pct >= 98
+  // Which code this watchdog runs: a team command that finds it out of date restarts it (ensureWatchdog).
+  S.code = CODE; S.beat = t
+  // A team message: logged when it went out, and when it could not be delivered (Herdr refused it, or the terminal is
+  // gone), so a nudge that never arrived shows in the log. A failed one is tried again after T.retry, not every tick.
+  S.failed = S.failed || {}
+  const tell = (key, to, address, text, what) => {
+    if (S.failed[key] && t - S.failed[key] < T.retry) return false
+    const r = send([address, text])
+    if (r.code === 0) { delete S.failed[key]; say(to, what); return true }
+    if (!S.failed[key]) say(to, 'could not deliver (' + what + '): ' + String(r.stderr || r.stdout || 'hc send failed').trim().split('\n')[0].slice(0, 160))
+    S.failed[key] = t
+    return false
+  }
 
   // 1. Held commands: run once the 5-hour window they waited for has reset.
   for (const h of holdsOf(id).filter((x) => x.status === 'held')) {
@@ -124,20 +154,32 @@ function tick() {
       if (!said && !p.turnNudged) {
         // Not --if idle: Herdr shows a finished turn nobody has looked at yet as "done", and --if idle refuses it.
         // The member isn't working (checked above), and a message reaching a member that just started is harmless.
-        send([m.address, '<team-message from="watchdog">Your last turn ended without a report to the lead. If you finished, run team task done <id> "<result in 1-3 lines>" (that reports to the lead); if you are stuck, team report. If you are still mid-task, carry on.</team-message>'])
-        say(m.name, 'turn ended without a report: reminded it'); p.turnNudged = true
+        if (tell('turn:' + m.name, m.name, m.address, '<team-message from="watchdog">Your last turn ended without a report to the lead. If you finished, run team task done <id> "<result in 1-3 lines>" (that reports to the lead); if you are stuck, team report. If you are still mid-task, carry on.</team-message>', 'turn ended without a report: reminded it')) p.turnNudged = true
       }
     }
+    // Never got past starting up: live, but no status from Claude Code for T.noStatus (it shows none until its session
+    // starts, e.g. while a prompt about new MCP servers or a folder waits for an answer). Stuck like a blocked member.
+    if (m.noStatus && m.state !== 'working') {
+      p.noStatusSince = p.noStatusSince || t
+      if (t - p.noStatusSince >= T.noStatus) { m.state = 'blocked'; m.kind = 'startup prompt' }
+    } else p.noStatusSince = null
     // stuck on a prompt only the person can answer
     if (m.state === 'blocked') {
       p.blockedSince = p.blockedSince || t
-      if (t - p.blockedSince >= T.blocked && !p.blockedTold && lead && m.address !== lead.address) {
-        send([lead.address, '<team-message from="watchdog">' + m.name + ' has been stuck on a ' + (m.kind || 'prompt') + ' for ' + Math.round((t - p.blockedSince) / MIN) + ' minutes' + (m.msg ? ': ' + String(m.msg).slice(0, 200) : '') + '. Only the person can answer it in its terminal. If the work can go on without it, carry on; if the person needs to decide something, add it with team ask.</team-message>'])
-        say('lead', m.name + ' stuck on a ' + (m.kind || 'prompt') + ': told the lead'); p.blockedTold = true
+      // A startup prompt has already lasted T.noStatus: no second wait.
+      const startup = m.kind === 'startup prompt'
+      if ((startup || t - p.blockedSince >= T.blocked) && !p.blockedTold && lead && m.address !== lead.address) {
+        const msg = startup ? screenEnd(m.address) : m.msg
+        const text = startup
+          ? m.name + ' has not got past starting up for ' + Math.round((t - p.noStatusSince) / MIN) + ' minutes: it is waiting on a prompt in its terminal' + (msg ? ', which ends: ' + msg : '') + '. Only the person can answer it there; anything sent to ' + m.name + ' until then lands in that prompt, so hold messages for it. Ask the person to answer it (team ask).'
+          : m.name + ' has been stuck on a ' + (m.kind || 'prompt') + ' for ' + Math.round((t - p.blockedSince) / MIN) + ' minutes' + (msg ? ': ' + String(msg).slice(0, 200) : '') + '. Only the person can answer it in its terminal. If the work can go on without it, carry on; if the person needs to decide something, add it with team ask.'
+        if (tell('blocked:' + m.name, 'lead', lead.address, '<team-message from="watchdog">' + text + '</team-message>', m.name + ' stuck on a ' + (m.kind || 'prompt') + ': told the lead')) p.blockedTold = true
       }
     } else { p.blockedSince = null; p.blockedTold = false }
     if (m.state !== p.state) p.since = t
     p.state = m.state
+    // at rest since: not reset when Herdr turns "done" into "idle" (someone looked at it), only by working again
+    p.restSince = m.state === 'working' || m.state === 'blocked' ? null : p.restSince || t
   }
   // a request (team send --expect) still unanswered while its member sits idle
   S.reminded = S.reminded || {}
@@ -146,12 +188,11 @@ function tick() {
     // The member asked isn't running any more: tell whoever asked, so it stops waiting.
     if (!m) {
       const asker = ms.find((y) => y.name === r.from)
-      if (asker) { send([asker.address, '<team-message from="watchdog">' + r.to + ' is not running, so ' + r.id + ' ("' + String(r.text || '').slice(0, 120) + '") will not be answered. Ask the lead (team report) or someone else.</team-message>']); say(r.from, r.id + ': ' + r.to + ' is not running, told ' + r.from) }
-      S.reminded[r.id] = true; continue
+      if (!asker || tell('req:' + r.id, r.from, asker.address, '<team-message from="watchdog">' + r.to + ' is not running, so ' + r.id + ' ("' + String(r.text || '').slice(0, 120) + '") will not be answered. Ask the lead (team report) or someone else.</team-message>', r.id + ': ' + r.to + ' is not running, told ' + r.from)) S.reminded[r.id] = true
+      continue
     }
     if (m.state === 'working' || m.state === 'blocked') continue
-    send([m.address, '<team-message from="watchdog">' + r.from + ' is still waiting for your answer to ' + r.id + ': "' + String(r.text || '').slice(0, 200) + '". Answer with: team send ' + r.from + ' "<answer>" --re ' + r.id + '</team-message>'])
-    say(r.to, 'reminded it of ' + r.id + ' from ' + r.from); S.reminded[r.id] = true
+    if (tell('req:' + r.id, r.to, m.address, '<team-message from="watchdog">' + r.from + ' is still waiting for your answer to ' + r.id + ': "' + String(r.text || '').slice(0, 200) + '". Answer with: team send ' + r.from + ' "<answer>" --re ' + r.id + '</team-message>', 'reminded it of ' + r.id + ' from ' + r.from)) S.reminded[r.id] = true
   }
   // everyone idle for a while
   const anyBusy = ms.some((m) => m.state === 'working' || m.state === 'blocked')
@@ -166,8 +207,43 @@ function tick() {
       if (open.length) text = 'Everyone has been idle for ' + Math.round((t - S.idleSince) / MIN) + ' minutes and the board has ' + open.length + ' open task' + (open.length === 1 ? '' : 's') + ': ' + open.slice(0, 5).map((x) => x.id + ' ' + x.title.slice(0, 60) + (x.owner ? ' [' + x.owner + ']' : '') + ' (' + x.status + ')').join('; ') + '. Hand them out, unblock them, or close the ones no longer needed.' + (asked ? ' ' + asked + ' question(s) still wait on the person: work around them where you can.' : '')
       else if (!asked && !held) text = 'Everyone has been idle for ' + Math.round((t - S.idleSince) / MIN) + ' minutes and the board is empty. If the goal is not met yet, put the next tasks on the board and hand them out. If it is met, write the digest (team digest --write "...") and end your turn.'
       // Not --if idle: a lead whose finished turn nobody has looked at shows "done", which --if idle refuses.
-      if (text) { send([lead.address, '<team-message from="watchdog">' + text + '</team-message>']); say('lead', 'team idle: nudged the lead') }
-      S.idleNudged = true
+      if (!text || tell('idle', 'lead', lead.address, '<team-message from="watchdog">' + text + '</team-message>', 'team idle: nudged the lead')) S.idleNudged = true
+    }
+  }
+
+  // 3c. A stalled member, whatever the rest of the team is doing: at rest for T.stall with a task in Doing, or with a
+  //     ready task assigned to it that it never took (the message about it may never have reached it). It is reminded
+  //     once per task, with any FYIs held for it; if it then neither works nor says anything for another T.stall, the
+  //     lead hears of it. A member waiting on an answer it asked for (send --expect) is left to the reminder above,
+  //     and nobody is woken while the 5-hour limit is nearly used up.
+  const board = boardOf(id).tasks
+  const doneIds = new Set(board.filter((x) => x.status === 'done').map((x) => x.id))
+  const asking = new Set(requestsOf(id).filter((r) => r.status === 'open').map((r) => r.from))
+  for (const m of ms) {
+    const p = S.members[m.name]
+    if (m.role === 'lead' || !p || !p.restSince || m.state === 'working' || m.state === 'blocked' || S.limitStopped[m.name] || limitNear) continue
+    const mine = board.filter((x) => x.owner === m.name).sort(byRank)
+    const doing = mine.find((x) => x.status === 'doing')
+    const x = doing || mine.find((y) => y.status === 'todo' && (!y.after || doneIds.has(y.after)))
+    if (!x || asking.has(m.name)) { p.stall = null; continue }
+    const key = x.id + (doing ? ' doing' : ' todo')
+    if (!p.stall || p.stall.key !== key) p.stall = { key }
+    const st = p.stall, idleFor = Math.round((t - p.restSince) / MIN), title = '"' + String(x.title).slice(0, 80) + '"'
+    if (!st.memberAt) {
+      if (t - p.restSince < T.stall) continue
+      const fy = DRY ? [] : takeFyis(id, m.name)
+      const text = doing
+        ? 'You have ' + x.id + ' (' + title + ') in Doing and have been idle for ' + idleFor + ' minutes. Carry on with it now. If it is finished: team task done ' + x.id + ' "<result in 1-3 lines>". If you are waiting on a teammate, ask for what you need with team send <name> "<what you need>" --expect, then end your turn. If something blocks it: team report "<what blocks it>".'
+        : x.id + ' (' + title + ') is on the board for you and you have not taken it (idle for ' + idleFor + ' minutes). Take it now with team task take ' + x.id + ' and start it. If you cannot, tell the lead why: team report "<why>".'
+      if (tell('stall:' + m.name, m.name, m.address, (fy.length ? fyiBlock(fy) + '\n\n' : '') + '<team-message from="watchdog">' + text + '</team-message>', (doing ? 'idle with ' + x.id + ' in Doing' : x.id + ' assigned but not taken') + ' for ' + idleFor + ' min: reminded it')) st.memberAt = t
+      else for (const f of fy) addFyi(id, f)
+    } else if (!st.leadAt && lead && t - Math.max(st.memberAt, p.restSince) >= T.stall) {
+      // It answered the reminder with a message or a report: its own words explain the wait. (A board change that
+      // matters, task done or a move, changes the task or its status, which starts over above.)
+      const since = new Date(st.memberAt).toISOString()
+      if (readLog(id).some((e) => e.from === m.name && e.t >= since && ['msg', 'ask', 'fyi', 'decision', 'hold'].includes(e.kind))) { st.leadAt = t; continue }
+      const text = m.name + (doing ? ' has had ' + x.id + ' (' + title + ') in Doing' : ' has not taken ' + x.id + ' (' + title + '), which is assigned to it,') + ' while idle for ' + idleFor + ' minutes, and a reminder ' + Math.round((t - st.memberAt) / MIN) + ' minutes ago did not help. See what it last did (team context ' + m.name + ' --last 10), then get it moving, give the task to someone else, or put it back in To do.'
+      if (tell('stall-lead:' + m.name, 'lead', lead.address, '<team-message from="watchdog">' + text + '</team-message>', m.name + ' still idle on ' + x.id + ': told the lead')) st.leadAt = t
     }
   }
 
@@ -240,8 +316,7 @@ function tick() {
     const r = S.reviews[x.id] || (S.reviews[x.id] = {})
     const since = Date.parse(x.reviewAt || x.updated)
     if (!r.nudgedAt && t - since >= T.review) {
-      send([lead.address, '<team-message from="watchdog">' + x.owner + '\'s result for ' + x.id + ' ("' + String(x.title).slice(0, 80) + '") is waiting in Review: team accept ' + x.id + ' takes it and ends ' + x.owner + '; team reject ' + x.id + ' "<what to fix>" sends it back. With no answer in ' + Math.round(T.autoAccept / MIN) + ' minutes it is accepted.</team-message>'])
-      say('lead', x.id + ' from ' + x.owner + ' waits in Review: reminded the lead'); r.nudgedAt = t
+      if (tell('review:' + x.id, 'lead', lead.address, '<team-message from="watchdog">' + x.owner + '\'s result for ' + x.id + ' ("' + String(x.title).slice(0, 80) + '") is waiting in Review: team accept ' + x.id + ' takes it and ends ' + x.owner + '; team reject ' + x.id + ' "<what to fix>" sends it back. With no answer in ' + Math.round(T.autoAccept / MIN) + ' minutes it is accepted.</team-message>', x.id + ' from ' + x.owner + ' waits in Review: reminded the lead')) r.nudgedAt = t
     } else if (r.nudgedAt && t - r.nudgedAt >= T.autoAccept) {
       if (DRY) { say(x.owner, 'would accept ' + x.id + ' (no answer from the lead)'); continue }
       const a = spawnSync('node', [TEAM, 'accept', x.id, '--auto', '--team', id], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: '' } })
@@ -253,7 +328,33 @@ function tick() {
   return true
 }
 
-process.stdout.write('Watchdog for team ' + id + ' (every 20s). Ctrl+C stops it.\n')
-if (ONCE || DRY) { tick(); process.exit(0) }
-const loop = () => { let go = true; try { go = tick() } catch (e) { process.stdout.write('tick failed: ' + (e && e.stack || e) + '\n') } if (go === false) { appendLog(id, { kind: 'watch', from: 'watchdog', to: 'team', text: 'no live members for 10 minutes: watchdog stopped' }); process.exit(0) } setTimeout(loop, 20000) }
-loop()
+if (ONCE || DRY) { process.stdout.write('Watchdog for team ' + id + ' (one look).\n'); tick(); process.exit(0) }
+if (!CHILD) {
+  // The supervisor: runs the watchdog (--child) and starts it again when it exits because Chatdeck's code changed.
+  // A child that fails at once (an update still being written) is tried again a few times. Closing the terminal ends both.
+  process.stdout.write('Watchdog for team ' + id + ' (every 20s). Ctrl+C stops it.\n')
+  let child = null, startedAt = 0, quickFails = 0
+  const run = () => {
+    startedAt = Date.now()
+    child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...argv, '--child'], { stdio: 'inherit' })
+    child.on('exit', (code) => {
+      if (code === RESTART) { quickFails = 0; process.stdout.write(new Date().toLocaleTimeString() + '  Chatdeck changed: started again on the new code\n'); return run() }
+      if (code !== 0 && Date.now() - startedAt < 30000 && ++quickFails <= 5) return setTimeout(run, 5000)
+      process.exit(code ?? 1)
+    })
+  }
+  for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.on(sig, () => { if (child) child.kill('SIGTERM'); process.exit(0) })
+  run()
+} else {
+  const loop = () => {
+    // The supervisor is gone (its terminal was closed or killed): so is this.
+    if (process.ppid !== PARENT) process.exit(0)
+    // Chatdeck was updated: exit, and the supervisor starts this again on the new code.
+    if (watchdogCode().stamp !== CODE) { say('team', 'Chatdeck changed on disk: watchdog restarted on the new code'); process.exit(RESTART) }
+    let go = true
+    try { go = tick() } catch (e) { process.stdout.write('tick failed: ' + (e && e.stack || e) + '\n') }
+    if (go === false) { appendLog(id, { kind: 'watch', from: 'watchdog', to: 'team', text: 'no live members for 10 minutes: watchdog stopped' }); process.exit(0) }
+    setTimeout(loop, 20000)
+  }
+  loop()
+}

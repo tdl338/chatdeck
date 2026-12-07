@@ -5,7 +5,7 @@
 // and reporting end to end. --keep leaves the team and terminals in place for a look.
 //   node selftest.mjs [--live [--cwd <trusted folder>]] [--keep] [--json]
 import { spawnSync } from 'node:child_process'
-import { writeFileSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs'
+import { writeFileSync, mkdirSync, rmSync, readFileSync, existsSync, chmodSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { HOME, ROOT, SESSIONS, hc, hcJson, readJson, writeJson } from './teamkit.mjs'
@@ -327,7 +327,8 @@ try {
     const first = stop({ transcript_path: idle, stop_hook_active: false })
     const again = stop({ transcript_path: idle, stop_hook_active: true })
     const repeat = stop({ transcript_path: idle, stop_hook_active: false })
-    const reported = transcript('stop-rep', [{ type: 'user', message: { role: 'user', content: 'go' } }, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_y', name: 'Bash', input: { command: 'team task done T9 "built"' } }] } }])
+    const doingNow = ((file('board.json', { tasks: [] }).tasks || []).find((x) => x.owner === 'engine' && x.status === 'doing') || {}).id || 'T9'
+    const reported = transcript('stop-rep', [{ type: 'user', message: { role: 'user', content: 'go' } }, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_y', name: 'Bash', input: { command: 'team task done ' + doingNow + ' "built"' } }] } }])
     writeJson(join(dir, 'stop-nudges.json'), {})
     const after = stop({ transcript_path: reported, stop_hook_active: false })
     return expect(first && first.decision === 'block' && /task done/.test(first.reason) && !again && !repeat && !after, JSON.stringify({ first, again, repeat, after }).slice(0, 300))
@@ -357,6 +358,95 @@ try {
     return expect(/"serverUrl":"https:\/\/api\.fireflies\.ai\/mcp"/.test(allow) && /"serverName":"app-stack"/.test(allow) && /"serverName":"chatdeck-none"/.test(allow) && !/Acme/.test(allow)
       && /\bToolSearch\b/.test(shown.tools || '') && /Fireflies, app-stack/.test(shown.mcp || '') && !lean.allowedMcpServers,
       'allow ' + allow + ', tools ' + JSON.stringify(shown) + ', lean ' + JSON.stringify(lean.allowedMcpServers))
+  })
+
+  check('a member given MCP servers in a new folder has its project servers approved and the rest off, so Claude Code asks nothing', () => {
+    const up = join(work, 'mcpup'), cwd = join(up, 'wt'); mkdirSync(cwd, { recursive: true })
+    writeFileSync(join(up, '.mcp.json'), JSON.stringify({ mcpServers: { 'parent-srv': { command: 'true' } } }))
+    writeFileSync(join(cwd, '.mcp.json'), JSON.stringify({ mcpServers: { 'own-srv': { command: 'true' } } }))
+    const env = { ...base, CHATDECK_FAKE_MEMBER: '1', HC_TERMINAL_ID: '' }
+    const r = spawnSync('node', [TEAMJS, 'start', 'probe4', 'Check the stack', '--with', 'mcp:app-stack', '--cwd', cwd, '--model', 'haiku', '--effort', 'low'], { encoding: 'utf8', env })
+    let j = null; try { j = JSON.parse(r.stdout) } catch {}
+    if (j && j.address) terms.probe4 = j.address
+    const gs = readJson(join(dir, 'gate', 'probe4.json'), {})
+    return expect(JSON.stringify(gs.enabledMcpjsonServers) === '["own-srv"]' && JSON.stringify(gs.disabledMcpjsonServers) === '["parent-srv"]',
+      'enabled ' + JSON.stringify(gs.enabledMcpjsonServers) + ', disabled ' + JSON.stringify(gs.disabledMcpjsonServers) + ' ' + (r.stderr || '').slice(0, 160))
+  })
+
+  // Stalls. park(): a member's other tasks in Doing go back to To do for the check, and come back after it.
+  const tasksNow = () => file('board.json', { tasks: [] }).tasks || []
+  const taskId = (title) => (tasksNow().find((x) => x.title === title) || {}).id
+  const park = (name) => { const ids = tasksNow().filter((x) => x.owner === name && x.status === 'doing').map((x) => x.id); for (const x of ids) team(null, ['task', 'move', x, 'todo']); return () => { for (const x of ids) team(null, ['task', 'move', x, 'doing']) } }
+  const stopAs = (name, tp) => { const f = join(work, 'stop-' + Date.now() + '.json'); writeFileSync(f, JSON.stringify({ transcript_path: tp, stop_hook_active: false })); const r = spawnSync('node', [GATE, '--team', id, '--name', name, '--event', 'stop'], { encoding: 'utf8', input: readFileSync(f), env: { ...base, HC_TERMINAL_ID: terms[name] } }); let j = null; try { j = JSON.parse(r.stdout) } catch {} return j }
+  const turn = (name, command) => transcript(name + '-' + Date.now(), [{ type: 'user', message: { role: 'user', content: 'go' } }, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_t', name: 'Bash', input: { command } }] } }])
+
+  check('a turn that closes one task and leaves another in Doing untouched is asked to start it; task take and task done say so too', () => {
+    const restore = park('engine')
+    team(null, ['task', 'add', 'Stall check A', '--for', 'engine']); team(null, ['task', 'add', 'Stall check B', '--for', 'engine'])
+    const A = taskId('Stall check A'), B = taskId('Stall check B')
+    team('engine', ['task', 'take', A]); const tb = team('engine', ['task', 'take', B])
+    const d = team('engine', ['task', 'done', A, 'done A'])
+    writeJson(join(dir, 'stop-nudges.json'), {})
+    const asked = stopAs('engine', turn('engine', 'team task done ' + A + ' "done A" && team task take ' + B))
+    writeJson(join(dir, 'stop-nudges.json'), {})
+    const named = stopAs('engine', turn('engine', 'team task done ' + A + ' "done A"; team report "' + B + ': waiting on the verifier"'))
+    team('engine', ['task', 'done', B, 'done B']); restore()
+    return expect(tb.json && /also have/.test(tb.json.alsoDoing || '') && d.json && new RegExp('still have ' + B).test(d.json.next || '') && asked && asked.decision === 'block' && /still yours in Doing/.test(asked.reason) && asked.reason.includes(B) && !named,
+      'take ' + JSON.stringify(tb.json && tb.json.alsoDoing) + ', done next ' + (d.json && d.json.next) + ', asked ' + JSON.stringify(asked).slice(0, 200) + ', named ' + JSON.stringify(named).slice(0, 120))
+  })
+
+  check('the board starts a member\'s tasks in the lead\'s order', () => {
+    const restore = park('docs')
+    team(null, ['task', 'add', 'Order: added first', '--for', 'docs']); team(null, ['task', 'add', 'Order: added second', '--for', 'docs'])
+    const F = taskId('Order: added first'), S2 = taskId('Order: added second')
+    team(null, ['task', 'order', S2, F])
+    const g = gate('docs', { tool_name: 'Write', tool_input: { file_path: join(work, 'order.txt'), content: 'x' }, session_id: 's-docs', tool_use_id: 'toolu_order' })
+    const started = (tasksNow().find((x) => x.id === S2) || {}).status === 'doing'
+    team('docs', ['task', 'done', S2, 'x']); team('docs', ['task', 'take', F]); team('docs', ['task', 'done', F, 'x']); restore()
+    return expect(g.code === 2 && g.err.includes('took ' + S2) && started, 'gate ' + g.code + ' ' + g.err.slice(0, 200))
+  })
+
+  check('an FYI to a member at rest with a task in Doing goes now; to one with nothing in Doing it waits', () => {
+    const restore = park('verifier')
+    team(null, ['task', 'add', 'Run the suite on the stack', '--for', 'verifier'])
+    const T = taskId('Run the suite on the stack'); team('verifier', ['task', 'take', T])
+    const a = team('engine', ['send', 'verifier', 'Stack s1 is up', '--fyi'])
+    const sentNow = log().some((e) => e.kind === 'msg' && e.from === 'engine' && e.to === 'verifier' && e.fyiNow === T)
+    const heldA = file('fyi.json', []).some((x) => x.to === 'verifier' && /Stack s1 is up/.test(x.text))
+    team('verifier', ['task', 'done', T, 'ran it'])
+    team('engine', ['send', 'verifier', 'Docs moved to docs/v2', '--fyi'])
+    const heldB = file('fyi.json', []).some((x) => x.to === 'verifier' && /Docs moved/.test(x.text))
+    restore()
+    return expect(a.json && /Sent now/.test(a.json.note || '') && sentNow && !heldA && heldB, 'first ' + JSON.stringify(a.json || a.err).slice(0, 200) + ', held ' + heldA + '/' + heldB)
+  })
+
+  check('the watchdog reminds a member idle with a task in Doing, then tells the lead when that did not help', () => {
+    // A member that has said nothing yet: a word from it after the reminder would explain the wait.
+    dummy('idler', 'worker'); sleep(500)
+    team(null, ['task', 'add', 'Check the build', '--for', 'idler'])
+    const T = taskId('Check the build'); team('idler', ['task', 'take', T])
+    const ws = join(dir, 'watch-state.json'), ago = Date.now() - 11 * 60000
+    const S = readJson(ws, { members: {} }); S.members = S.members || {}; S.members.idler = { state: 'idle', since: ago, restSince: ago }; writeJson(ws, S)
+    const first = watchOnce()
+    const S2 = readJson(ws, {}); if (S2.members.idler.stall) S2.members.idler.stall.memberAt = ago; writeJson(ws, S2)
+    const second = watchOnce()
+    team('idler', ['task', 'done', T, 'checked']); hc(['kill', terms.idler])
+    return expect(new RegExp('idler: idle with ' + T + ' in Doing for \\d+ min: reminded it').test(first) && new RegExp('lead: idler still idle on ' + T + ': told the lead').test(second), 'first: ' + first.trim().slice(-300) + ' | second: ' + second.trim().slice(-300))
+  })
+
+  check('a Claude Code terminal stuck at a prompt before its first turn is reported to the lead, with its screen', () => {
+    if (process.platform === 'win32') return { ok: true }
+    const fake = join(work, 'fakebin', 'claude'); mkdirSync(join(work, 'fakebin'), { recursive: true })
+    writeFileSync(fake, '#!/bin/sh\nprintf "2 new MCP servers found in this project\\nEnable selected\\n"\nexec sleep 100000\n'); chmodSync(fake, 0o755)
+    const r = hc(['run', '--bg', '--no-notify', '--name', (id + '-stuck').slice(0, 32), '--label', 'team=' + id, '--label', 'chatdeck.name=stuck', '--label', 'role=worker', '--label', 'chatdeck.gate=1', '--json', '--', fake])
+    try { terms.stuck = JSON.parse(r.stdout).address } catch { return expect(false, 'could not start it: ' + r.stderr.slice(0, 200)) }
+    sleep(1000)
+    watchOnce()
+    const ws = join(dir, 'watch-state.json'), S = readJson(ws, {}); S.members.stuck.noStatusSince = Date.now() - 4 * 60000; writeJson(ws, S)
+    const out = watchOnce()
+    const told = log().find((e) => e.kind === 'watch' && e.to === 'lead' && /stuck stuck on a startup prompt/.test(e.text))
+    hc(['kill', terms.stuck])
+    return expect(/stuck stuck on a startup prompt: told the lead/.test(out) && told, 'watchdog: ' + out.trim().slice(-200))
   })
 
   // Short helpers: task done goes to Review; the lead accepts (the helper ends) or rejects (back to the same helper).

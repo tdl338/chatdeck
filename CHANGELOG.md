@@ -4,6 +4,18 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+## 0.1.11 (2026-12-07)
+
+Fixes for team members stalling while they wait on each other. On one day one team lost more than four hours this way, and each stall ended only when the person asked the lead what was going on.
+
+- **The watchdog keeps up with updates.** A watchdog kept running whatever code it started with: one team's had run since Dec 3. That code messaged the lead only when Herdr showed it "idle", but a lead that has finished a turn shows "done", so all 11 of its "team idle" nudges were refused while the log said "nudged the lead". The watchdog now runs under a small supervisor: when Chatdeck's files change, it starts again on the new code within 20 seconds. Any team command (and `team reload`) replaces a watchdog still on older code.
+- **Undelivered nudges show.** Every watchdog message is checked: one that could not be delivered is logged as such and tried again two minutes later.
+- **A stalled member is noticed whatever the others are doing.** The idle nudge fired only when everyone was idle, so with seven members it almost never did. Now a member idle for 10 minutes with a task in Doing, or with a task assigned to it that it never took, is reminded once (with any FYIs held for it). If it neither works nor answers in another 10 minutes, the lead is told. A member waiting on an answer it asked for (`--expect`) is left to the request reminder.
+- **Finishing one task doesn't drop the next.** A member that closed a task and ended its turn with another still in Doing passed the end-of-turn check, because it had reported something. It is now asked once to start the one in Doing. `team task done` says "You still have T37 in Doing: start on it now", `team task take` warns about a second task in Doing, and the board starts a member's tasks in the lead's order (it took them in board order).
+- **An FYI reaches a member that is waiting for it.** An FYI starts no turn, so a "stack is up" or "checks passed" sent with `--fyi` to an idle member left it waiting. An FYI to a member at rest with a task in Doing now goes at once, as a plain message.
+- **No more MCP prompt on a member's first turn.** A member given some MCP servers in a new folder (a worktree) stopped at Claude Code's "new MCP servers found in this project" prompt, which also lists the servers of each folder above it. Its settings file now approves the project servers its kit gives and turns the rest off. A Claude Code member that shows no status for 3 minutes (stopped at any such prompt) is reported to the lead with the end of its screen; messages sent to it until then land in the prompt.
+- Self-test: six new checks (project MCP approvals, closing one task with another in Doing, task order, FYIs to a waiting member, the stalled-member reminder, a member stuck before its first turn).
+
 ## 0.1.10 (2026-12-07)
 
 - **Accept or reject a short helper's result.** A short helper's `team task done` now puts its task in Review (the board's Review column) and goes to the lead at once, not with the batched reports. `team accept <T id>` takes the result and ends the helper; `team reject <T id> "<what to fix>"` sends the task back to the same helper, which fixes it in its own conversation instead of a new helper starting over. Only the lead (or you) decides. Before, `--helper short` was documented to end "once its result is accepted", but nothing did: finished helpers stayed until the lead's terminal ended.

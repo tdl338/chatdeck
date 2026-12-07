@@ -10,6 +10,14 @@ export const ROOT = join(HOME, 'chatdeck-data', 'teams')
 export const SESSIONS = join(HOME, 'chatdeck-data', 'sessions')
 export const dirOf = (id) => join(ROOT, id)
 export const now = () => new Date().toISOString()
+// The watchdog's code as it is on disk (its own file and this one, which it imports). A running watchdog that sees
+// it change restarts on the new code; a team command that finds one still on old code restarts it. stamp: what is
+// compared; at: when the newest of the files changed.
+export function watchdogCode() {
+  let at = 0
+  const stamp = ['watchdog.mjs', 'teamkit.mjs'].map((f) => { try { const s = statSync(new URL(f, import.meta.url)); at = Math.max(at, s.mtimeMs); return s.size + '@' + Math.round(s.mtimeMs) } catch { return '-' } }).join(' ')
+  return { stamp, at }
+}
 
 export function hc(args) {
   const r = spawnSync('hc', args, { encoding: 'utf8' })

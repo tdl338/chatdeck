@@ -7,7 +7,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
-import { HOME, SESSIONS, boardOf, nextTaskFor, changeTask, addTask, addFyi, appendLog, readJson, writeJson, teamFile, readLog, requestsOf } from './teamkit.mjs'
+import { HOME, SESSIONS, byRank, boardOf, nextTaskFor, changeTask, addTask, addFyi, appendLog, readJson, writeJson, teamFile, readLog, requestsOf } from './teamkit.mjs'
 import { openSync, readSync, fstatSync, closeSync } from 'node:fs'
 // The exact command, with the script's full path: it works even where "team" isn't on PATH.
 const TEAM_JS = join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs').replace(/\\/g, '/')
@@ -36,16 +36,26 @@ if (event === 'session-start') {
 }
 
 // ---- A turn ending (Stop): a member with a task in Doing that sent the team nothing this turn, and isn't waiting
-// on an answer, is asked once to finish with task done or say what blocks it. Never twice in a row, and at most once
-// per task every 20 minutes, so it can't loop or nag. The watchdog's later reminder stays as a backup.
+// on an answer, is asked once to finish with task done or say what blocks it. So is one whose turn closed another
+// task (task done) and never touched the one still in Doing: the turn that finishes one task is where the next one
+// gets forgotten. Never twice in a row, and at most once per task every 20 minutes, so it can't loop or nag. The
+// watchdog's later reminder (idle with a task in Doing) stays as a backup.
 if (event === 'stop') {
   if (isLeadHook || input.stop_hook_active || process.env.CHATDECK_NO_STOP_CHECK) allow()
   const doing = boardOf(team).tasks.filter((t) => t.owner === name && t.status === 'doing')
   const reqs = requestsOf(team).filter((x) => x.status === 'open')
   const owes = reqs.filter((x) => x.to === name), waits = reqs.filter((x) => x.from === name)
   if ((!doing.length || waits.length) && !owes.length) allow()
-  // What this turn did: the tool calls since the last message that started it.
-  let sent = false, answered = new Set()
+  // What this turn did: the tool calls since the last message that started it. Each command is looked at in parts
+  // (a && b; c), so "task done T8 && task take T9" closes T8 and only takes T9.
+  const parts = (c) => {
+    const masked = c.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, (q) => q[0] + ' '.repeat(Math.max(0, q.length - 2)) + q[q.length - 1])
+    const out = []; let last = 0
+    for (const m of masked.matchAll(/&&|\|\||;|\n/g)) { out.push(c.slice(last, m.index)); last = m.index + m[0].length }
+    out.push(c.slice(last)); return out.map((x) => x.trim()).filter(Boolean)
+  }
+  const sends = [], closed = new Set()
+  let answered = new Set()
   try {
     const lines = readFileSync(input.transcript_path, 'utf8').trim().split('\n')
     for (let i = lines.length - 1; i >= 0; i--) {
@@ -55,26 +65,34 @@ if (event === 'stop') {
       if (e.type !== 'assistant' || !Array.isArray(c)) continue
       for (const x of c) if (x.type === 'tool_use') {
         const s = String((x.input && (x.input.command || x.input.code)) || '')
-        if (/\bteam(?:\.mjs["']?|\.cmd)?\s+(task\s+(done|move|add)|report|send|forward|decided|ask)\b/.test(s)) sent = true
+        for (const seg of parts(s)) {
+          if (!/\bteam(?:\.mjs["']?|\.cmd)?\s+(task\s+(done|move|add)|report|send|forward|decided|ask)\b/.test(seg)) continue
+          sends.push(seg)
+          const c = seg.match(/\btask\s+(?:done|move)\s+(T\d+)/i); if (c) closed.add(c[1].toUpperCase())
+        }
         for (const m of s.matchAll(/--re\s+(R\d+)/gi)) answered.add(m[1].toUpperCase())
       }
     }
   } catch { allow() }
   const owedNow = owes.filter((x) => !answered.has(x.id))
-  const needTask = doing.length && !waits.length && !sent
+  // The task in Doing this turn said nothing about: nothing sent at all, or another task closed and this one not named.
+  const named = (t) => sends.some((x) => new RegExp('\\b' + t.id + '\\b', 'i').test(x))
+  const closedOther = [...closed].filter((x) => !doing.some((t) => t.id === x))
+  const t = waits.length ? null : !sends.length ? doing[0] : closedOther.length ? [...doing].sort(byRank).find((x) => !named(x)) : null
+  const needTask = Boolean(t)
   if (!needTask && !owedNow.length) allow()
   const f = teamFile(team, 'stop-nudges.json'), N = readJson(f, {})
-  const key = (doing[0] ? doing[0].id : '') + '|' + owedNow.map((x) => x.id).join(',')
+  const key = (t ? t.id : '') + '|' + owedNow.map((x) => x.id).join(',')
   const prev = N[name]
   if (prev && prev.key === key && Date.now() - Date.parse(prev.at) < 20 * 60000) allow()
   N[name] = { key, at: new Date().toISOString() }; writeJson(f, N)
-  const t = doing[0]
-  const parts = []
-  if (needTask) parts.push('You have ' + t.id + ' ("' + String(t.title).slice(0, 80) + '") in Doing and sent the team nothing this turn. If it is finished: ' + teamCmdText('task done ' + t.id + ' "<result in 1-3 lines>"') + '. If something blocks it: ' + teamCmdText('report "<what blocks it>"') + '.')
-  if (owedNow.length) parts.push('You owe an answer to ' + owedNow.map((x) => x.id + ' from ' + x.from).join(', ') + ': ' + teamCmdText('send <asker> "<answer>" --re <id>') + '.')
-  parts.push('If you are deliberately pausing (a background build is running, or you are waiting on a teammate), say so in one line and end your turn again: this reminder comes only once.')
+  const say = []
+  if (needTask && closedOther.length) say.push('You closed ' + closedOther.join(', ') + ' this turn, but ' + t.id + ' ("' + String(t.title).slice(0, 80) + '") is still yours in Doing and nothing was done or said about it. Start on it now, in this turn. If something blocks it: ' + teamCmdText('report "' + t.id + ': <what blocks it>"') + '.')
+  else if (needTask) say.push('You have ' + t.id + ' ("' + String(t.title).slice(0, 80) + '") in Doing and sent the team nothing this turn. If it is finished: ' + teamCmdText('task done ' + t.id + ' "<result in 1-3 lines>"') + '. If something blocks it: ' + teamCmdText('report "<what blocks it>"') + '.')
+  if (owedNow.length) say.push('You owe an answer to ' + owedNow.map((x) => x.id + ' from ' + x.from).join(', ') + ': ' + teamCmdText('send <asker> "<answer>" --re <id>') + '.')
+  say.push('If you are deliberately pausing (a background build is running, or you are waiting on a teammate), say so in one line and end your turn again: this reminder comes only once.')
   appendLog(team, { kind: 'watch', from: 'board', to: name, text: 'turn ended without ' + (needTask ? 'a report on ' + t.id : '') + (needTask && owedNow.length ? ' or ' : '') + (owedNow.length ? 'an answer to ' + owedNow.map((x) => x.id).join(', ') : '') + ': asked once' })
-  process.stdout.write(JSON.stringify({ decision: 'block', reason: 'Before you end your turn: ' + parts.join(' ') }))
+  process.stdout.write(JSON.stringify({ decision: 'block', reason: 'Before you end your turn: ' + say.join(' ') }))
   allow()
 }
 
@@ -235,7 +253,7 @@ const take = (t, how) => {
   block('You had no task in Doing, so the board took ' + t.id + ' for you: "' + t.title + '".' + (t.notes ? ' Its notes: ' + t.notes.replace(/\s+/g, ' ') : '') + ' It is now yours, in Doing. Run your last step again; this time it is allowed. When the task is finished: ' + teamCmdText('task done ' + t.id + ' "<what you did>"'))
 }
 const ready = (t) => t.status === 'todo' && (!t.after || doneIds.has(t.after))
-const mineReady = mine.find(ready)
+const mineReady = [...mine].sort(byRank).find(ready)
 if (mineReady) take(mineReady, 'assigned to it')
 const open = nextTaskFor(team, name)
 if (open) take(open, 'the next open task')

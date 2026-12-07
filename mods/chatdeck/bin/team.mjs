@@ -24,7 +24,7 @@
 //   team resume [<name>...] [--dry]   bring ended members back into their own conversations
 //                                     (after Herdr restarts, or "Stop team"); members ended
 //                                     with "team stop" and short-lived helpers stay ended
-//   team send <to> "<message>" --fyi  no reply needed: goes out with its next real message
+//   team send <to> "<message>" --fyi  no reply needed: goes out with its next real message (at once to a member at rest with a task in Doing)
 //   team send <to> "<message>" --expect  you need an answer back: opens request R<n>; answers come with --re R<n>
 //   team send|report ... --re <R id>   this answers that request (closes it)
 //   team requests [--all] | team requests --close <R id> ["why"]   open requests: who is waiting on whom; close one nobody needs any more
@@ -50,11 +50,11 @@
 // The team comes from --team, $CHATDECK_TEAM, or the calling terminal's team label.
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, renameSync, statSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join, resolve, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { runningOf } from './running.mjs'
-import { heldReportsOf, addHeldReport, takeHeldReports, isRoutineReport, REPORT_HOLD_MS, requestsOf, addRequest, closeRequest, usage, addHold, holdsOf, updateHold, addFyi, takeFyis, fyiBlock, addQuestion, questionsOf, updateQuestion, boardOf, addTask, changeTask, nextTaskFor, byRank, orderTasks, STATUSES, proposeRules, appliedRules, setRules, settingsPathOf } from './teamkit.mjs'
+import { watchdogCode, readJson, heldReportsOf, addHeldReport, takeHeldReports, isRoutineReport, REPORT_HOLD_MS, requestsOf, addRequest, closeRequest, usage, addHold, holdsOf, updateHold, addFyi, takeFyis, fyiBlock, addQuestion, questionsOf, updateQuestion, boardOf, addTask, changeTask, nextTaskFor, byRank, orderTasks, STATUSES, proposeRules, appliedRules, setRules, settingsPathOf } from './teamkit.mjs'
 import { ask, jevOn, readChoice, readScore, EFFORT_RUBRIC, MODEL_CRITERIA } from './jev.mjs'
 
 const HOME = process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app')
@@ -192,7 +192,7 @@ function workerPrompt(id, info, name, role, task, lead, extra = {}) {
 const HELP = {
   board: 'Task board. team board | team task add "<title>" [--for <name>] [--after <id>] [--notes ".."] [--context files] | team task next | take <id> | done <id> "<result>" [--now] [--context files] | move <id> todo|doing|review|blocked|done | assign <id> <name> | order <id> <id> ... | remove <id>.\nMembers work only on a task in their Doing (the board enforces it; without one: read and team/hc commands only). A member adds tasks only for itself (straight into its Doing, FYI to the lead). "task done" reports to the lead (held with other routine reports while the lead is idle; --now sends at once) and names your next task. Work the person types in your chat is recorded as "From you: …" by itself.',
   requests: 'Requests. team send <name> "<question>" --expect opens R<n>; the receiver answers with team send <asker> "<answer>" --re R<n> (or team report ... --re R<n> to the lead); answers go straight to the asker. Passing on someone else\'s answer: add its --re. team requests [--all] lists them; team requests --close R<n> ["why"] closes one nobody needs. Stopping a member closes the requests it asked or owed. team ls shows waitingOn and owes. The watchdog reminds a member sitting on a request.',
-  messages: 'Messages. team send <name> "<message>" (Jev may route it through the lead; --direct for a plain fact). --fyi: no reply needed, goes with the next real message. --now (lead): stop the member\'s turn and deliver at once. team report "<message>": to the lead; one that asks nothing is held with other routine reports while the lead is idle (questions, blockers and --now go at once). team forward <to> --from <member> ["note"]: pass a message on unchanged (keeps its request number). team decided "<decision>": record the person\'s decision; the lead gets an FYI; team decisions lists them. Keep messages to the result in 1-3 lines plus a file path.',
+  messages: 'Messages. team send <name> "<message>" (Jev may route it through the lead; --direct for a plain fact). --fyi: no reply needed, goes with the next real message (at once to a member at rest with a task in Doing: it may be waiting for it). --now (lead): stop the member\'s turn and deliver at once. team report "<message>": to the lead; one that asks nothing is held with other routine reports while the lead is idle (questions, blockers and --now go at once). team forward <to> --from <member> ["note"]: pass a message on unchanged (keeps its request number). team decided "<decision>": record the person\'s decision; the lead gets an FYI; team decisions lists them. Keep messages to the result in 1-3 lines plus a file path.',
   worktrees: 'Worktrees. team start <name> ... --worktree gives a member its own git worktree, <repo>/.claude/worktrees/<name>, detached at origin\'s main line. Make branches there (git switch -c <branch> origin/main), commit and push from there; never check out branches in the main folder or another member\'s worktree (a branch can be checked out in only one). The first time, Claude Code asks the person to trust the folder. team worktrees [--remove <name>] lists them or removes a stopped member\'s (git refuses one with uncommitted changes).',
   kits: 'Tool kits. Members start lean: shell, files, search, web; no subagents, skills or MCP servers (each tool definition is sent with every request). team start ... --with agents|artifacts|skills or --all-tools; later team tools <name> +artifacts (restarts it in its own conversation); team tools lists kits. MCP servers: give only the ones the work needs, one by one: team mcp lists them (team mcp --refresh reads them again), then --with mcp:Fireflies,mcp:serena or team tools <name> +mcp:Fireflies (-mcp:<id> takes one away). +mcp gives every server (rarely needed). Claude in Chrome is mcp:claude-in-chrome.',
   usage: 'Usage limits. team usage gives ok, careful or hold. Near the limit, add --after-reset to team send or team start and it goes out when the 5-hour limit resets; team holds [--cancel <id>] lists what is held.',
@@ -305,7 +305,19 @@ function parseKit(spec, current = 'lean', servers = () => []) {
 //     allowedMcpServers with just those servers and the project's own. Servers are matched by name, claude.ai
 //     connectors by URL. A list with no name in it lets no connector through, so a placeholder name always goes in.
 //   Every server (mcp): nothing narrowed.
+//   Without --strict-mcp-config Claude Code also reads the .mcp.json of the folder and of every folder above it, and
+//   stops at a prompt before the first turn when it finds servers nobody approved there (a new worktree always has
+//   some): projectMcp approves the project servers the kit gives and turns the others off, so there is no prompt.
 // Claude in Chrome is off (--no-chrome) unless the kit has it or every server.
+// The servers in the .mcp.json files Claude Code reads for a folder: its own, and each folder's above it.
+function projectMcpNames(cwd) {
+  const names = new Set()
+  for (let d = resolve(cwd); ; d = dirname(d)) {
+    try { for (const n of Object.keys(JSON.parse(readFileSync(join(d, '.mcp.json'), 'utf8')).mcpServers || {})) names.add(n) } catch {}
+    if (dirname(d) === d) break
+  }
+  return [...names]
+}
 function kitPlan(kit, cwd, servers = () => []) {
   if (kit === 'all') return { args: [], allow: null, missing: [] }
   const parts = kit.split('+').slice(1)
@@ -330,7 +342,10 @@ function kitPlan(kit, cwd, servers = () => []) {
     if (!s) missing.push(p)
     else allow.push(s.kind === 'connector' && s.url ? { serverUrl: s.url } : { serverName: s.name })
   }
-  return { args: [...args, ...projArgs], allow, missing }
+  const found = cwd ? projectMcpNames(cwd) : []
+  const given = new Set(allow.map((a) => a.serverName).filter(Boolean))
+  const projectMcp = found.length ? { enabled: found.filter((n) => given.has(n)), disabled: found.filter((n) => !given.has(n)) } : null
+  return { args: [...args, ...projArgs], allow, missing, projectMcp }
 }
 // Without the Skill tool a member can't load the chatdeck-team skill: its text goes into the instructions instead.
 // The hooks a team session runs with (--settings): PreToolUse (task board, re-read guard, branch switching, settings
@@ -340,7 +355,8 @@ function kitPlan(kit, cwd, servers = () => []) {
 // tokens; 0 leaves the person's setting).
 const MEMBER_COMPACT = Number(process.env.CHATDECK_MEMBER_COMPACT ?? 250000)
 // allow: the kit's MCP allowlist (kitPlan), written as allowedMcpServers; null leaves MCP servers alone.
-function gateSettings(id, name, readsOnly, allow = null) {
+// projectMcp: the project (.mcp.json) servers it approves and turns off, so Claude Code doesn't ask (kitPlan).
+function gateSettings(id, name, readsOnly, allow = null, projectMcp = null) {
   const p = join(dirOf(id), 'gate', name + '.json')
   const cmd = 'node "' + join(HOME, 'mods', 'chatdeck', 'bin', 'taskgate.mjs').replace(/\\/g, '/') + '" --team ' + id + ' --name ' + name + (readsOnly ? ' --reads-only' : '')
   const hooks = {
@@ -355,7 +371,8 @@ function gateSettings(id, name, readsOnly, allow = null) {
     modelSettings = Object.fromEntries(models.map((m) => [m, { autoCompactWindow: MEMBER_COMPACT }]))
   }
   mkdirSync(join(dirOf(id), 'gate'), { recursive: true })
-  writeFileSync(p, JSON.stringify({ hooks, ...(modelSettings ? { modelSettings } : {}), ...(allow ? { allowedMcpServers: allow } : {}) }, null, 2))
+  const approvals = projectMcp ? { enabledMcpjsonServers: projectMcp.enabled, disabledMcpjsonServers: projectMcp.disabled } : {}
+  writeFileSync(p, JSON.stringify({ hooks, ...(modelSettings ? { modelSettings } : {}), ...(allow ? { allowedMcpServers: allow } : {}), ...approvals }, null, 2))
   return p
 }
 // Members' git worktrees (team start --worktree): <repo>/.claude/worktrees/<name>, recorded in worktrees.json so a
@@ -401,7 +418,7 @@ function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive
   // The lead runs the same hook for its re-read guard only (--reads-only); it has no task-board gate.
   const teamCwd = (teamInfo(id) || {}).cwd
   const plan = kitPlan(k, cwd, () => mcpServersOf(id, teamCwd || cwd, false))
-  const gate = gateSettings(id, name, role === 'lead', plan.allow)
+  const gate = gateSettings(id, name, role === 'lead', plan.allow, plan.projectMcp)
   // Back in its own conversation (resume, reload): FYIs held for it come along with the note, so changes made while
   // it was away reach it at once instead of waiting for its next team message.
   const fyHeld = resume ? takeFyis(id, name) : []
@@ -448,7 +465,18 @@ function ensureWatchdog(id) {
   const name = (id + '-watch').toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 32)
   const ls = hcJson(['ls']) || { terminals: [] }
   const cur = (ls.terminals || []).find((t) => t.name === name && t.state === 'live')
-  if (cur) return cur.address
+  if (cur) {
+    // Still on old code: a watchdog restarts itself when Chatdeck changes, but one started before it could (or whose
+    // restart failed) keeps running what it loaded. Given a minute to notice the change itself, then replaced.
+    const S = readJson(join(dirOf(id), 'watch-state.json'), {}), code = watchdogCode()
+    if (S.code === code.stamp || Date.now() - code.at < 60000) return cur.address
+    const g = hcJson(['get', cur.address]), x = g && (g.terminal || g)
+    if (x && x.created_ms && Date.now() - x.created_ms < 60000) return cur.address
+    hc(['kill', cur.address])
+    for (let i = 0; i < 20 && (() => { const y = hcJson(['get', cur.address]); const z = y && (y.terminal || y); return z && z.state === 'live' })(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250)
+    hc(['rm', cur.address])
+    log(id, { kind: 'watch', from: 'watchdog', to: 'team', text: 'was running older Chatdeck code: restarted it on the current code' })
+  }
   const r = hc(['run', '--bg', '--name', name, '--no-parent', '--outlive-parent', '--no-notify', '--label', 'chatdeck.watch=' + id, '--cwd', HOME, '--json', '--', 'node', join(HOME, 'mods', 'chatdeck', 'bin', 'watchdog.mjs'), '--team', id])
   try { const j = JSON.parse(r.stdout); return j.address || (j.terminal && j.terminal.address) } catch { return null }
 }
@@ -876,7 +904,13 @@ async function main() {
       out(changeTask(teamId, t.id, { owner: myName, status: 'doing' }, myName, 'taken')); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' taken: ' + shortTitle(t.title), task: t.id }); return
     }
     if (!tid) fail('task ' + sub + ' needs a task id')
-    if (sub === 'take') { const t = changeTask(teamId, tid, { owner: myName, status: 'doing' }, myName, 'taken'); if (!t) fail('no task ' + tid); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' taken: ' + shortTitle(t.title), task: t.id }); out(t); return }
+    if (sub === 'take') {
+      const t = changeTask(teamId, tid, { owner: myName, status: 'doing' }, myName, 'taken'); if (!t) fail('no task ' + tid)
+      log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' taken: ' + shortTitle(t.title), task: t.id })
+      // One task at a time: a second one in Doing is the one that gets forgotten.
+      const also = boardOf(teamId).tasks.filter((x) => x.owner === myName && x.status === 'doing' && x.id !== t.id).map((x) => x.id)
+      out({ ...t, ...(also.length ? { alsoDoing: 'You also have ' + also.join(', ') + ' in Doing. Work on one task at a time: put the one you are not doing now back with team task move ' + also[0] + ' todo.' } : {}) }); return
+    }
     if (sub === 'done') {
       const nowFlag = has('--now')
       const ctxDone = contextFiles(flag('--context'))
@@ -901,10 +935,12 @@ async function main() {
       log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + (isShort ? ' done, in Review: ' : ' done: ') + shortTitle(t.title) + (note && !reported ? ' (' + note.slice(0, 200) + ')' : ''), task: t.id })
       const tip = note.length > 1200 ? 'That result was ' + note.length + ' characters. Next time put the details in a file and give its path, with the result in 1-3 lines.' : undefined
       // The member's next task, if the board has one for it: take it now rather than wait for the lead.
-      const nextT = isShort ? null : nextTaskFor(teamId, myName) || [...boardOf(teamId).tasks].sort(byRank).find((x) => x.owner === myName && x.status === 'todo')
+      // A task already in Doing comes first: the turn that closes one task is where the next one gets forgotten.
+      const stillDoing = isShort ? null : [...boardOf(teamId).tasks].sort(byRank).find((x) => x.owner === myName && x.status === 'doing')
+      const nextT = isShort || stillDoing ? null : nextTaskFor(teamId, myName) || [...boardOf(teamId).tasks].sort(byRank).find((x) => x.owner === myName && x.status === 'todo')
       // Requests this member is still waiting on: worth closing when the task they were for is done.
       const stillWaiting = requestsOf(teamId).filter((x) => x.status === 'open' && x.from === myName).map((x) => x.id + ' (to ' + x.to + ')')
-      out({ ...t, history: undefined, reported: reported === 'held' ? HELD_NOTE.replace('Held for the lead', 'Your result is held for the lead') : reported ? 'The lead has your result as a message; no separate team report needed.' : undefined, next: nextT ? nextT.id + ' "' + shortTitle(nextT.title, 60) + '": take it with team task take ' + nextT.id : undefined, ...(stillWaiting.length ? { stillWaiting: 'You still have open requests: ' + stillWaiting.join(', ') + '. If you no longer need an answer: team requests --close <id>.' } : {}), tip , ...(isShort ? { review: 'Your result is with the lead for review: it accepts it (you end) or sends it back with what to fix. End your turn now.' } : {}) })
+      out({ ...t, history: undefined, reported: reported === 'held' ? HELD_NOTE.replace('Held for the lead', 'Your result is held for the lead') : reported ? 'The lead has your result as a message; no separate team report needed.' : undefined, next: stillDoing ? 'You still have ' + stillDoing.id + ' "' + shortTitle(stillDoing.title, 60) + '" in Doing: start on it now, in this turn.' : nextT ? nextT.id + ' "' + shortTitle(nextT.title, 60) + '": take it with team task take ' + nextT.id + ' and start on it now, in this turn.' : undefined, ...(stillWaiting.length ? { stillWaiting: 'You still have open requests: ' + stillWaiting.join(', ') + '. If you no longer need an answer: team requests --close <id>.' } : {}), tip , ...(isShort ? { review: 'Your result is with the lead for review: it accepts it (you end) or sends it back with what to fix. End your turn now.' } : {}) })
       return
     }
     if (sub === 'move') { const st = (argv.shift() || '').toLowerCase(); if (!STATUSES.includes(st)) fail('status is one of ' + STATUSES.join(', ')); const note = argv.join(' '); const t = changeTask(teamId, tid, { status: st }, myName, 'moved to ' + st + (note ? ': ' + note.slice(0, 200) : '')); if (!t) fail('no task ' + tid); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' → ' + st + (note ? ' (' + note.slice(0, 200) + ')' : ''), task: t.id }); out(t); return }
@@ -1001,7 +1037,11 @@ async function main() {
     const target = findMember(to)
     if (!target) fail('no member named ' + to + '. The team has: ' + (rosterOf().map(nameOf).join(', ') || 'nobody running'))
     // An FYI needs no reply: it waits and goes out with the recipient's next real message (or while it is busy anyway).
-    if (fyi) {
+    // Except to a member at rest with a task in Doing: it is likely waiting for exactly this (a stack that is up, a
+    // check that passed), and an FYI starts no turn, so it would sit there. That one goes now, as a plain message.
+    const fyiNow = fyi && target.labels.role !== 'lead' && (target.status === 'idle' || target.status === 'done' || (process.env.CHATDECK_SELFTEST === '1' && !target.status))
+      ? boardOf(teamId).tasks.find((t) => t.owner === nameOf(target) && t.status === 'doing') : null
+    if (fyi && !fyiNow) {
       addFyi(teamId, { to: nameOf(target), from: myName, text })
       log(teamId, { kind: 'fyi', from: myName, to: nameOf(target), text })
       ensureWatchdog(teamId)
@@ -1024,7 +1064,7 @@ async function main() {
     let route = { choice: 'direct' }
     const involvesLead = to === 'lead' || target.labels.role === 'lead' || myName === 'lead' || labelsOf(myTerm).role === 'lead'
     // An answer to a request goes straight back to whoever asked: it is what they asked for.
-    if (!involvesLead && !forceDirect && !answered) {
+    if (!involvesLead && !forceDirect && !answered && !fyiNow) {
       const criteria = {
         direct: 'A fact, answer or hand-off the recipient needs that does not change the plan, the API or anyone else\'s work.',
         lead: 'Changes the plan, an interface or contract, priorities, or other members\' work; or needs a decision.',
@@ -1038,7 +1078,7 @@ async function main() {
     if (viaLead) deliverToLead(leadM, ('<team-message from="' + myName + '" to="' + to + '"' + reqAttr + reAttr + '>' + text + reqNote + '</team-message> Pass it on unchanged with "team forward ' + to + ' --from ' + myName + '" (add a short note if needed), change it, or answer it yourself.'), false)
     else if (target.labels.role === 'lead' && myName !== 'lead' && myName !== 'you') held = deliverToLead(target, '<team-message from="' + myName + '"' + reqAttr + reAttr + '>' + text + reqNote + '</team-message>', !reportNow && !request && !answered && !FWD && isRoutineReport(text)) === 'held'
     else hc(['send', target.address, withFyis(target, '<team-message from="' + myName + '"' + reqAttr + reAttr + '>' + text + reqNote + '</team-message>')])
-    log(teamId, { kind: 'msg', from: myName, to, text, route, ...(held ? { held: true } : {}), ...(FWD ? { forwarded: FWD.from } : {}), ...(request ? { request: request.id } : {}), ...(answered ? { re: answered.id } : {}) })
+    log(teamId, { kind: 'msg', from: myName, to, text, route, ...(fyiNow ? { fyiNow: fyiNow.id } : {}), ...(held ? { held: true } : {}), ...(FWD ? { forwarded: FWD.from } : {}), ...(request ? { request: request.id } : {}), ...(answered ? { re: answered.id } : {}) })
     // Members can only work on a board task they have taken: say so when the recipient has none.
     let warn
     if (!viaLead && target.labels.role !== 'lead' && target.labels['chatdeck.gate']) {
@@ -1051,7 +1091,7 @@ async function main() {
     // Taught where it's needed: a message that names an open request without --re leaves it open.
     const named = !re && !answered && !request ? requestsOf(teamId).find((x) => x.status === 'open' && new RegExp('\\b' + x.id + '\\b', 'i').test(text)) : null
     const reTip = named ? 'If this answers ' + named.id + ' (' + named.from + ' asked ' + named.to + '), send it with --re ' + named.id + ' so the request closes: team requests --close ' + named.id + ' closes it now.' : undefined
-    out({ sent: held ? 'held' : viaLead ? 'through lead' : 'direct', ...(held ? { note: HELD_NOTE } : {}), route, ...(FWD ? { forwarded: FWD.from } : {}), ...(tip ? { tip } : {}), ...(request ? { request: request.id, note: nameOf(target) + ' is asked to answer with --re ' + request.id } : {}), ...(answered ? { answered: answered.id } : {}), ...(warn ? { warning: warn } : {}), ...(reTip ? { reTip } : {}) })
+    out({ sent: held ? 'held' : viaLead ? 'through lead' : 'direct', ...(held ? { note: HELD_NOTE } : {}), ...(fyiNow ? { note: 'Sent now, not held as an FYI: ' + nameOf(target) + ' is at rest with ' + fyiNow.id + ' in Doing, so it may be waiting for this.' } : {}), route, ...(FWD ? { forwarded: FWD.from } : {}), ...(tip ? { tip } : {}), ...(request ? { request: request.id, note: nameOf(target) + ' is asked to answer with --re ' + request.id } : {}), ...(answered ? { answered: answered.id } : {}), ...(warn ? { warning: warn } : {}), ...(reTip ? { reTip } : {}) })
     return
   }
   // Bring ended members back, each into its own conversation, attached to the (live or resumed) lead.
@@ -1160,6 +1200,8 @@ async function main() {
     }
     let resumed = null
     if (done.length) { const r = spawnSync('node', [join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs'), 'resume', ...done, '--reason', reason, '--team', teamId], { encoding: 'utf8', env: process.env }); try { resumed = JSON.parse(r.stdout) } catch { resumed = { error: (r.stderr || r.stdout || '').trim().slice(0, 300) } } }
+    // The watchdog too, when it still runs older code (after an update, a reload is how the person takes it).
+    ensureWatchdog(teamId)
     out({ reloaded: done, skipped, resumed })
     return
   }
