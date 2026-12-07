@@ -4,6 +4,8 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+## 0.1.9 (2026-12-07)
+
 - **Usage limits are the account's.** The 5-hour and weekly usage in the status bar is always the newest any session reported, each window on its own, without windows that have reset. In Coordination with no member selected it showed the first live terminal's own last report, which could be days old (5-hour 0%, week 4% when the account was at 49% and 15%); an idle member's bar had the same problem.
 
 ## 0.1.8 (2026-12-07)
