@@ -136,6 +136,18 @@ try {
     return expect(g.code === 0 && g2.code === 2, 'quoted: ' + g.code + ', real second command: ' + g2.code)
   })
 
+  check('a member with no task may write and look through its Claude Code memory without asking the lead', () => {
+    const mem = join(work, '.claude', 'projects', '-proj', 'memory')
+    const asksBefore = log().filter((e) => e.from === 'docs' && /needs a task/.test(e.text || '')).length
+    const w = gate('docs', { tool_name: 'Write', tool_input: { file_path: join(mem, 'project_notes.md'), content: 'x' }, session_id: 's-mem', tool_use_id: 'toolu_m1' })
+    const ls = gate('docs', { tool_name: 'Bash', tool_input: { command: 'M=' + mem + '; ls $M | head -5 && cat "$M/MEMORY.md"' }, session_id: 's-mem', tool_use_id: 'toolu_m2' })
+    const mixed = gate('docs', { tool_name: 'Bash', tool_input: { command: 'cat ' + mem + '/MEMORY.md; rm -rf build' }, session_id: 's-mem', tool_use_id: 'toolu_m3' })
+    const redirect = gate('docs', { tool_name: 'Bash', tool_input: { command: 'echo hi > ' + mem + '/x.md' }, session_id: 's-mem', tool_use_id: 'toolu_m4' })
+    const asksAfter = log().filter((e) => e.from === 'docs' && /needs a task/.test(e.text || '')).length
+    return expect(w.code === 0 && ls.code === 0 && mixed.code === 2 && redirect.code === 2 && asksAfter === asksBefore,
+      'write ' + w.code + ', ls ' + ls.code + ', with rm ' + mixed.code + ', redirect ' + redirect.code + ', lead asked ' + (asksAfter - asksBefore) + ' more time(s) ' + (w.err + ls.err).slice(0, 200))
+  })
+
   check('re-reading a large file whole is refused once; reads inside scripts are left alone', () => {
     const big = join(work, 'big.txt'); writeFileSync(big, 'x'.repeat(60 * 1024))
     const read = (idTool) => gate('verifier', { tool_name: 'Read', tool_input: { file_path: big }, session_id: 's-ver', tool_use_id: idTool }).code

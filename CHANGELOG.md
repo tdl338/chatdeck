@@ -4,6 +4,11 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+## 0.1.13 (2026-12-08)
+
+- **Members save memory without asking the lead.** After finishing a task, a member often saves what it learned to Claude Code's memory folder (`~/.claude/projects/<project>/memory/`). With no task in Doing, the task board blocked that and sent the lead "needs a task: it tried to work (Write: project_….md)", and the lead had to answer "no memory file needed", several times a day. Writing in that folder, and read-only commands that look through it (`ls`, `cat`, `grep`…), are now allowed without a task and without telling the lead. A command that also changes anything else is still stopped as before.
+- Self-test: one new check (memory writes and reads allowed without a task; a command that also deletes or redirects is still stopped).
+
 ## 0.1.12 (2026-12-08)
 
 Fixes "This view could not be rendered" in team members' chats, and makes Chatdeck lighter on Herdr.

@@ -7,6 +7,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
+import { homedir } from 'node:os'
 import { HOME, SESSIONS, byRank, boardOf, nextTaskFor, changeTask, addTask, addFyi, appendLog, readJson, writeJson, teamFile, readLog, requestsOf } from './teamkit.mjs'
 import { openSync, readSync, fstatSync, closeSync } from 'node:fs'
 // The exact command, with the script's full path: it works even where "team" isn't on PATH.
@@ -241,6 +242,31 @@ if (tool === 'REPL' && ti.code) {
   const cmds = [...String(ti.code).matchAll(/\$`([^`]*)`/g)].map((m) => m[1])
   const otherIO = /\b(edit|write|tools\.|Agent|Artifact)\s*\(/.test(String(ti.code))
   if (cmds.length && cmds.every(teamCmd) && !otherIO) allow()
+}
+
+// Claude Code's own memory (<config>/projects/<project>/memory/): a member noting what it learned after a task is not
+// team work. Writing there, or looking there with a read-only command, needs no task and doesn't ask the lead (leads
+// were answering "no memory file needed" several times a day).
+const slash = (p) => String(p || '').replace(/\\/g, '/')
+const claudeDir = slash(resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'))).toLowerCase()
+const isMemoryPath = (p) => {
+  if (!p) return false
+  const n = slash(resolve(String(p))).toLowerCase()
+  return (n.startsWith(claudeDir + '/projects/') && /^[^/]+\/memory(\/|$)/.test(n.slice(claudeDir.length + 10))) || /\/\.claude\/projects\/[^/]+\/memory(\/|$)/.test(n)
+}
+if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool) && isMemoryPath(ti.file_path || ti.notebook_path)) allow()
+if ((tool === 'Bash' || tool === 'PowerShell') && ti.command) {
+  const c = String(ti.command)
+  const mentionsMemory = /\.claude[\\/]projects[\\/][^\\/\s"']+[\\/]memory\b/i.test(c)
+  // Only commands that read: no redirection, no command substitution, and every step (across ; && || |) one of these.
+  const RO = new Set(['ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'rg', 'find', 'wc', 'stat', 'file', 'echo', 'printf', 'pwd', 'test', '[', 'sort', 'uniq', 'cut', 'tr', 'basename', 'dirname', 'realpath', 'readlink', 'true', 'Get-ChildItem', 'Get-Content', 'Select-String', 'dir', 'gci', 'gc'])
+  const bare = c.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""')
+  const readsOnly = !/[<>`]|\$\(/.test(bare) && bare.split(/\s*(?:&&|\|\||;|\||\n)\s*/).filter(Boolean).every((step) => {
+    const words = step.trim().split(/\s+/).filter((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w))
+    if (!words.length) return true // only assignments, e.g. M=~/.claude/projects/x/memory
+    return RO.has(words[0]) && !(words[0] === 'find' && /\s-(delete|exec|execdir|ok|fprint)/.test(step))
+  })
+  if (mentionsMemory && readsOnly) allow()
 }
 
 const doneIds = new Set(b.tasks.filter((t) => t.status === 'done').map((t) => t.id))
