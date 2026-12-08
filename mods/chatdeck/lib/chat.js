@@ -5,12 +5,28 @@ import { h_flex, v_flex, TextareaState, Textarea, ScrollHandle, TextView } from 
 import { theme, props, agents, spaces, terminals, hc, run, checking, pickFiles, window, notify, settings, closeOverlay, watchFolder } from "herdr";
 import { sendMessage, sendingOf, isPast, pastOf, resumePast, parseSuggestion, parseActivity, parseRelay } from "./common.js";
 import { S, setS, patchS, currentAddress, convos, isCoord, viewOf, transcriptPath, transcript, bridge, verdicts, send, keysTo, interrupt, screen, parseDialog, answerDialog, setView, openConvo,
-  statusColor, statusWord, btn, iconBtn, ICON, effortName, mono, hhmm, isClaudeTerm, nameOf, digestFloats } from "./common.js";
+  statusColor, statusWord, btn, iconBtn, ICON, effortName, mono, hhmm, isClaudeTerm, nameOf, digestFloats, dot, onScreen } from "./common.js";
 
 // Markdown drops anything shaped like an HTML tag, so placeholders such as "<answer>" or "<title>" in agents' and team
 // messages vanished ("team send reviewer \"\" --re R4"). Escape "<" outside code (fenced blocks, inline code spans),
 // where it already shows as written.
-const keepAngles = (md) => String(md ?? "").split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/).map((part, i) => (i % 2 ? part : part.replace(/</g, "\\<"))).join("");
+const keepAngles = (md) => String(md ?? "").replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`|</g, (m) => (m === "<" ? "\\<" : m));
+
+// Herdr stops a render that runs longer than about 50 ms and shows "This view could not be rendered". Long team
+// chats parsed and escaped every message on every frame, so text work is kept by its text (a reload of the log
+// brings new objects but mostly the same messages), and per-turn work by its turn.
+const memo = new WeakMap();
+const once = (obj, key, f) => { let o = memo.get(obj); if (!o) memo.set(obj, (o = {})); return key in o ? o[key] : (o[key] = f()); };
+const byText = new Map();
+const cached = (kind, text, f) => {
+  const k = kind + "\u0000" + (text ?? "");
+  let v = byText.get(k);
+  if (v === undefined) { if (byText.size > 3000) byText.clear(); v = f(text); byText.set(k, v); }
+  return v;
+};
+
+// Your own words as Markdown with every formatting character escaped: shown exactly as typed, each line break kept.
+const plainMd = (text) => String(text ?? "").replace(/\r\n?/g, "\n").replace(/([\\`*_{}\[\]()#+\-.!|<>~&])/g, "\\$1").replace(/([^\n])\n(?!\n)/g, "$1  \n");
 
 const SLASH = [
   ["/rewind", "Pick a point in this chat to go back to"], ["/compact", "Summarize the chat to free up context"], ["/model", "Switch the model for this conversation"],
@@ -18,6 +34,9 @@ const SLASH = [
   ["/cost", "What this session has cost"], ["/review", "Review the current changes"], ["/init", "Write a CLAUDE.md for this project"],
 ];
 const GEN = String(Math.random()).slice(2, 10);
+// The chat draws its latest turns; "Show earlier" adds more. Each one drawn costs render time, and Herdr stops a
+// render that runs past its limit (long team chats did, more often on a busy machine).
+const TURNS_SHOWN = 12;
 const ICON_OF = { read: "◇", edit: "✎", run: "▶", agent: "◆", plan: "☰", ask: "?", tool: "•" };
 
 export class Chat extends View {
@@ -128,7 +147,7 @@ export class Chat extends View {
     } else if (changed) {
       if (this.addr) this.saveDraft();
       this.addr = addr; this.data = null; this.verdicts = []; this.dialog = null; this.rewindFor = null; this.notice = null; this.chips = []; this.stick = true; this.toBottom = 3; this.showJump = false; this.lastScroll = null;
-      this.openTurns = new Set(); this.openTools = new Set(); this.suggest = null; this.sugAt = 0;
+      this.openTurns = new Set(); this.openTools = new Set(); this.suggest = null; this.sugAt = 0; this.shown = TURNS_SHOWN;
       let d = ""; try { d = localStorage.getItem("draft:" + addr) ?? ""; } catch {}
       this.input.set_value(d);
       this.lastLoad = 0;
@@ -137,6 +156,9 @@ export class Chat extends View {
     const active = window()?.active !== false;
     if (!active && !this.away) this.away = Date.now();
     if (active && this.away) { if (Date.now() - this.away > 10 * 60000 && this.addr && !this.p.addr && !this.float) setS("digest", { addr: this.addr, mode: "small", at: Date.now() }); this.away = null; }
+    // Nothing to read for a chat nobody sees: the window hidden, the main chat behind Coordination, or a member's chat in
+    // Coordination while a conversation is shown. It reads again the moment it's seen.
+    if (!this.seenNow()) { this.lastLoad = 0; return; }
     const st = this.status();
     // Reading a finished conversation here counts as seeing it: tell Herdr (its "seen" label), so the
     // agent turns from done to idle everywhere, even though its terminal is hidden in Chat view.
@@ -187,7 +209,29 @@ export class Chat extends View {
         // Seen: the latest item, while the chat is on screen in an active window.
         const dgOpen = (() => { const dg = S("digest", null); return dg && dg.addr === addr && dg.mode !== "closed"; })();
         if (d?.updated && window()?.active !== false && !this.p.addr && !isCoord() && !dgOpen) { try { localStorage.setItem("seen:" + addr, d.updated); } catch {} }
-      } finally { this.loading = false; if (this.again && addr === this.addr) { this.again = false; this.load(cx, addr); return; } if (addr === this.addr) this.lastLoad = Date.now(); else { this.lastLoad = 0; if (this.addr) this.load(cx, this.addr); } cx.notify(); }
+      } finally { this.loading = false; if (this.again && addr === this.addr) { this.again = false; this.load(cx, addr); return; } if (addr === this.addr) this.lastLoad = Date.now(); else { this.lastLoad = 0; if (this.addr) this.load(cx, this.addr); } this.prepareSoon(cx); cx.notify(); }
+    });
+  }
+
+  // The first draw after a reload would group the turns and escape the new messages itself: do that now, in a task
+  // of its own, so the draw finds it done (and if this ever stopped part way, the draw does the rest).
+  prepareSoon(cx) {
+    const d = this.data;
+    if (!d?.items || this.preparedFor === d) return;
+    this.preparedFor = d;
+    cx.spawn(async () => {
+      if (this.data !== d) return;
+      const all = this.turns();
+      for (const turn of all.slice(-(this.shown || TURNS_SHOWN))) {
+        if (turn.compact) { if (turn.compact.summary) cached("ka", turn.compact.summary, keepAngles); continue; }
+        this.summary(turn);
+        if (turn.user) {
+          const segs = cached("relay", turn.user.text, parseRelay);
+          for (const sg of segs || []) cached(sg.kind === "text" ? "plain" : "ka", sg.body, sg.kind === "text" ? plainMd : keepAngles);
+          if (!segs) this.userText(turn.user);
+        }
+        for (const it of turn.items) if (it.k === "text") cached("ka", it.text, keepAngles);
+      }
     });
   }
 
@@ -217,8 +261,10 @@ export class Chat extends View {
       }
     });
   }
+  seenNow() { return this.float || (onScreen() && (this.p.addr ? isCoord() : !isCoord())); }
   kick(cx) {
     if (!this.addr) return;
+    if (!this.seenNow()) { this.lastLoad = 0; return; }
     if (this.loading) { this.again = true; return; }
     this.load(cx, this.addr);
   }
@@ -319,26 +365,39 @@ export class Chat extends View {
   }
 
   turns() {
+    if (this.data && this.turnsOf === this.data) return this.turnsMemo;
+    this.turnsOf = this.data;
+    return (this.turnsMemo = this.buildTurns());
+  }
+  buildTurns() {
     // A checkpoint only matters where edits follow it in the same turn.
+    // Kept when the next thing after it in its turn is an edit, not another checkpoint. One pass from the end.
     const raw = this.data?.items ?? [];
-    const items = raw.filter((it, i) => {
-      if (it.k !== "checkpoint") return true;
-      for (let j = i + 1; j < raw.length && raw[j].k !== "user"; j++) if (raw[j].k === "tool" && raw[j].icon === "edit") return raw.slice(i + 1, j).every((x) => x.k !== "checkpoint");
-      return false;
-    });
+    const keep = new Array(raw.length);
+    let next = null;
+    for (let i = raw.length - 1; i >= 0; i--) {
+      const it = raw[i];
+      if (it.k === "user") next = null;
+      else if (it.k === "checkpoint") { keep[i] = next === "edit"; next = "checkpoint"; }
+      else if (it.k === "tool" && it.icon === "edit") next = "edit";
+    }
+    const items = raw.filter((it, i) => it.k !== "checkpoint" || keep[i]);
     const out = [];
     let cur = null;
     for (const it of items) {
       if (it.k === "user") { cur = { id: it.id || String(out.length), user: it, items: [] }; out.push(cur); continue; }
       // A compaction stands on its own: what follows it is a new stretch of the chat.
       if (it.k === "compact") { out.push({ id: "cmp-" + (it.id || out.length), user: null, compact: it, items: [] }); cur = null; continue; }
-      if (!cur) { cur = { id: "start", user: null, items: [] }; out.push(cur); }
+      // Steps before any message (the log's start, or after a compaction): an id of their own, since a team member's
+      // chat has one of these after every compaction and they all opened and closed together.
+      if (!cur) { cur = { id: "start-" + (it.id || out.length), user: null, items: [] }; out.push(cur); }
       cur.items.push(it);
     }
     return out;
   }
 
-  summary(turn) {
+  summary(turn) { return once(turn, "sum", () => this.buildSummary(turn)); }
+  buildSummary(turn) {
     const tools = turn.items.filter((i) => i.k === "tool");
     const n = (f) => tools.filter(f).length;
     const reads = n((x) => x.icon === "read"), edits = new Set(tools.filter((x) => x.icon === "edit").map((x) => x.what)).size, runs = n((x) => x.icon === "run"), ag = n((x) => x.icon === "agent");
@@ -371,7 +430,7 @@ export class Chat extends View {
     if (!open || !it.summary) return row;
     return v_flex().w_full().min_w(0).gap(8).child(row)
       .child(div().id("cmps-" + id).w_full().min_w(0).max_h(420).overflow_y_scroll().rounded(10).border(1).border_color(t.border).bg(t.surface).py(12).px(16)
-        .text_size(12.5).line_height(1.55).text_color(t.muted).child(TextView.markdown("cmpm-" + id, keepAngles(it.summary)).selectable(true)));
+        .text_size(12.5).line_height(1.55).text_color(t.muted).child(TextView.markdown("cmpm-" + id, cached("ka", it.summary, keepAngles)).selectable(true)));
   }
 
   toolLine(t, it) {
@@ -409,27 +468,31 @@ export class Chat extends View {
           .when(Boolean(s.re), (e) => e.child(tag("answers " + s.re, t.done)))
           .child(div().flex_1())
           .child(div().flex_none().font_family(mono).text_size(11).text_color(t.dim).child(it.ts ? hhmm(it.ts) : "")))
-        .child(div().px(14).py(10).min_w(0).text_size(13.5).line_height(1.55).text_color(t.foreground).child(TextView.markdown("rcm-" + it.id + "-" + i, keepAngles(s.body)).selectable(true)))
+        .child(div().px(14).py(10).min_w(0).text_size(13.5).line_height(1.55).text_color(t.foreground).child(TextView.markdown("rcm-" + it.id + "-" + i, cached("ka", s.body, keepAngles)).selectable(true)))
         .when(Boolean(s.note), (e) => e.child(div().px(14).pb(10).text_size(12).italic().text_color(t.dim).child(s.note)));
     }));
   }
 
   // Your own words, shown exactly as typed (no Markdown) but selectable like the agent's replies.
   plainText(id, text) {
-    // Markdown with every formatting character escaped: shown exactly as typed, and each line break kept as a hard break.
-    const esc = String(text ?? "").replace(/\r\n?/g, "\n").replace(/([\\`*_{}\[\]()#+\-.!|<>~&])/g, "\\$1").replace(/([^\n])\n(?!\n)/g, "$1  \n");
-    return TextView.markdown(id, esc).selectable(true);
+    return TextView.markdown(id, cached("plain", text, plainMd)).selectable(true);
+  }
+
+  // A message relayed by Herdr or a teammate arrives wrapped: who sent it, and the words inside.
+  userText(it) {
+    const w = cached("wrap", it.text, () => { const m = /^<(hc|team-message)\s+from="([^"]+)"[^>]*>([\s\S]*?)<\/\1>\s*([\s\S]*)$/.exec(it.text.trim()); return m ? { addr: m[2], text: (m[3] + (m[4] ? "\n\n" + m[4] : "")).trim() } : { addr: null, text: it.text }; });
+    cached("plain", w.text, plainMd);
+    return w;
   }
 
   userBubble(t, it, last) {
-    const segs = parseRelay(it.text);
+    const segs = cached("relay", it.text, parseRelay);
     if (segs) return this.relayCards(t, it, segs);
     const v = this.verdictFor(it);
     // Messages relayed by Herdr or a teammate arrive wrapped: show who sent them instead of the tags.
-    let from = null, text = it.text;
-    const m = /^<(hc|team-message)\s+from="([^"]+)"[^>]*>([\s\S]*?)<\/\1>\s*([\s\S]*)$/.exec(text.trim());
+    const w = this.userText(it);
     // A terminal address becomes the conversation's (or team member's) name.
-    if (m) { from = nameOf(m[2]); text = (m[3] + (m[4] ? "\n\n" + m[4] : "")).trim(); }
+    const from = w.addr ? nameOf(w.addr) : null, text = w.text;
     const showActs = this.hover === it.id || this.rewindFor?.id === it.id;
     // The row under the bubble is as tall as the actions, so showing them on hover moves nothing. Narrow chats get icons only.
     const tight = (this.w || 800) < 520;
@@ -569,7 +632,9 @@ export class Chat extends View {
     if (cv && !cv.isClaude) return v_flex().size_full().items_center().justify_center().gap(10).bg(t.surface).rounded(12).border(1).border_color(t.border)
       .child(div().text_size(15).text_color(t.foreground).child(cv.appName + " doesn't keep a log the chat can read"))
       .child(btn(t, "to-term", "Show its terminal", () => setView(addr, "terminal"), "primary"));
-    const turns = this.turns();
+    const all = this.turns();
+    const earlier = Math.max(0, all.length - (this.shown || TURNS_SHOWN));
+    const turns = earlier ? all.slice(earlier) : all;
     const q = S("queue", {})[addr] || [];
     const body = [];
     // The empty and loading states sit well below the top, centered, rather than against the edge.
@@ -577,6 +642,10 @@ export class Chat extends View {
     else if (this.data.none || this.data.error) body.push(div().pt(56).w_full().text_center().text_size(13).line_height(1.5).text_color(t.dim).child(this.data.error ? "Couldn't read the session log: " + this.data.error
       : !isClaudeTerm(addr) ? nameOf(addr) + " isn't running Claude Code, so there's no chat to show. What you send below still goes to its terminal."
       : "No messages yet. Say what you want done below."));
+    if (earlier) body.push(h_flex().id("earlier").self_center().h(28).px(12).gap(6).items_center().rounded(14).border(1).border_color(t.border).cursor_pointer()
+      .text_size(12).text_color(t.muted).hover((h) => h.bg(t.hover))
+      .on_click((_e, cx) => { this.shown = (this.shown || TURNS_SHOWN) + TURNS_SHOWN; this.stick = false; this.wheelAt = Date.now(); cx.notify(); })
+      .child("Show " + Math.min(earlier, TURNS_SHOWN) + " earlier turns (" + earlier + " hidden)"));
     turns.forEach((turn, ti) => {
       const lastTurn = ti === turns.length - 1;
       if (turn.compact) { body.push(this.compactCard(t, turn.compact, turn.id)); return; }
@@ -598,7 +667,8 @@ export class Chat extends View {
         body.push(h_flex().id("sum-" + turn.id).w_full().min_w(0).py(11).px(16).gap(10).items_center().rounded(10).border(1).border_color(t.border).bg(t.surface).cursor_pointer().hover((h) => h.bg(t.hover))
           .on_click((_e, cx) => { this.openTurns.add(turn.id); this.stick = false; this.wheelAt = Date.now(); cx.notify(); })
           .when(!live, (e) => e.child(svg(ICON("chevron")).size(12).flex_none().text_color(t.dim)))
-          .when(live, (e) => e.child(svg(ICON("spinner")).size(12).flex_none().text_color(t.working).spin(900)))
+          // A still dot, not a spinner: any animation redraws the whole Herdr window about 30 times a second.
+          .when(live, (e) => e.child(div().size(12).flex_none().flex().items_center().justify_center().child(dot(t.working, 8))))
           // The counts give way first (they truncate); the numbers and "Show steps" never leave the card.
           // The step in progress only shows where there's room for it.
           .child(div().when(showLive, (e) => e.flex_none().max_w("55%")).when(!showLive, (e) => e.flex_shrink_1().min_w(0)).truncate().text_size(13).text_color(t.foreground).child(s.text))
@@ -607,11 +677,11 @@ export class Chat extends View {
           .when(showLive, (e) => e.child(div().flex_1().w(0).min_w(0).truncate().text_size(12.5).text_color(t.dim).child("· " + [lastTool.verb, lastTool.what].filter(Boolean).join(" "))))
           .when(!showLive, (e) => e.child(div().flex_1()))
           .child(div().flex_none().text_size(12).text_color(t.dim).child(narrow ? "Show" : "Show steps")));
-        if (lastText) body.push(div().w_full().max_w(720).min_w(0).overflow_hidden().text_size(14).line_height(1.6).text_color(t.foreground).child(TextView.markdown("md-" + lastText.id + turn.id, keepAngles(lastText.text)).selectable(true)));
+        if (lastText) body.push(div().w_full().max_w(720).min_w(0).overflow_hidden().text_size(14).line_height(1.6).text_color(t.foreground).child(TextView.markdown("md-" + lastText.id + turn.id, cached("ka", lastText.text, keepAngles)).selectable(true)));
       } else {
         if (s.count > 1 && this.openTurns.has(turn.id)) body.push(h_flex().id("hide-" + turn.id).gap(6).items_center().cursor_pointer().text_size(12).text_color(t.dim).on_click((_e, cx) => { this.openTurns.delete(turn.id); cx.notify(); }).child(svg(ICON("chevron-down")).size(12)).child("Hide steps"));
         turn.items.forEach((it, ii) => {
-          if (it.k === "text") body.push(div().w_full().max_w(720).min_w(0).overflow_hidden().text_size(14).line_height(1.6).text_color(t.foreground).child(TextView.markdown("md-" + turn.id + "-" + ii, keepAngles(it.text)).selectable(true)));
+          if (it.k === "text") body.push(div().w_full().max_w(720).min_w(0).overflow_hidden().text_size(14).line_height(1.6).text_color(t.foreground).child(TextView.markdown("md-" + turn.id + "-" + ii, cached("ka", it.text, keepAngles)).selectable(true)));
           else if (it.k === "tool") body.push(this.toolLine(t, it));
           else if (it.k === "checkpoint") body.push(h_flex().gap(10).items_center().text_size(11.5).text_color(t.dim)
             .child(div().flex_1().h(1).bg(t.border)).child(svg(ICON("rewind")).size(12)).child("Checkpoint" + (it.ts ? " · " + hhmm(it.ts) : ""))
@@ -624,7 +694,7 @@ export class Chat extends View {
     });
     if (this.dialog) body.push(this.dialogCard(t));
     if (st === "working") body.push(h_flex().gap(10).items_center()
-      .child(svg(ICON("spinner")).size(13).text_color(t.working).spin(900))
+      .child(div().size(13).flex_none().flex().items_center().justify_center().child(dot(t.working, 8)))
       .child(div().flex_none().text_size(13.5).text_color(t.muted).child(this.activity?.verb || "Working…"))
       .when(Boolean(this.activity?.parts?.length), (e) => e.child(div().flex_1().min_w(0).truncate().font_family(mono).text_size(12).text_color(t.dim).child(this.activity.parts.join(" · "))))
       .when(!this.activity?.parts?.length, (e) => e.child(div().flex_1())));
@@ -634,7 +704,7 @@ export class Chat extends View {
     const sending = sendingOf(addr);
     if (sending) body.push(v_flex().self_end().max_w("72%").items_end().gap(4)
       .child(div().rounded_tl(14).rounded_tr(14).rounded_bl(14).rounded_br(4).bg(t.raised).py(10).px(14).text_size(14).text_color(t.muted).child(sending.text))
-      .child(h_flex().gap(6).items_center().child(svg(ICON("spinner")).size(11).text_color(t.dim).spin(900))
+      .child(h_flex().gap(6).items_center().child(dot(t.dim, 6))
         .child(div().text_size(11).text_color(t.dim).child(Date.now() - sending.at > 6000 ? "Sending… waiting for the terminal (an unsent draft typed there holds it)" : "Sending…"))));
     if (q.length) {
       const failedN = q.filter((x) => x.failed).length;

@@ -1,7 +1,8 @@
 // Shared by every Chatdeck part: state, data loaders and small UI pieces.
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, spaces, terminals, panes, shared, setShared, exec, hc, home, appHome, run, layout, theme, readTextFile } from "herdr";
+import { agents, spaces, terminals, panes, shared, setShared, exec, hc, home, appHome, run, layout, theme, readTextFile, window } from "herdr";
+import * as fs from "fs/promises";
 
 export const MOD = "mods/chatdeck";
 export const BIN = () => appHome().replace(/\\/g, "/") + "/" + MOD + "/bin";
@@ -494,12 +495,56 @@ export function when(ts) {
 }
 export function hhmm(ts) { const d = new Date(ts); if (isNaN(d)) return ""; let h = d.getHours(); const m = String(d.getMinutes()).padStart(2, "0"); const ap = h >= 12 ? "PM" : "AM"; h = h % 12 || 12; return h + ":" + m + " " + ap; }
 
-// The end of a text file of any size (readTextFile stops at 1 MiB): whole lines, at most maxBytes.
+// The end of a text file of any size (readTextFile stops at 1 MiB): whole lines, at most maxBytes (counted in
+// characters). Read by Herdr itself, off the UI thread: no node process for each read.
 export async function readTail(path, maxBytes = 768 * 1024) {
   try {
-    const r = await exec("node", ["-e", "const fs=require('fs');const p=process.argv[1],n=+process.argv[2];try{const s=fs.statSync(p).size;const fd=fs.openSync(p,'r');const len=Math.min(s,n);const b=Buffer.alloc(len);fs.readSync(fd,b,0,len,s-len);let t=b.toString('utf8');if(len<s)t=t.slice(t.indexOf('\\n')+1);process.stdout.write(t)}catch{}", path, String(maxBytes)]);
-    return r.stdout;
+    const t = await fs.readFile(path, "utf8");
+    return t.length <= maxBytes ? t : t.slice(t.indexOf("\n", t.length - maxBytes) + 1);
   } catch { return null; }
+}
+
+// Whether anyone can see the window: polling that only feeds the screen waits while it's hidden or minimized.
+export const onScreen = () => window()?.visible !== false;
+
+// The teams (chatdeck-data/teams/<id>/team.json), as "team.mjs teams" lists them, read here instead of by a node process.
+export async function listTeams() {
+  const root = DATA() + "/teams";
+  let ents = [];
+  try { ents = await fs.readdir(root, { withFileTypes: true }); } catch { return []; }
+  const ids = ents.filter((e) => e.isDirectory()).map((e) => e.name).sort();
+  const out = [];
+  for (const id of ids) {
+    let info = null;
+    try { const t = await readTextFile(root + "/" + id + "/team.json"); info = t ? JSON.parse(t) : null; } catch {}
+    out.push({ id, name: id, ...(info || {}) });
+  }
+  return out;
+}
+
+// A team's log (log.jsonl), kept per team and read again only for the lines added since: the log only grows, and
+// parsing all of it every few seconds (a large team's is hundreds of KB) was steady work on Herdr's UI thread. Coordination
+// and the sidebar share it. The last 5000 entries are kept.
+const teamLogs = new Map();
+export async function teamLog(id) {
+  if (!id) return [];
+  const path = DATA() + "/teams/" + id + "/log.jsonl";
+  let text = null;
+  try { text = await fs.readFile(path, "utf8"); } catch { text = null; }
+  if (text == null) { teamLogs.delete(id); return []; }
+  let c = teamLogs.get(id);
+  // Rewritten rather than added to (shorter, or the part already read changed): read it all again.
+  if (!c || text.length < c.len || text.slice(Math.max(0, c.len - 64), c.len) !== c.edge) c = { len: 0, edge: "", entries: [] };
+  // Only whole lines: a line still being written is read next time.
+  const upto = text.lastIndexOf("\n") + 1;
+  if (upto > c.len) {
+    const add = [];
+    for (const l of text.slice(c.len, upto).split("\n")) { if (!l) continue; try { add.push(JSON.parse(l)); } catch {} }
+    const entries = add.length ? c.entries.concat(add) : c.entries;
+    c = { len: upto, edge: text.slice(Math.max(0, upto - 64), upto), entries: entries.length > 5000 ? entries.slice(-5000) : entries };
+  }
+  teamLogs.set(id, c);
+  return c.entries;
 }
 // Status word for any terminal, with a pane or not (team members have none).
 export function statusOf(addr) {

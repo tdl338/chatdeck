@@ -3,7 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, TextView } from "gpui-base";
 import { spaces, terminals, theme, run, exec, checking, settings, openOverlay, readTextFile, writeTextFile, setAgentOrder, pickFolder } from "herdr";
-import { S, setS, patchS, convos, currentAddress, openConvo, openCoord, statusColor, statusWord, dot, ago, iconBtn, ICON, viewOf, railFolded, toggleRail, setRailFolded, BIN, DATA, readJson, isCoord, CLAUDE, encodeCwd, transcriptPath, isPast, openPast, btn } from "./common.js";
+import { S, setS, patchS, teamLog, listTeams, onScreen, convos, currentAddress, openConvo, openCoord, statusColor, statusWord, dot, ago, iconBtn, ICON, viewOf, railFolded, toggleRail, setRailFolded, BIN, DATA, readJson, isCoord, CLAUDE, encodeCwd, transcriptPath, isPast, openPast, btn } from "./common.js";
 
 const ROW = 44;
 // The sidebar runs the window's full height under the 37 px header: that's how the other parts learn the height.
@@ -13,6 +13,7 @@ export class Rail extends View {
   init(_p, cx) {
     this.attI = 0;
     this.teams = [];
+    this.watched = {};
     this.last = {};
     this.drag = null;
     if (checking()) return;
@@ -24,9 +25,11 @@ export class Rail extends View {
     this.upd = null; this.updOpen = false; this.updLater = false; this.updBusy = false; this.updMsg = null; this.updChecking = false; this.updCheckMsg = null;
     this.checkUpdate(cx);
     cx.timer.every(3 * 3600 * 1000, (cx) => this.checkUpdate(cx));
-    cx.timer.every(30000, (cx) => this.loadHistory(cx));
+    // Past conversations and team badges are only for the screen: while the window is hidden they wait, and they're
+    // read again the moment it shows (track notices).
+    cx.timer.every(30000, (cx) => { if (onScreen()) this.loadHistory(cx); });
     cx.timer.every(500, (cx) => this.track(cx));
-    cx.timer.every(10000, (cx) => this.loadTeams(cx));
+    cx.timer.every(10000, (cx) => { if (onScreen()) this.loadTeams(cx); });
   }
 
   checkUpdate(cx) {
@@ -45,6 +48,9 @@ export class Rail extends View {
 
   // Counts updates for conversations you're not looking at: each status change is one.
   track(cx) {
+    const vis = onScreen();
+    if (vis && this.hidden) { this.loadTeams(cx); this.loadHistory(cx); }
+    this.hidden = !vis;
     // A conversation started or ended, or the spaces changed (they arrive a moment after the app starts): list the past ones again.
     const key = convos().map((c) => c.address).join(",") + "|" + spaces().map((s) => s.id + ":" + (s.folder || "")).join(",");
     if (key !== this.liveKey) { this.liveKey = key; this.loadHistory(cx); }
@@ -133,11 +139,16 @@ export class Rail extends View {
   async loadTeams(cx) {
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("node", [BIN() + "/team.mjs", "teams"]);
-        const list = JSON.parse(r.stdout || "[]");
+        // Read here, not by node processes (one per team every 10 seconds); a log is read again only for what it gained.
+        const list = await listTeams();
         for (const tm of list) {
-          const log = await exec("node", [BIN() + "/team.mjs", "log", "--json", "--team", tm.id]).catch(() => null);
-          try { tm.log = JSON.parse(log?.stdout || "[]"); } catch { tm.log = []; }
+          tm.log = await teamLog(tm.id);
+          // A team with live members has its watchdog running: checked once per team while Herdr is up ("team watch"
+          // starts one only if none runs). Coordination used to do this for the team it showed, even while hidden.
+          if (!this.watched[tm.id] && terminals().some((x) => x.state === "live" && x.labels?.team === tm.id)) {
+            this.watched[tm.id] = true;
+            exec("node", [BIN() + "/team.mjs", "watch", "--team", tm.id]).catch(() => {});
+          }
         }
         this.teams = list;
       } catch { this.teams = []; }

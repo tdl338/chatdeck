@@ -4,6 +4,17 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+## 0.1.12 (2026-12-08)
+
+Fixes "This view could not be rendered" in team members' chats, and makes Chatdeck lighter on Herdr.
+
+- **Long chats no longer fail to draw.** Herdr stops a render that runs longer than about 50 ms and shows "This view could not be rendered" (or "…re-rendered; showing the last version that worked"). Chatdeck's chat parsed every relayed team message and escaped every message's Markdown again on every frame; for a long team chat that took 13–57 ms, depending on how busy the machine was. That work is now kept per message text, done right after each reload rather than in the draw, and the escaping is one pass instead of a split that Herdr's script engine runs one character at a time. The chat draws its latest 12 turns; "Show earlier" adds more. The same members' chats now draw in about 3–15 ms.
+- **Steps after a compaction fold on their own.** The steps that come before the next message after each compaction all had the same id, so "Show steps" on one opened all of them (team members are compacted often).
+- **No spinners.** Any animation redraws the whole Herdr window about 30 times a second, and the chat showed up to three spinners while an agent worked. A still dot stands in; the "Working… 2m 7s" line still updates.
+- **Nothing is polled that nobody sees.** Coordination read its team every 3 seconds even behind a chat; it now reads only while shown, and at once when shown again. The chat, the sidebar's past conversations and team badges, and the status bar wait while the window is hidden. The status bar redraws only when what it shows changes.
+- **Far fewer node processes.** Team lists, team logs and file tails are read by Herdr itself instead of a node process each time, and a team's log is parsed only for the lines added since the last read. Chatdeck's UI started about 63 helper processes in 45 seconds; it now starts about 14. Herdr's own CPU went from about 9% to 5% of a core in the same conditions.
+- The sidebar checks once that every team with live members has its watchdog running (Coordination did this only for the team it showed).
+
 ## 0.1.11 (2026-12-07)
 
 Fixes for team members stalling while they wait on each other. On one day one team lost more than four hours this way, and each stall ended only when the person asked the lead what was going on.

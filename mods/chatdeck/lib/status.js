@@ -4,7 +4,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, spaces, openOverlay, checking, agents, settings } from "herdr";
-import { S, currentAddress, bridge, frugal, effortName, fmtTokens, isCoord, span, isPast, latestLimits, liveLimits } from "./common.js";
+import { S, onScreen, currentAddress, bridge, frugal, effortName, fmtTokens, isCoord, span, isPast, latestLimits, liveLimits } from "./common.js";
 
 export async function loadStatus(addr) {
   let b = await bridge(addr);
@@ -105,9 +105,18 @@ export class Status extends View {
   init(_p, cx) {
     this.data = null;
     if (checking()) return;
-    const load = (cx) => cx.spawn(async (cx) => { this.addr = currentAddress(); this.data = isPast(this.addr) ? null : await loadStatus(this.addr); cx.notify(); });
+    // Redrawn only when what it shows changed: a mod's redraw redraws the whole window, and this ran every 3 seconds.
+    const load = (cx) => cx.spawn(async (cx) => {
+      const addr = currentAddress();
+      const data = isPast(addr) ? null : await loadStatus(addr);
+      // The minute too: the bar counts down to the usage limits' reset.
+      const key = JSON.stringify(data) + "|" + Math.floor(Date.now() / 60000);
+      if (addr === this.addr && key === this.key) return;
+      this.addr = addr; this.data = data; this.key = key;
+      cx.notify();
+    });
     load(cx);
-    cx.timer.every(3000, load);
+    cx.timer.every(3000, (cx) => { if (onScreen()) load(cx); });
     cx.timer.every(250, (cx) => { if (currentAddress() !== this.addr) load(cx); });
   }
   render() {

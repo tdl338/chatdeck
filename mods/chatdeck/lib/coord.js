@@ -4,7 +4,7 @@
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, terminals, spaces, exec, readTextFile, checking, hc, run, settings, pickFolder } from "herdr";
-import { S, setS, patchS, readTail, currentConvo, BIN, DATA, statusColor, statusWord, dot, btn, iconBtn, ICON, send, mono, hhmm, railFolded, span, openConvo } from "./common.js";
+import { S, setS, patchS, teamLog, listTeams, isCoord, onScreen, currentConvo, BIN, DATA, statusColor, statusWord, dot, btn, iconBtn, ICON, send, mono, hhmm, railFolded, span, openConvo } from "./common.js";
 
 // Narrower than this (logical px) and Coordination shows one thing at a time: the team, a member's chat, or the log.
 const NARROW = 720;
@@ -50,7 +50,12 @@ export class Coord extends View {
     this.msgIn.on("submit", (_e, cx) => this.sendMsg(cx));
     if (checking()) return;
     this.load(cx);
-    cx.timer.every(3000, (cx) => this.load(cx));
+    // Everything Coordination reads is for its screen: while it's behind a chat, or the window is hidden, it waits,
+    // and it reads at once when shown again. (Each read used to start node processes every 3 seconds regardless.)
+    cx.timer.every(1000, (cx) => {
+      if (!isCoord() || !onScreen()) { this.away = true; return; }
+      if (this.away || Date.now() - (this.loadedAt || 0) >= 3000) { this.away = false; this.load(cx); }
+    });
   }
 
   teamId() { const id = S("team", null); return this.teams.find((x) => x.id === id) ? id : this.teams[0]?.id ?? null; }
@@ -58,13 +63,13 @@ export class Coord extends View {
   load(cx) {
     if (this.loading) return;
     this.loading = true;
+    this.loadedAt = Date.now();
     cx.spawn(async (cx) => {
       try {
-        this.teams = JSON.parse((await exec("node", [BIN() + "/team.mjs", "teams"])).stdout || "[]");
+        this.teams = await listTeams();
         const id = this.teamId();
         if (id) {
-          const raw = await readTail(DATA() + "/teams/" + id + "/log.jsonl");
-          this.log = (raw || "").split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+          this.log = await teamLog(id);
           const rj = async (f, d) => { const s = await readTextFile(DATA() + "/teams/" + id + "/" + f).catch(() => null); try { return s ? JSON.parse(s) : d; } catch { return d; } };
           this.board = await rj("board.json", { tasks: [] });
           this.requests = (await rj("requests.json", [])).filter((r) => r.status === "open");
