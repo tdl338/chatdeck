@@ -20,7 +20,7 @@ export function codeStamp(files) {
 }
 export const watchdogCode = () => codeStamp(['watchdog.mjs', 'teamkit.mjs'])
 // Everything the helper (helper.mjs) loads: when any of it changes, the helper starts again on the new code.
-export const HELPER_FILES = ['helper.mjs', 'helperjobs.mjs', 'helperworker.mjs', 'helperhooks.mjs', 'teamkit.mjs', 'transcript.mjs', 'history.mjs', 'running.mjs', 'taskgate.mjs', 'statusline.mjs']
+export const HELPER_FILES = ['helper.mjs', 'helperjobs.mjs', 'helperworker.mjs', 'helperhooks.mjs', 'teamkit.mjs', 'transcript.mjs', 'unhandled.mjs', 'history.mjs', 'running.mjs', 'taskgate.mjs', 'statusline.mjs']
 export const helperCode = () => codeStamp(HELPER_FILES)
 
 export function hc(args) {

@@ -1,0 +1,128 @@
+{
+ "id": "heal",
+ "title": "Self-heal",
+ "status": "heal/status.json",
+ "stale_after_s": 40,
+ "run": [
+  "node",
+  "{mod}/bin/heal.mjs",
+  "daemon"
+ ],
+ "terminal": "chatdeck-heal",
+ "code_file": "{mod}/bin/heal.mjs",
+ "chip": {
+  "label": "Self-heal",
+  "value": "todo",
+  "format": "{value} to review"
+ },
+ "state": [
+  {
+   "when": "tests_failing > 0",
+   "is": "bad"
+  },
+  {
+   "when": "failed_recent",
+   "is": "warn"
+  },
+  {
+   "when": "todo > 0",
+   "is": "warn"
+  },
+  {
+   "when": "!auto",
+   "is": "dry-run"
+  }
+ ],
+ "sections": [
+  {
+   "type": "chart",
+   "title": "Caught, last 24 hours",
+   "history": "hours",
+   "min": 0,
+   "max": 100,
+   "headline": {
+    "value": "caught_24h",
+    "format": "{value}",
+    "label": "sightings today"
+   },
+   "caption": "{summary}"
+  },
+  {
+   "type": "text",
+   "text": "{mode_line}"
+  },
+  {
+   "type": "events",
+   "title": "Caught",
+   "list": "items",
+   "limit": 3,
+   "popover_limit": 2,
+   "time": "t",
+   "tone": "tone",
+   "title_text": "{title}",
+   "value": "{value}",
+   "empty": "Nothing caught yet",
+   "side": "right"
+  },
+  {
+   "type": "events",
+   "title": "Branches",
+   "list": "branches",
+   "limit": 3,
+   "popover_limit": 2,
+   "time": "t",
+   "tone": "tone",
+   "title_text": "{name}",
+   "detail": "{detail}",
+   "value": "{value}",
+   "empty": "No open branches",
+   "side": "right"
+  },
+  {
+   "type": "text",
+   "text": "{note}",
+   "when": "has_note",
+   "side": "right"
+  }
+ ],
+ "actions": [
+  {
+   "label": "Fix next now",
+   "when": "open > 0 && !busy",
+   "run": [
+    "node",
+    "{mod}/bin/heal.mjs",
+    "now"
+   ]
+  },
+  {
+   "label": "Pause auto-heal",
+   "when": "auto",
+   "run": [
+    "node",
+    "{mod}/bin/heal.mjs",
+    "pause"
+   ]
+  },
+  {
+   "label": "Resume auto-heal",
+   "when": "!auto",
+   "run": [
+    "node",
+    "{mod}/bin/heal.mjs",
+    "resume"
+   ]
+  },
+  {
+   "label": "Dismiss open items",
+   "when": "open > 0",
+   "run": [
+    "node",
+    "{mod}/bin/heal.mjs",
+    "dismiss",
+    "--all"
+   ]
+  }
+ ],
+ "wide": true
+}

@@ -21,6 +21,10 @@
 //   team decisions                    every recorded decision
 //   team forward <to> [--from <member>] ["<note>"]  pass on, unchanged, the latest message from <member> that reached you (without --from: the latest one meant for <to>)
 //   team stop <name>                  end a member (workers otherwise stay for the next task)
+//   team micro [list | run <id> <n>]  start Chatdeck's micro tools (memory guard, ...) if they aren't running; list them; run a manifest action
+//   team unhandled [--json | --clear]  what Chatdeck met and didn't recognise or handle, so it can be fixed (a tool, an agent state, a prompt it couldn't read, a bad manifest)
+//   team heal [status|now|pause|resume|dismiss|reopen|set|clean]  self-heal: fixes for what `team unhandled` shows, on heal/* branches for you to review (bin/heal.mjs)
+//   team memguard set <key=value>     change a memory guard setting, e.g. dry_run=true or caps_gb.java=6
 //   team resume [<name>...] [--dry]   bring ended members back into their own conversations
 //                                     (after Herdr restarts, or "Stop team"); members ended
 //                                     with "team stop" and short-lived helpers stay ended
@@ -51,9 +55,11 @@
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, renameSync, statSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
-import { homedir } from 'node:os'
+import { homedir, loadavg, cpus } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { runningOf } from './running.mjs'
+import { validateManifest, expand, expandRun, supportedHere } from './toolkit.mjs'
+import { unhandled, entries as unhandledEntries, summarize as unhandledSummary, clear as unhandledClear, logFile as unhandledFile } from './unhandled.mjs'
 import { watchdogCode, helperCode, readJson, heldReportsOf, addHeldReport, takeHeldReports, isRoutineReport, REPORT_HOLD_MS, requestsOf, addRequest, closeRequest, usage, addHold, holdsOf, updateHold, addFyi, takeFyis, fyiBlock, addQuestion, questionsOf, updateQuestion, boardOf, addTask, changeTask, nextTaskFor, byRank, orderTasks, STATUSES, proposeRules, appliedRules, setRules, settingsPathOf } from './teamkit.mjs'
 import { ask, jevOn, readChoice, readScore, EFFORT_RUBRIC, MODEL_CRITERIA } from './jev.mjs'
 
@@ -476,6 +482,7 @@ function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive
 const WATCH_NAME = 'chatdeck-watch'
 function ensureWatchdog(id) {
   if (!id || process.env.CHATDECK_NO_WATCHDOG) return null
+  try { ensureTools() } catch {}
   const ls = hcJson(['ls']) || { terminals: [] }
   const live = (ls.terminals || []).filter((t) => t.state === 'live')
   const gone = (address) => { for (let i = 0; i < 20 && (() => { const y = hcJson(['get', address]); const z = y && (y.terminal || y); return z && z.state === 'live' })(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250) }
@@ -518,6 +525,77 @@ function ensureHelper() {
   }
   const r = hc(['run', '--bg', '--name', HELPER_NAME, '--no-parent', '--outlive-parent', '--no-notify', '--label', 'chatdeck.helper=1', '--cwd', HOME, '--json', '--', 'node', join(HOME, 'mods', 'chatdeck', 'bin', 'helper.mjs')])
   try { const j = JSON.parse(r.stdout); return j.address || (j.terminal && j.terminal.address) } catch { return null }
+}
+// Tools (tools/README.md): small programs that watch something and write a status file, shown by Chatdeck as chips, cards and the
+// hub. The first is memguard. Each tool's manifest (tools/<id>/tool.json in the mod, or chatdeck-data/tools/<id>/ for your own) says
+// how to start it; Chatdeck starts it as a terminal, restarts it when it stops, goes silent or runs old code, and quietly leaves it
+// out where it doesn't apply (another OS, no python3). Started by the mod, by "team micro", and by every team command that runs a
+// team (so a tool is up before members resume). CHATDECK_NO_TOOLS=1 turns all off; CHATDECK_NO_<ID>=1 turns one off.
+const MOD_DIR = join(HOME, 'mods', 'chatdeck')
+const DATA_DIR = join(HOME, 'chatdeck-data')
+function toolManifests() {
+  const found = new Map(), problems = []
+  for (const dir of [join(MOD_DIR, 'tools'), join(DATA_DIR, 'tools')]) {
+    let ids = []
+    try { ids = readdirSync(dir) } catch { continue }
+    for (const id of ids) {
+      const file = join(dir, id, 'tool.json')
+      let m
+      try { m = JSON.parse(readFileSync(file, 'utf8')) } catch (e) { if (existsSync(file)) problems.push(file + ': ' + e.message); continue }
+      const v = validateManifest(m, file)
+      if (!v.ok) { problems.push(...v.errors); continue }
+      if (m.id !== id) { problems.push(file + ': id must be the folder name'); continue }
+      if ((m.run || []).some((x) => /(^|[\\/])\.\.([\\/]|$)/.test(x)) || /(^|[\\/])\.\.([\\/]|$)/.test(m.code_file || '')) { problems.push(file + ': run and code_file may not contain ..'); continue }
+      found.set(m.id, { m, dir: join(dir, id) }) // your own tool replaces the shipped one with the same id
+    }
+  }
+  for (const p of problems) unhandled('tool-manifest', p.split(': ')[0].slice(-80), { problem: p.split(': ').slice(1).join(': ') })
+  return { tools: [...found.values()], problems }
+}
+// A command on the PATH that will actually run. Apple's /usr/bin/python3 is a stub that opens an install dialog when the Command Line
+// Tools are missing: don't touch it then.
+function resolveCmd(cmd) {
+  if (cmd.includes('/')) return existsSync(cmd) ? cmd : null
+  const w = spawnSync('which', [cmd], { encoding: 'utf8' })
+  const p = w.status === 0 ? w.stdout.trim() : ''
+  if (!p) return null
+  if (p === '/usr/bin/python3' && spawnSync('xcode-select', ['-p']).status !== 0) return null
+  if (/python3?$/.test(p) && spawnSync(p, ['-c', 'pass'], { timeout: 8000 }).status !== 0) return null
+  return p
+}
+function ensureTool({ m, dir }, ls) {
+  const off = process.env.CHATDECK_NO_TOOLS || process.env['CHATDECK_NO_' + m.id.toUpperCase().replace(/-/g, '_')]
+  if (off) return { tool: m.id, running: null, why: 'off' }
+  if (!supportedHere(m, process.platform)) return { tool: m.id, running: null, why: 'unsupported' }
+  if (!m.run) return { tool: m.id, running: null, why: 'external' }
+  const vars = { mod: MOD_DIR, tool: dir }
+  const name = m.terminal || 'chatdeck-' + m.id
+  let code = 0
+  if (m.code_file) { try { code = Math.round(statSync(expand(m.code_file, vars)).mtimeMs) } catch { return { tool: m.id, running: null, why: 'unsupported' } } }
+  // This runs on nearly every team command: when the tool is already up and healthy, nothing else (no which, no python) is run.
+  const cur = (ls.terminals || []).find((t) => t.name === name && t.state === 'live')
+  if (cur) {
+    const S = readJson(join(DATA_DIR, m.status), {})
+    const g = hcJson(['get', cur.address]), x = g && (g.terminal || g)
+    const young = x && x.created_ms && Date.now() - x.created_ms < 60000
+    const old = code && S.code && Math.abs(S.code - code) > 2 && Date.now() - code > 60000          // running code that has since changed
+    const silent = S.at && Date.now() / 1000 - S.at > Math.max(30, 2 * (m.stale_after_s || 15))      // alive but no longer writing its status
+    if (young || (!old && !silent)) return { tool: m.id, running: cur.address }
+    hc(['kill', cur.address])
+    for (let i = 0; i < 20 && (() => { const y = hcJson(['get', cur.address]); const z = y && (y.terminal || y); return z && z.state === 'live' })(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250)
+    hc(['rm', cur.address])
+  }
+  const argv = expandRun(m.run, vars)
+  const cmd = resolveCmd(argv[0])
+  if (!cmd) return { tool: m.id, running: null, why: 'unsupported' }
+  // A terminal name is unique among live ones: if another team command started it a moment ago, this start is refused, which is fine.
+  const r = hc(['run', '--bg', '--name', name, '--no-parent', '--outlive-parent', '--no-notify', '--label', 'chatdeck.tool=' + m.id, '--cwd', HOME, '--json', '--', cmd, ...argv.slice(1)])
+  try { const j = JSON.parse(r.stdout); return { tool: m.id, running: j.address || (j.terminal && j.terminal.address) || null } } catch { return { tool: m.id, running: null, why: 'failed' } }
+}
+function ensureTools() {
+  const { tools, problems } = toolManifests()
+  const ls = tools.length ? hcJson(['ls']) || { terminals: [] } : { terminals: [] }
+  return { tools: tools.map((t) => { try { return ensureTool(t, ls) } catch (e) { return { tool: t.m.id, running: null, why: 'failed' } } }), problems }
 }
 // The transcripts of everyone the team has run (for proposing permission rules).
 function teamTranscripts(id) {
@@ -598,6 +676,53 @@ async function main() {
   if (!cmd || cmd === 'help' || cmd === '--help') { out(readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); return }
   // team helper: start Chatdeck's helper if it isn't running (no team needed).
   if (cmd === 'helper') { out({ helper: ensureHelper() }); return }
+  // team micro            start the micro tools that aren't running (macOS-only ones are skipped elsewhere)
+  // team micro list       every micro tool found, and anything wrong with a manifest
+  // team micro run <id> <n>  run action n of that tool's manifest (what its button does)
+  // (not "team tools": that one sets a member's tool kit.)
+  if (cmd === 'micro') {
+    if (argv[0] === 'list') { const { tools, problems } = toolManifests(); out({ tools: tools.map((t) => ({ id: t.m.id, title: t.m.title, dir: t.dir })), problems }); return }
+    if (argv[0] === 'run') {
+      const ent = toolManifests().tools.find((t) => t.m.id === argv[1])
+      const n = Number(argv[2]), act = ent && Number.isInteger(n) ? (ent.m.actions || [])[n] : null
+      if (!act) fail('no such tool action: ' + argv.slice(1, 3).join(' '))
+      const vars = { mod: MOD_DIR, tool: ent.dir }, run = expandRun(act.run, vars), cmd0 = resolveCmd(run[0])
+      if (!cmd0) fail('cannot run ' + run[0] + ' here')
+      const r = spawnSync(cmd0, run.slice(1), { encoding: 'utf8', timeout: 60000, cwd: ent.dir })
+      out({ ok: r.status === 0, output: ((r.stdout || '') + (r.stderr || '')).trim().slice(0, 400) }); return
+    }
+    out(ensureTools()); return
+  }
+  // team unhandled            what Chatdeck met and didn't recognise or handle (a tool, a state, a prompt, a manifest), newest first
+  // team unhandled --json     the same as data;  --clear  empties the log;  add <kind> <key> [<json>]  records one (the mod does this)
+  if (cmd === 'unhandled') {
+    if (argv[0] === 'add') {
+      let detail = {}
+      try { detail = argv[3] ? JSON.parse(argv[3]) : {} } catch {}
+      out({ written: unhandled(argv[1] || '', argv[2] || '', detail) }); return
+    }
+    if (argv.includes('--clear')) { out({ cleared: unhandledClear() }); return }
+    const rows = unhandledSummary(unhandledEntries())
+    if (argv.includes('--json')) { out(rows); return }
+    if (!rows.length) { out('Nothing unrecognised or unhandled has been logged (' + unhandledFile() + ').'); return }
+    out(rows.map((r) => r.kind.padEnd(18) + String(r.key).slice(0, 40).padEnd(42) + String(r.count).padStart(4) + '  ' + r.last.replace('T', ' ').slice(0, 16) + '  v' + r.versions.join(',') + '\n    ' + JSON.stringify(r.detail).slice(0, 200)).join('\n') + '\n\n' + rows.length + ' distinct, newest first. ' + unhandledFile()); return
+  }
+  // team heal ...: bin/heal.mjs does the work (the daemon is a micro tool, tools/heal).
+  if (cmd === 'heal') {
+    const r = spawnSync(process.execPath, [join(MOD_DIR, 'bin', 'heal.mjs'), ...(argv.length ? argv : ['status'])], { encoding: 'utf8', timeout: 120000 })
+    out((r.stdout || '') + (r.stderr || '')); if (r.status) process.exitCode = r.status; return
+  }
+  // team memguard [set key=value]: kept from 0.1.16's first draft; it is "team micro" for the memory guard.
+  if (cmd === 'memguard') {
+    if (argv[0] === 'set' && argv[1]) {
+      const py = resolveCmd('python3')
+      if (!py) fail('the memory guard needs macOS and python3')
+      const r = spawnSync(py, [join(MOD_DIR, 'bin', 'memguard.py'), '--set', argv[1]], { encoding: 'utf8' })
+      if (r.status !== 0) fail((r.stderr || r.stdout || 'could not change the setting').trim())
+      out({ ok: true, note: r.stdout.trim() }); return
+    }
+    out(ensureTools()); return
+  }
   if (cmd === 'teams') {
     let ids = []
     try { ids = readdirSync(ROOT) } catch {}
@@ -1138,6 +1263,7 @@ async function main() {
   // Bring ended members back, each into its own conversation, attached to the (live or resumed) lead.
   if (cmd === 'resume') {
     const dry = has('--dry')
+    if (!dry) { try { ensureTools() } catch {} }   // tools are up before members start work again
     const reason = flag('--reason')
     // --old-lead: end a lead that was started fresh and bring back the previous lead's conversation instead.
     const oldLead = has('--old-lead')
@@ -1173,22 +1299,35 @@ async function main() {
     let lead = leadNow ? leadNow.address : null
     const workers = plan.filter((p) => p.role !== 'lead').map((p) => p.name)
     const resumed = []
+    // Members resumed together all start builds at once, which can exhaust memory. After each one: wait CHATDECK_RESUME_GAP_S (20),
+    // then until the load and memory recover for up to CHATDECK_RESUME_MAX_WAIT_S (40) more, all within CHATDECK_RESUME_BUDGET_S
+    // (200, under the 300 s the Resume button allows). CHATDECK_RESUME_GAP_S=0 turns the stagger off.
+    const gapS = Number(process.env.CHATDECK_RESUME_GAP_S ?? 20), maxWaitS = Number(process.env.CHATDECK_RESUME_MAX_WAIT_S ?? 40), budgetS = Number(process.env.CHATDECK_RESUME_BUDGET_S ?? 200)
+    let spentS = 0
+    const napS = (s) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.round(s * 1000)); spentS += s }
+    const memLevel = () => { if (process.platform !== 'darwin') return 100; const r = spawnSync('sysctl', ['-n', 'kern.memorystatus_level'], { encoding: 'utf8' }); const n = parseInt(r.stdout, 10); return Number.isFinite(n) ? n : 100 }
+    const settle = () => {
+      if (!(gapS > 0) || spentS >= budgetS) return
+      napS(Math.min(gapS, budgetS - spentS))
+      for (let w = 0; w < maxWaitS && spentS < budgetS && (loadavg()[0] > 0.7 * cpus().length || memLevel() < 35); w += 3) napS(3)
+    }
     for (const p of plan) {
       const isLead = p.role === 'lead'
       const note = reason === 'plugins'
         ? 'Chatdeck restarted you in this same conversation to pick up updated plugins. Nothing else changed: carry on where you left off.'
         : isLead && reason !== 'kit'
-        ? 'Herdr restarted and the team was resumed. You are the lead again' + (workers.length ? '; these members are back in their own conversations: ' + workers.join(', ') : '') + '. Check where each one stands with "team ls" and carry on with the plan.'
+        ? 'Herdr restarted and the team was resumed. You are the lead again' + (workers.length ? '; these members are back in their own conversations: ' + workers.join(', ') : '') + '. Check where each one stands with "team ls" and carry on with the plan. The members were told to hold off on builds, tests, installs and containers until you hand them work: assign the heavy jobs one at a time.'
         : reason === 'kit'
           ? 'Chatdeck restarted you in this same conversation with a different tool kit (' + (kitsOf(teamId)[p.name] || 'all') + '). Carry on where you left off. If you need a tool you no longer have, ask the lead with team report.'
           : reason === 'gate'
           ? 'Chatdeck restarted you in this same conversation so the team\'s task-board rule applies to you. From now on you can only work on a board task you have taken: "team task take <id>" for one assigned to you, or "team task next" for the next open one. Without one you can still read and use team commands; ask the lead for a task with team report. Your lead is ' + (lead || 'not running') + '. If you were in the middle of something, make sure it is your task on the board, then carry on.'
-          : 'Herdr restarted and you were resumed in this conversation. Your lead is now ' + (lead || 'not running yet') + '. Carry on where you left off: finish what you were doing, then report with "team report". ' + LONG_NOTE
+          : 'Herdr restarted and you were resumed in this conversation. Your lead is now ' + (lead || 'not running yet') + '. You may keep doing light work (reading, editing), but do NOT start builds, test suites, installs or containers yet: every member was restarted at the same time and the machine can run out of memory. Report with "team report" and wait for your lead to hand you the heavy work. ' + LONG_NOTE
       const s = spawnClaude({ id: teamId, name: p.name, role: p.role, life: isLead ? undefined : p.life, model: p.model, effort: p.effort, prompt: note, cwd: p.cwd, outlive: true, parent: isLead ? undefined : lead || undefined, picked: p.picked, resume: p.sid, task: isLead ? undefined : p.task })
       if (!s.ok) { skipped.push({ name: p.name, why: s.raw.stderr.trim().slice(0, 200) }); continue }
       if (isLead) { lead = s.address; info.lead = s.address; writeFileSync(join(dirOf(teamId), 'team.json'), JSON.stringify(info, null, 2)) }
       log(teamId, { kind: 'resume', from: myName, to: p.name, address: s.address, role: p.role, life: p.life, model: p.model, effort: p.effort, text: 'resumed its conversation' })
       resumed.push({ name: p.name, address: s.address })
+      if (p !== plan[plan.length - 1]) settle()
     }
     // A lead that was already running hears who came back.
     ensureWatchdog(teamId)

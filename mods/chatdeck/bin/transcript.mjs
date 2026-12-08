@@ -11,6 +11,7 @@
 // since (the log is only ever added to). With --have <size>, the size the caller's copy was made at, it
 // prints { same: true } when nothing was added.
 import { openSync, readSync, closeSync, fstatSync, readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, statSync, unlinkSync, realpathSync } from 'node:fs'
+import { unhandled } from './unhandled.mjs'
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -58,7 +59,10 @@ function describe(name, input = {}) {
     case 'TodoWrite': return { verb: 'Updated the plan', what: '', icon: 'plan' }
     case 'AskUserQuestion': return { verb: 'Asked you', what: clip(String((i.questions && i.questions[0] && i.questions[0].question) || ''), 80), icon: 'ask' }
     case 'REPL': return { verb: 'Ran a script', what: clip(String(i.description || ''), 70), icon: 'run' }
-    default: return { verb: name.replace(/^mcp__/, '').replace(/__/g, ' · '), what: '', icon: 'tool' }
+    default:
+      // MCP tools are expected to be unknown; anything else is a Claude Code tool Chatdeck has no label for yet.
+      if (!String(name).startsWith('mcp__')) unhandled('tool-unknown', name, { inputKeys: Object.keys(i).slice(0, 8) })
+      return { verb: name.replace(/^mcp__/, '').replace(/__/g, ' · '), what: '', icon: 'tool' }
   }
 }
 
@@ -110,7 +114,10 @@ for (const it of st.items) if (it.k === 'tool' && it.result === null) byTool.set
 const m = st.meta
 // u: the change number of an item's latest version (added, or later given its result or summary).
 const add = (it) => { it.u = ++st.ver; st.items.push(it); st.total++ }
+const KNOWN_RECORDS = new Set(['ai-title', 'system', 'file-history-snapshot', 'attachment', 'user', 'assistant'])
+const KNOWN_BLOCKS = new Set(['text', 'tool_use', 'tool_result', 'thinking', 'redacted_thinking', 'image'])
 function feed(o) {
+  if (o.type && !KNOWN_RECORDS.has(o.type)) unhandled('transcript-record', o.type, { subtype: o.subtype, keys: Object.keys(o).slice(0, 10) })
   if (o.sessionId) m.session = o.sessionId
   if (o.cwd) m.cwd = o.cwd
   if (o.gitBranch) m.branch = o.gitBranch
@@ -159,6 +166,7 @@ function feed(o) {
   if (o.type === 'assistant' && o.message && Array.isArray(o.message.content)) {
     if (o.message.model && !o.message.model.startsWith('<')) m.model = o.message.model
     for (const c of o.message.content) {
+      if (c.type && !KNOWN_BLOCKS.has(c.type)) unhandled('transcript-block', c.type, { keys: Object.keys(c).slice(0, 10) })
       if (c.type === 'text' && c.text && c.text.trim()) add({ k: 'text', id: o.uuid, ts: o.timestamp, text: clip(c.text.trim(), 12000) })
       else if (c.type === 'tool_use') {
         if (SKIP.has(c.name)) continue

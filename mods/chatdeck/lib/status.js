@@ -4,6 +4,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, spaces, openOverlay, checking, agents, settings } from "herdr";
+import { toolList, hasToolsRow, openHub } from "./tools.js";
 import { S, onScreen, currentAddress, bridge, frugal, effortName, fmtTokens, isCoord, span, isPast, latestLimits, liveLimits } from "./common.js";
 
 export async function loadStatus(addr, cx = null) {
@@ -56,6 +57,11 @@ export function statusPieces(addr, data) {
   const rl = b?.rate_limits;
   if (rl?.five_hour?.used_percentage != null) { const pct = Math.round(rl.five_hour.used_percentage) + "%"; right.push({ id: "session", keep: 7, label: "5h", short: pct, text: pct + (rl.five_hour.resets_at ? " · resets " + resetIn(rl.five_hour.resets_at) : "") }); }
   if (rl?.seven_day?.used_percentage != null) right.push({ id: "weekly", keep: 5, label: "week", text: Math.round(rl.seven_day.used_percentage) + "%" });
+  // A layout from before the tools bar has no row for it: show the worst tool here instead, opening the hub.
+  if (!hasToolsRow()) {
+    const live = toolList().filter((v) => v.state !== "off" && v.chip);
+    if (live.length) right.push({ id: "tools", keep: 6, label: live[0].chip.label.toLowerCase(), text: live[0].chip.value + (live.length > 1 ? " +" + (live.length - 1) : ""), short: live[0].chip.value, color: live[0].state === "bad" ? "bad" : live[0].state === "warn" || live[0].state === "stale" ? "warn" : null });
+  }
   return { top, left, right };
 }
 
@@ -69,13 +75,14 @@ export function statusBar(t, addr, data, opts = {}) {
     P.left = kept.filter((s) => P.left.some((x) => x.id === s.id));
     P.right = kept.filter((s) => P.right.some((x) => x.id === s.id));
   }
-  const C = { frugal: "#5eead4", model: "#93c5fd", branch: "#d8b4fe", muted: t.muted };
+  const C = { frugal: "#5eead4", model: "#93c5fd", branch: "#d8b4fe", muted: t.muted, warn: "#fbbf24", bad: "#f87171" };
   const HEIGHT = { frugal: 520, effort: 420, fagents: 330, model: 270, context: 262, compact: 262, branch: 200, outputs: 215, session: 258, weekly: 258 };
   const seg = (s, i) => {
     const el = h_flex().id("sb-" + s.id + "-" + i).flex_none().h(22).px(6).mx(-6).gap(6).items_center().rounded(5).cursor_pointer().hover((h) => h.bg(t.hover))
       // The popup opens above the bar, lined up with the piece clicked, so it never covers it.
       .on_mouse_down("left", (ev) => { at = ev.bounds ? { x: ev.bounds.x, y: ev.bounds.y } : ev.position ? { x: ev.position.x - 20, y: ev.position.y - 12 } : null; })
       .on_click(() => {
+        if (s.id === "tools") { openHub(); return; }
         const z = Number(settings().zoom) || 1;
         const height = HEIGHT[s.id] ?? 320;
         const spec = { mod: "chatdeck", props: { part: "pop", kind: s.id, addr }, kind: "popup", width: 340, height };

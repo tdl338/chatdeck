@@ -4,7 +4,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, TextareaState, Textarea, ScrollHandle, TextView } from "gpui-base";
 import { theme, props, agents, spaces, terminals, hc, run, checking, pickFiles, window, notify, settings, closeOverlay, watchFolder } from "herdr";
 import { sendMessage, sendingOf, isPast, pastOf, resumePast, parseSuggestion, parseActivity, parseRelay } from "./common.js";
-import { S, setS, patchS, currentAddress, convos, isCoord, viewOf, transcriptPath, transcript, bridge, verdicts, send, keysTo, interrupt, screen, parseDialog, answerDialog, setView, openConvo,
+import { S, setS, patchS, currentAddress, convos, isCoord, viewOf, transcriptPath, transcript, bridge, verdicts, send, keysTo, interrupt, screen, parseDialog, rawDialog, recordDialogMiss, noteStatus, answerDialog, setView, openConvo,
   statusColor, statusWord, btn, iconBtn, ICON, effortName, mono, hhmm, isClaudeTerm, nameOf, digestFloats, dot, onScreen } from "./common.js";
 
 // Markdown drops anything shaped like an HTML tag, so placeholders such as "<answer>" or "<title>" in agents' and team
@@ -125,6 +125,7 @@ export class Chat extends View {
     if (c) return c.status;
     const tm = terminals().find((x) => x.address === this.addr && x.state === "live");
     const w = typeof tm?.status === "string" ? tm.status : tm?.status?.state;
+    noteStatus(w);
     return w === "error" ? "blocked" : ["working", "blocked", "done", "idle"].includes(w) ? w : null;
   }
 
@@ -184,9 +185,16 @@ export class Chat extends View {
       this.readingAct = true; this.actAt = Date.now();
       cx.spawn(async (cx) => { const a = parseActivity(await screen(addr)); this.readingAct = false; if (addr === this.addr && JSON.stringify(a) !== JSON.stringify(this.activity)) { this.activity = a; cx.notify(); } });
     } else if (st !== "working" && this.activity) { this.activity = null; cx.notify(); }
-    if (st === "blocked" && !this.readingScreen) {
-      this.readingScreen = true;
-      cx.spawn(async (cx) => { this.dialog = parseDialog(await screen(addr)); this.readingScreen = false; cx.notify(); });
+    if (st === "blocked" && !this.readingScreen && Date.now() - (this.dlgAt || 0) > 800) {
+      this.readingScreen = true; this.dlgAt = Date.now();
+      cx.spawn(async (cx) => {
+        const text = await screen(addr);
+        let d = parseDialog(text);
+        // A prompt the parser can't read still shows the terminal's text (never just "waiting for you"), and is saved once for fixing the parser.
+        if (!d) { d = rawDialog(text); const k = addr + ":" + (d ? d.question : ""); if (d && this.missKey !== k) { this.missKey = k; recordDialogMiss(addr, text, d.question); } }
+        this.readingScreen = false;
+        if (addr === this.addr && JSON.stringify(d) !== JSON.stringify(this.dialog)) { this.dialog = d; cx.notify(); }
+      });
     } else if (st !== "blocked" && this.dialog) { this.dialog = null; cx.notify(); }
   }
 
@@ -540,7 +548,11 @@ export class Chat extends View {
       .when(Boolean(d.context), (e) => e.child(v_flex().id("dlg-ctx").max_h(260).overflow_y_scroll().py(8).px(10).rounded(8).border(1).border_color(t.border).bg(t.background)
         .font_family(mono).text_size(12).line_height(1.5).text_color(t.muted)
         .children(String(d.context).split("\n").map((l) => div().min_h(18).child(l || " ")))))
-      .child(h_flex().flex_wrap().gap(8).children(d.options.map((o, i) => btn(t, "dlg-" + (o.key ?? "s" + o.steps), o.label, (_e, cx) => { answerDialog(this.addr, o); this.dialog = null; cx.notify(); }, i === 0 ? "amber" : "plain"))));
+      .when(Boolean(d.raw), (e) => e.child(div().text_size(11.5).text_color(t.dim).child("Chatdeck couldn't read this prompt, so this is the terminal's text.")))
+      .child(h_flex().flex_wrap().gap(8).children(d.raw ? [
+        btn(t, "dlg-term", "Open terminal", () => setView(this.addr, "terminal"), "amber"),
+        btn(t, "dlg-enter", "Enter", () => keysTo(this.addr, "enter")),
+        btn(t, "dlg-esc", "Esc", () => keysTo(this.addr, "esc"))] : d.options.map((o, i) => btn(t, "dlg-" + (o.key ?? "s" + o.steps), o.label, (_e, cx) => { answerDialog(this.addr, o); this.dialog = null; cx.notify(); }, i === 0 ? "amber" : "plain"))));
   }
 
   digestCard(t) {

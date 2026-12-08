@@ -1,0 +1,112 @@
+{
+ "id": "memguard",
+ "title": "Memory guard",
+ "status": "memguard/status.json",
+ "stale_after_s": 15,
+ "platforms": [
+  "darwin"
+ ],
+ "run": [
+  "python3",
+  "{mod}/bin/memguard.py"
+ ],
+ "terminal": "chatdeck-memguard",
+ "code_file": "{mod}/bin/memguard.py",
+ "chip": {
+  "label": "Memory",
+  "value": "level",
+  "format": "{value}% free",
+  "round": 5
+ },
+ "state": [
+  {
+   "when": "level <= pressure.kill_below",
+   "is": "bad"
+  },
+  {
+   "when": "level <= pressure.warn_below",
+   "is": "warn"
+  },
+  {
+   "when": "dry_run",
+   "is": "dry-run"
+  }
+ ],
+ "sections": [
+  {
+   "type": "chart",
+   "title": "Memory free, last hour",
+   "history": "history",
+   "min": 0,
+   "max": 100,
+   "headline": {
+    "value": "level",
+    "format": "{value}%",
+    "label": "free"
+   },
+   "bands": [
+    {
+     "at": "pressure.kill_below",
+     "state": "bad"
+    },
+    {
+     "at": "pressure.warn_below",
+     "state": "warn"
+    }
+   ],
+   "caption": "warn at {pressure.warn_below}% · stop at {pressure.kill_below}%"
+  },
+  {
+   "type": "bars",
+   "title": "Agent processes",
+   "list": "procs",
+   "where": "class",
+   "name": "{name} · {pid}",
+   "value": "gb",
+   "max": "cap",
+   "format": "{value} of {max} GB",
+   "limit": 4,
+   "empty": "None running",
+   "side": "right",
+   "popover_limit": 3
+  },
+  {
+   "type": "events",
+   "title": "Stopped",
+   "list": "kills",
+   "limit": 3,
+   "time": "t",
+   "title_text": "{name}",
+   "title_dry": "Would stop {name}",
+   "dry": "dry_run",
+   "detail": "{reason}",
+   "value": "{gb} GB",
+   "empty": "Nothing",
+   "side": "right",
+   "popover_limit": 2
+  }
+ ],
+ "actions": [
+  {
+   "label": "Switch to dry run",
+   "when": "!dry_run",
+   "run": [
+    "python3",
+    "{mod}/bin/memguard.py",
+    "--set",
+    "dry_run=true"
+   ]
+  },
+  {
+   "label": "Enforce again",
+   "when": "dry_run",
+   "run": [
+    "python3",
+    "{mod}/bin/memguard.py",
+    "--set",
+    "dry_run=false"
+   ]
+  }
+ ],
+ "wide": true
+}

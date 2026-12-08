@@ -4,6 +4,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, run, window, openOverlay, closeOverlay, nextCommand, checking, setWindowTitle, spaces, settings, layout } from "herdr";
 import { currentAddress, isCoord, dispatchQueues, convos, pastOf, ago, activeTab, isPast, openCoord, openConvo } from "./common.js";
+import { pollTools, isHub, openHub, openToolPop } from "./tools.js";
 import { S, setS, currentConvo, viewOf, setView, applyView, toggleRail, railFolded, setRailFolded, canSplit, findNode, iconBtn, ICON, digestFloats } from "./common.js";
 
 // Below this window width (logical px) the sidebar folds itself; it comes back when there's room again.
@@ -17,6 +18,9 @@ export function openSearch() {
 function watch(view, cx) {
   view.lastTitle = null;
   cx.timer.every(1000, () => dispatchQueues());
+  // The micro tools (lib/tools.js): read their status files every couple of seconds and publish what changed.
+  cx.spawn(async () => { try { await pollTools(); } catch {} });
+  cx.timer.every(2000, (cx) => { if (onScreen()) cx.spawn(async () => { try { await pollTools(); } catch {} }); });
   view.lastAddr = undefined; // the first tick applies the view (the layout may have been saved in Split)
   setS("digestWin", null); // a card left over from before this copy started closes itself
   cx.timer.every(300, (cx) => {
@@ -27,6 +31,8 @@ function watch(view, cx) {
     if (tabNow !== view.lastTab) { const was = view.lastTab; view.lastTab = tabNow; if (was !== undefined && isPast(S("cur", null))) { setS("past", null); setS("cur", null); } }
     const a = currentAddress();
     if (a === view.lastAddr) return;
+    // The hub stays open until "Back to chat" or you pick a conversation (openConvo closes it): a focus change alone doesn't.
+    if (isHub()) { view.lastAddr = a; if (a && S("cur", null) !== a) setS("cur", a); return; }
     // Focus moved to another agent from outside (a key, a notification) while Coordination was up: show it.
     // A conversation that ended and handed over to its neighbour doesn't count.
     const moved = view.lastAddr && convos().some((c) => c.address === view.lastAddr);
@@ -49,6 +55,8 @@ function watch(view, cx) {
       // "chatdeck.open-t4w" shows that conversation (a team member too); "chatdeck.coord" shows Coordination. For scripts and tests.
       else if (c.startsWith("open-")) openConvo(c.slice(5));
       else if (c === "coord") openCoord();
+      else if (c === "hub") openHub();
+      else if (c.startsWith("tool-")) openToolPop(c.slice(5)); // "chatdeck.tool-memguard" opens that tool's card
       cx.notify();
     }
   });

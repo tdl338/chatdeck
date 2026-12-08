@@ -30,6 +30,19 @@
       }
     },
     {
+      "id": "tools",
+      "type": "block",
+      "size": {
+        "px": 60
+      },
+      "content": {
+        "mod": "chatdeck",
+        "props": {
+          "part": "tools"
+        }
+      }
+    },
+    {
       "id": "body",
       "type": "row",
       "divider": {
@@ -54,118 +67,135 @@
           }
         },
         {
-          "id": "work",
-          "type": "column",
-          "resizable": false,
+          "id": "right",
+          "type": "stack",
+          "active": "work",
           "children": [
             {
-              "id": "top",
-              "type": "block",
-              "size": {
-                "px": 44
-              },
-              "content": {
-                "mod": "chatdeck",
-                "props": {
-                  "part": "top"
-                }
-              }
-            },
-            {
-              "id": "main",
-              "type": "stack",
-              "active": "convo",
-              "padding": [
-                0,
-                6
-              ],
+              "id": "work",
+              "type": "column",
+              "resizable": false,
               "children": [
                 {
-                  "id": "convo",
-                  "type": "column",
-                  "gap": 6,
+                  "id": "top",
+                  "type": "block",
+                  "size": {
+                    "px": 44
+                  },
+                  "content": {
+                    "mod": "chatdeck",
+                    "props": {
+                      "part": "top"
+                    }
+                  }
+                },
+                {
+                  "id": "main",
+                  "type": "stack",
+                  "active": "convo",
                   "padding": [
                     0,
-                    0
+                    6
                   ],
                   "children": [
                     {
-                      "id": "convo-body",
-                      "type": "row",
+                      "id": "convo",
+                      "type": "column",
                       "gap": 6,
-                      "divider": {
-                        "width": 1,
-                        "color": "#00000000"
-                      },
+                      "padding": [
+                        0,
+                        0
+                      ],
                       "children": [
                         {
-                          "id": "chat",
+                          "id": "convo-body",
+                          "type": "row",
+                          "gap": 6,
+                          "divider": {
+                            "width": 1,
+                            "color": "#00000000"
+                          },
+                          "children": [
+                            {
+                              "id": "chat",
+                              "type": "block",
+                              "size": {
+                                "weight": 1
+                              },
+                              "min": 320,
+                              "content": {
+                                "mod": "chatdeck",
+                                "props": {
+                                  "part": "chat"
+                                }
+                              }
+                            },
+                            {
+                              "id": "term",
+                              "type": "block",
+                              "hidden": true,
+                              "size": {
+                                "px": 460
+                              },
+                              "min": 280,
+                              "content": {
+                                "tab": "active",
+                                "pane": {
+                                  "gap": 6,
+                                  "radius": 12,
+                                  "background": "background",
+                                  "lone": true,
+                                  "border": {
+                                    "width": 1,
+                                    "color": "border"
+                                  },
+                                  "focus": {
+                                    "width": 1,
+                                    "color": "accent"
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "id": "status",
                           "type": "block",
                           "size": {
-                            "weight": 1
+                            "px": 64
                           },
-                          "min": 320,
                           "content": {
                             "mod": "chatdeck",
                             "props": {
-                              "part": "chat"
-                            }
-                          }
-                        },
-                        {
-                          "id": "term",
-                          "type": "block",
-                          "hidden": true,
-                          "size": {
-                            "px": 460
-                          },
-                          "min": 280,
-                          "content": {
-                            "tab": "active",
-                            "pane": {
-                              "gap": 6,
-                              "radius": 12,
-                              "background": "background",
-                              "lone": true,
-                              "border": {
-                                "width": 1,
-                                "color": "border"
-                              },
-                              "focus": {
-                                "width": 1,
-                                "color": "accent"
-                              }
+                              "part": "status"
                             }
                           }
                         }
                       ]
                     },
                     {
-                      "id": "status",
+                      "id": "coord",
                       "type": "block",
-                      "size": {
-                        "px": 64
-                      },
                       "content": {
                         "mod": "chatdeck",
                         "props": {
-                          "part": "status"
+                          "part": "coord"
                         }
                       }
                     }
                   ]
-                },
-                {
-                  "id": "coord",
-                  "type": "block",
-                  "content": {
-                    "mod": "chatdeck",
-                    "props": {
-                      "part": "coord"
-                    }
-                  }
                 }
               ]
+            },
+            {
+              "id": "hub",
+              "type": "block",
+              "content": {
+                "mod": "chatdeck",
+                "props": {
+                  "part": "hub"
+                }
+              }
             }
           ]
         }

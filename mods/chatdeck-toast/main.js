@@ -3,7 +3,8 @@
 // without switching. Other notifications look like Herdr's own: click to go there.
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { props, closeOverlay, run, theme, agents, hc, checking, setShared } from "herdr";
+import { props, closeOverlay, run, theme, agents, hc, checking, setShared, exec, appHome } from "herdr";
+import { rawDialog } from "./dialog.mjs"; // a copy of chatdeck/bin/dialog.mjs (a mod cannot import from another): what the terminal shows, when the prompt below can't be read
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 
@@ -56,9 +57,15 @@ export default class ChatdeckToast extends View {
     // The toast can open a moment before the question is drawn: look a few times.
     if (!/needs you/i.test(this.p.title ?? "")) return;
     cx.spawn(async (cx) => {
+      let text = "";
       for (let i = 0; i < 6 && !this.dialog; i++) {
-        try { this.dialog = parseDialog((await hc(["read", this.addr, "--lines", "0"])).stdout); } catch {}
+        try { text = (await hc(["read", this.addr, "--lines", "0"])).stdout; this.dialog = parseDialog(text); } catch {}
         if (!this.dialog) await cx.sleep(400);
+      }
+      if (!this.dialog) {
+        this.dialog = rawDialog(text); // never just the title: show the terminal's own text
+        // and note it for fixing (the log is chatdeck-data/logs/unhandled.jsonl, read with "team unhandled")
+        try { exec("node", [appHome().replace(/\\/g, "/") + "/mods/chatdeck/bin/team.mjs", "unhandled", "add", "toast-dialog-unreadable", this.dialog ? String(this.dialog.question).slice(0, 120) : "(empty screen)", JSON.stringify({ lines: text.split("\n").length })]).catch(() => {}); } catch {}
       }
       cx.notify();
     });
@@ -72,7 +79,7 @@ export default class ChatdeckToast extends View {
   sendReply(cx) {
     const text = this.reply.value().trim();
     if (!text) return;
-    cx.spawn(async (cx) => { if (this.dialog) { await hc(["keys", this.addr, "esc"]); await cx.sleep(400); } let r = null; try { r = await hc(["send", this.addr, text]); } catch {} this.done = r && r.code === 0 ? "Reply sent." : "Couldn't send the reply: open the chat to answer."; cx.notify(); });
+    cx.spawn(async (cx) => { if (this.dialog && !this.dialog.raw) { await hc(["keys", this.addr, "esc"]); await cx.sleep(400); } let r = null; try { r = await hc(["send", this.addr, text]); } catch {} this.done = r && r.code === 0 ? "Reply sent." : "Couldn't send the reply: open the chat to answer."; cx.notify(); });
   }
   render(cx) {
     const t = theme();
@@ -93,6 +100,8 @@ export default class ChatdeckToast extends View {
       .when(Boolean(this.done), (e) => e.child(div().text_size(12.5).text_color(t.done).child(this.done)))
       .when(!this.done && Boolean(this.dialog), (e) => e
         .when(Boolean(this.dialog.question), (x) => x.child(div().text_size(12.5).line_height(1.4).text_color(t.foreground).child(this.dialog.question)))
+        .when(Boolean(this.dialog.raw), (x) => x.child(v_flex().max_h(150).overflow_y_scroll().py(6).px(8).rounded(7).border(1).border_color(t.border).bg(t.background).font_family("JetBrains Mono").text_size(11.5).line_height(1.45).text_color(t.muted)
+          .children(String(this.dialog.context).split("\n").map((l) => div().min_h(16).child(l || " ")))))
         .child(h_flex().flex_wrap().gap(6).children(this.dialog.options.slice(0, 4).map((o, i) => div().id("o" + (o.key ?? "s" + o.steps)).h(28).px(11).rounded(7).flex().items_center().text_size(12).cursor_pointer()
           .when(i === 0, (y) => y.bg(t.blocked).text_color("#1a1205").font_semibold()).when(i > 0, (y) => y.border(1).border_color(t.border).text_color(t.foreground).hover((h) => h.bg(t.hover)))
           .on_click((_e, cx) => this.answer(o, cx)).child(o.label.length > 34 ? o.label.slice(0, 33) + "…" : o.label)))

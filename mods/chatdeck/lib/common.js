@@ -3,6 +3,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, spaces, terminals, panes, shared, setShared, exec, hc, home, appHome, run, layout, theme, readTextFile, window, checking } from "herdr";
 import * as fs from "fs/promises";
+import { rawDialog } from "../bin/dialog.mjs";
 import net from "net";
 
 export const MOD = "mods/chatdeck";
@@ -55,6 +56,7 @@ export function convos() {
     const title = clean(a?.title ?? p.title);
     const task = p.name || a?.pane_name || (where.t.named ? where.t.name : "") || (title && title !== prog?.name && !/^[A-Za-z]:\\|^[~/]/.test(title) ? title : "") || (tm?.title && tm.title !== prog?.name && !/^claude$/i.test(tm.title) ? tm.title : "") || (where.t.named ? where.t.name : "") || "New conversation";
     const word = a?.status ?? p.status ?? (typeof tm?.status === "string" ? tm.status : tm?.status?.state) ?? "idle";
+    noteStatus(word);
     const status = word === "error" ? "blocked" : ["working", "blocked", "done", "idle"].includes(word) ? word : "idle";
     const isClaude = (a?.app || p.app || "").startsWith("claude") || prog?.key === "claude" || fg.includes("claude");
     out.push({ address: p.terminal, app: isClaude ? "claude" : (prog?.key || "agent"), appName: prog?.name ?? "Agent", status, space: where.s.id, tab: p.tab, task,
@@ -68,11 +70,14 @@ export function convos() {
 export const isPast = (a) => typeof a === "string" && a.startsWith("past:");
 export const pastOf = (a) => { const p = S("past", null); return isPast(a) && p?.id === a ? p : null; };
 export const activeTab = () => spaces().find((s) => s.active)?.tabs.find((t) => t.active)?.id ?? null;
+// The tools hub covers the whole right side (the "right" stack); picking a conversation, a past one or Coordination leaves it.
+export function leaveHub() { if (findNode(layout(), "right")?.active === "hub") run("layout.select", { stack: "right", child: "work" }); }
 export function openPast(item) {
   const id = "past:" + item.session;
   setS("past", { id, session: item.session, path: item.path, cwd: item.cwd, space: item.space, title: item.title, mtime: item.mtime, tab: activeTab() });
   setS("cur", id);
   setS("mode", "convo");
+  leaveHub();
   run("layout.select", { stack: "main", child: "convo" });
   applyView("chat");
 }
@@ -116,6 +121,7 @@ export function memberConvo(addr) {
   if (!tm) return null;
   const L = tm.labels;
   const word = typeof tm.status === "string" ? tm.status : tm.status?.state;
+  noteStatus(word);
   return {
     address: addr, task: L["chatdeck.name"], appName: "Claude Code", isClaude: true, space: null, tab: null,
     status: word === "error" ? "blocked" : ["working", "blocked", "done", "idle"].includes(word) ? word : "idle",
@@ -176,6 +182,7 @@ export function openConvo(addr) {
   if (!addr) return;
   setS("cur", addr);
   setS("mode", "convo");
+  leaveHub();
   run("layout.select", { stack: "main", child: "convo" });
   run("agent.focus", { terminal: addr });
   applyView(viewOf(addr));
@@ -184,6 +191,7 @@ export function openCoord(team) {
   if (S("shownTerm", null)) { run("terminal.show", {}); setS("shownTerm", null); }
   setS("mode", "coord");
   if (team) setS("team", team);
+  leaveHub();
   run("layout.select", { stack: "main", child: "coord" });
 }
 // Folding keeps its own flag (every part re-renders on it); the width alone can lag behind a resize.
@@ -498,6 +506,33 @@ export function parseSuggestion(text) {
   if (/^Try ".*"$/.test(s)) return null;
   return s || null;
 }
+// Things Chatdeck met and didn't recognise or handle: logged to chatdeck-data/logs/unhandled.jsonl (bin/unhandled.mjs, read with
+// "team unhandled") so a gap can be found and fixed. Each distinct thing is sent at most once per 10 minutes from here.
+const sentUnhandled = new Map();
+export function logUnhandled(kind, key, detail) {
+  const id = kind + "\0" + key, now = Date.now();
+  if (now - (sentUnhandled.get(id) || 0) < 600000) return;
+  sentUnhandled.set(id, now);
+  if (sentUnhandled.size > 500) sentUnhandled.clear();
+  exec("node", [BIN() + "/team.mjs", "unhandled", "add", kind, String(key).slice(0, 120), JSON.stringify(detail ?? {}).slice(0, 1500)]).catch(() => {});
+}
+// An agent status word Chatdeck doesn't know (it treats it as idle): note it, whatever the caller then does.
+const STATUS_WORDS = new Set(["working", "blocked", "done", "idle", "error"]);
+export function noteStatus(word) { if (word && typeof word === "string" && !STATUS_WORDS.has(word)) logUnhandled("agent-status", word, {}); }
+// When parseDialog can't read a prompt, the card shows the terminal's own text instead of nothing (bin/dialog.mjs).
+export { rawDialog };
+// The screens parseDialog couldn't read, kept (the last ten, in chatdeck-data/dialog-misses) so the parser can be fixed from a real one.
+export async function recordDialogMiss(addr, text, question) {
+  try {
+    const dir = DATA() + "/dialog-misses";
+    await fs.mkdir(dir, { recursive: true });
+    const name = Date.now() + "-" + String(addr).replace(/[^A-Za-z0-9_-]/g, "") + ".txt";
+    await fs.writeFile(dir + "/" + name, text ?? "");
+    logUnhandled("dialog-unreadable", question || "(no question found)", { file: name, lines: String(text ?? "").split("\n").length });
+    const all = (await fs.readdir(dir)).filter((n) => n.endsWith(".txt")).sort();
+    for (const n of all.slice(0, Math.max(0, all.length - 10))) await fs.unlink(dir + "/" + n);
+  } catch {}
+}
 // A Claude Code question or permission dialog on screen: its question and numbered options.
 export function parseDialog(text) {
   const lines = (text || "").split("\n").map((l) => l.replace(/[│╭╮╰╯]/g, " ").replace(/\s+$/, ""));
@@ -670,6 +705,7 @@ export function statusOf(addr) {
   if (c) return c.status;
   const tm = terminals().find((x) => x.address === addr && x.state === "live");
   const w = typeof tm?.status === "string" ? tm.status : tm?.status?.state;
+  noteStatus(w);
   return w === "error" ? "blocked" : ["working", "blocked", "done", "idle"].includes(w) ? w : null;
 }
 // Queued messages, for every conversation (shown or not): the next one goes out when its agent stops working.

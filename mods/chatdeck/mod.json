@@ -1,5 +1,5 @@
 {
-  "version": "0.1.15",
+  "version": "0.1.16",
   "place": "none",
   "title": "Chatdeck",
   "palette": [
@@ -24,6 +24,11 @@
     {
       "title": "Toggle sidebar",
       "command": "chatdeck.toggle-rail"
+    },
+    {
+      "title": "Tools hub",
+      "command": "chatdeck.hub",
+      "words": "memory tools dashboard"
     }
   ]
 }

@@ -90,6 +90,20 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 
 Then follow steps 4–6 above.
 
+## Micro tools
+
+A row under the title shows small tools that watch something, one chip each; a chip opens its card, and **Go to hub** opens a page of
+all of them in place of the chat (**Back to chat** returns). Chatdeck ships the memory guard (macOS, needs python3), which stops a
+runaway agent command before it freezes the machine. Write your own with a status file and a `tool.json`: see
+`mods/chatdeck/tools/README.md`. The bar and the hub need the newer `layouts/chatdeck.json` (copy it again; updates never replace
+your layout). With an older layout the worst tool shows in the status bar and the hub opens as a popup.
+
+**Self-heal** is the second tool. Chatdeck logs what it doesn't recognise (`team unhandled`); self-heal turns that into fixes. Its card
+shows what was caught, what is being fixed, and the `heal/*` branches waiting for review. A fix runs Claude Code in a git worktree on its
+own branch, tests it, and stops there: it never pushes, merges or touches your checkout or the installed Chatdeck. Automatic fixes are
+limited (one a day, cool-down after a failure, not under memory pressure); pause them from the card or `team heal pause`. Settings:
+`team heal set max_per_day=2` (see `DEFAULTS` in `mods/chatdeck/bin/heal.mjs`).
+
 ## Updates
 
 Chatdeck has a version, and each version is a tagged release on GitHub. Once a day it checks for a newer release; when there is one, **Update to x.y.z** appears at the bottom of the sidebar. Click it to see what changed, then choose **Update now**, **Later** or **Skip this version**. Nothing is installed without your click.
@@ -103,6 +117,10 @@ Releasing (maintainers): move the Unreleased notes in CHANGELOG.md under `## x.y
 ## Contributing and security
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Please report security problems privately, as [SECURITY.md](SECURITY.md) describes.
+
+## Fonts
+
+Chatdeck ships Geist SemiBold and Bold (`mods/chatdeck/fonts`) so that semibold and bold text render: the Geist Herdr bundles has one weight. They are © The Geist Project Authors, under the SIL Open Font License 1.1 (`mods/chatdeck/fonts/OFL.txt`).
 
 ## Remove
 
