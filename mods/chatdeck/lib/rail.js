@@ -145,7 +145,8 @@ export class Rail extends View {
           tm.log = await teamLog(tm.id);
           // A team with live members has its watchdog running: checked once per team while Herdr is up ("team watch"
           // starts one only if none runs). Coordination used to do this for the team it showed, even while hidden.
-          if (!this.watched[tm.id] && terminals().some((x) => x.state === "live" && x.labels?.team === tm.id)) {
+          // Not a self-test's throwaway team: it runs without a watchdog on purpose, and one started here outlived it.
+          if (!this.watched[tm.id] && !tm.id.startsWith("selftest-") && terminals().some((x) => x.state === "live" && x.labels?.team === tm.id)) {
             this.watched[tm.id] = true;
             exec("node", [BIN() + "/team.mjs", "watch", "--team", tm.id]).catch(() => {});
           }

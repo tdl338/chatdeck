@@ -4,6 +4,11 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+## 0.1.14 (2026-12-08)
+
+- **Self-test runs leave nothing behind.** Since 0.1.12 the sidebar makes sure every team with live members has its watchdog running, and that included the self-test's throwaway team while its stand-in members ran. The self-test then removed its terminals and folder, but the watchdog lived on for 10 minutes and wrote its state, bringing the folder back: an empty "selftest-…" team stayed in the sidebar for good. The sidebar now leaves self-test teams alone, and a watchdog whose team folder has been removed (a deleted team, or a self-test that cleaned up) stops at once without writing anything.
+- Self-test: one new check (a watchdog whose team folder is gone stops at once and leaves no folder).
+
 ## 0.1.13 (2026-12-08)
 
 - **Members save memory without asking the lead.** After finishing a task, a member often saves what it learned to Claude Code's memory folder (`~/.claude/projects/<project>/memory/`). With no task in Doing, the task board blocked that and sent the lead "needs a task: it tried to work (Write: project_….md)", and the lead had to answer "no memory file needed", several times a day. Writing in that folder, and read-only commands that look through it (`ls`, `cat`, `grep`…), are now allowed without a task and without telling the lead. A command that also changes anything else is still stopped as before.

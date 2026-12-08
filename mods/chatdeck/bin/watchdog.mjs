@@ -15,7 +15,7 @@
 // team has had no live member for 10 minutes. It runs under a small supervisor: when Chatdeck's code changes on disk
 // it exits and the supervisor starts it again on the new code, so an update reaches it without a restart by hand.
 //   node watchdog.mjs --team <id> [--once]
-import { readFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs'
+import { readFileSync, openSync, readSync, fstatSync, closeSync, existsSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -349,6 +349,9 @@ if (!CHILD) {
   const loop = () => {
     // The supervisor is gone (its terminal was closed or killed): so is this.
     if (process.ppid !== PARENT) process.exit(0)
+    // The team's folder was removed (the team deleted, or a self-test cleaning up after itself): stop, and write nothing,
+    // since writing its state would bring the folder back as an empty team.
+    if (!existsSync(teamFile(id, ''))) process.exit(0)
     // Chatdeck was updated: exit, and the supervisor starts this again on the new code.
     if (watchdogCode().stamp !== CODE) { say('team', 'Chatdeck changed on disk: watchdog restarted on the new code'); process.exit(RESTART) }
     let go = true

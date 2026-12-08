@@ -148,6 +148,14 @@ try {
       'write ' + w.code + ', ls ' + ls.code + ', with rm ' + mixed.code + ', redirect ' + redirect.code + ', lead asked ' + (asksAfter - asksBefore) + ' more time(s) ' + (w.err + ls.err).slice(0, 200))
   })
 
+  check('a watchdog whose team folder was removed stops at once and does not bring the folder back', () => {
+    const gone = 'selftest-gone-' + Date.now().toString(36).slice(-4)
+    const t0 = Date.now()
+    const r = spawnSync('node', [WATCH, '--team', gone, '--child'], { encoding: 'utf8', timeout: 15000, env: { ...process.env, HC_TERMINAL_ID: '' } })
+    const back = existsSync(join(ROOT, gone))
+    return expect(r.status === 0 && Date.now() - t0 < 10000 && !back, 'exit ' + r.status + ' after ' + (Date.now() - t0) + ' ms, folder back ' + back + ' ' + (r.stderr || '').slice(0, 200))
+  })
+
   check('re-reading a large file whole is refused once; reads inside scripts are left alone', () => {
     const big = join(work, 'big.txt'); writeFileSync(big, 'x'.repeat(60 * 1024))
     const read = (idTool) => gate('verifier', { tool_name: 'Read', tool_input: { file_path: big }, session_id: 's-ver', tool_use_id: idTool }).code
