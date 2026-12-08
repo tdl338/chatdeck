@@ -4,6 +4,21 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+## 0.1.15 (2026-12-08)
+
+- **Lighter while agents work.** Measured on this machine:
+  - **The chat reads only what it shows.** It read 40 turns and drew 12: for a busy member, 2 MB that Herdr parsed on its UI thread at every reload (37 ms). It reads the shown turns plus two now, and "Show earlier" reads more.
+  - **Only changes travel.** While an agent works, a reload sends just the items added or changed since the chat's copy (about 5 KB instead of 720 KB), merged in the chat.
+  - **A helper instead of a node process per job.** `bin/helper.mjs` stays running and does the conversation reads, past conversations, usage limits and the long-tool-call check in a worker thread. Each used to start node (about 40 ms of CPU, many times a minute).
+  - **Hooks without node.** The task-board gate (every tool call of every team member) and the status line run through `bin/chatdeck-hook`, which hands them to the helper using the shell's own TCP. A gate call takes about 20 ms and 7 ms of CPU, down from about 70 ms and 40 ms. Members started from now on use it; running members keep their current hooks until they next start. The status line switches when `statusLine` in `~/.claude/settings.json` points at it (README).
+  - **One watchdog for every team.** Four watchdogs and their supervisors (8 node processes, 67 MB) are now one watchdog and its supervisor.
+  - Everything falls back to the scripts whenever the helper isn't running, is restarting on new code, or fails, so nothing depends on it.
+- Coordination no longer shows "No teams yet" for a moment while it first loads.
+- Self-test: two new checks (one watchdog for several teams; the hook client answers like the gate script through the helper and without it).
+
+- **Permission prompts show what they're about.** The chat's "The agent needs you" card showed only the prompt's question, so a permission request read just "Do you want to proceed?". It now also shows what the terminal shows above the question: the tool, the command or file, and its description (up to 14 lines; the rest is in the terminal).
+- Self-test: the `team start --worktree` check passes on macOS. It compared the member's folder with the expected path as written, but macOS's temp folder `/var/…` is a link to `/private/var/…`, and git names worktrees by the resolved path. It now compares both resolved. Chatdeck itself was unaffected.
+
 ## 0.1.14 (2026-12-08)
 
 - **Self-test runs leave nothing behind.** Since 0.1.12 the sidebar makes sure every team with live members has its watchdog running, and that included the self-test's throwaway team while its stand-in members ran. The self-test then removed its terminals and folder, but the watchdog lived on for 10 minutes and wrote its state, bringing the folder back: an empty "selftest-…" team stayed in the sidebar for good. The sidebar now leaves self-test teams alone, and a watchdog whose team folder has been removed (a deleted team, or a self-test that cleaned up) stops at once without writing anything.

@@ -6,11 +6,11 @@ import { h_flex, v_flex } from "gpui-base";
 import { theme, spaces, openOverlay, checking, agents, settings } from "herdr";
 import { S, onScreen, currentAddress, bridge, frugal, effortName, fmtTokens, isCoord, span, isPast, latestLimits, liveLimits } from "./common.js";
 
-export async function loadStatus(addr) {
+export async function loadStatus(addr, cx = null) {
   let b = await bridge(addr);
   // Usage limits are the account's, not one session's: always the newest any session reported, without windows
   // that have reset since. A conversation idle for days would otherwise show its own old numbers (or 0%).
-  const l = liveLimits((await latestLimits())?.rate_limits)
+  const l = liveLimits((await latestLimits(cx))?.rate_limits)
   if (l || b) b = { ...(b ?? {}), rate_limits: l ?? undefined };
   const f = b?.session_id ? await frugal(b.session_id) : null;
   return { b, f };
@@ -108,7 +108,7 @@ export class Status extends View {
     // Redrawn only when what it shows changed: a mod's redraw redraws the whole window, and this ran every 3 seconds.
     const load = (cx) => cx.spawn(async (cx) => {
       const addr = currentAddress();
-      const data = isPast(addr) ? null : await loadStatus(addr);
+      const data = isPast(addr) ? null : await loadStatus(addr, cx);
       // The minute too: the bar counts down to the usage limits' reset.
       const key = JSON.stringify(data) + "|" + Math.floor(Date.now() / 60000);
       if (addr === this.addr && key === this.key) return;

@@ -160,6 +160,9 @@ The window has no system title bar (`titlebar: none`, traffic lights at 14,12 on
   - `history.mjs`: past conversations per project folder. It reads only each log's head and tail, cached by size and modification time.
   - `search.mjs`
   - `statusline.mjs`: Claude Code's status line command. It saves the status JSON per terminal and per session into `chatdeck-data/sessions`, and prints nothing.
+  - `helper.mjs`: one long-running node process (terminal `chatdeck-helper`, on 127.0.0.1 with a token in `chatdeck-data/helper.json`). The mod's reads (`transcript.mjs`, `history.mjs`, `running.mjs`, usage limits) and the hooks go to it instead of starting node each time, and fall back to the scripts whenever it isn't there. `transcript.mjs` through it sends only what changed since the chat's copy.
+  - `chatdeck-hook` (bash): what Claude Code runs for the task-board gate and the status line on macOS and Linux. It talks to the helper with the shell's own `/dev/tcp`, starting no program, and runs `taskgate.mjs` or `statusline.mjs` itself when the helper can't answer.
+  - `watchdog.mjs --all`: one watchdog for every team (terminal `chatdeck-watch`).
   - `team.mjs`: the `team` command for Coordination, with `jev.mjs`. It calls the Jev API only when `TYPESAFE_API_KEY` is set and `CHATDECK_JEV` isn't `off`. Without Jev, models and effort come from `--model`/`--effort` or a default by role (lead opus·high, implementer sonnet·medium, reviewer sonnet·high, others haiku·medium), messages between workers go through the lead, and idle workers aren't reused automatically. Each member gets a `chatdeck.picked` label: `jev`, `you` or `default`.
   - `frugal-week.mjs`
 - Two Claude Code skills ship alongside it: `chatdeck-team` and `team-digest`.
@@ -190,7 +193,7 @@ The window has no system title bar (`titlebar: none`, traffic lights at 14,12 on
   - The window frame hides the top pixel row, so offset the header 2 logical px when not maximised.
   - Zoom (`settings().zoom`) scales everything: divide measured sizes by it.
 - **Assumptions:**
-  - Claude Code's statusLine must point at `bin/statusline.mjs`, or the status bar stays empty. That replaces any other status line.
+  - Claude Code's statusLine must point at `bin/chatdeck-hook statusline` (or `bin/statusline.mjs` on Windows), or the status bar stays empty. That replaces any other status line.
   - Frugal is optional; without it, the first status line shows just the session's effort, which opens a level picker.
   - Jev is optional (see team.mjs above).
   - Coordination needs `team` on PATH.

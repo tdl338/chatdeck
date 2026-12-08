@@ -1,0 +1,90 @@
+#!/bin/bash
+# Chatdeck's hook and status-line client (macOS and Linux, bash). Claude Code runs this instead of node for the
+# task-board gate and the status line, many times a minute. It hands the work to Chatdeck's helper (helper.mjs), which
+# is already running, using only the shell's own commands (its /dev/tcp and read): starting any program, even cat or
+# curl, costs as much as starting node. Whenever the helper isn't there, takes too long, or answers anything but a
+# result, it runs the node script itself, exactly as before: nothing depends on the helper.
+#   bash chatdeck-hook gate --team <id> --name <member> [--reads-only] [--event stop|session-start]   (stdin: hook JSON)
+#   bash chatdeck-hook statusline                                                                (stdin: status JSON)
+export LC_ALL=C
+# A connection the helper closed must not end this script (that would skip the gate): writes just fail.
+trap '' PIPE
+kind=$1
+shift
+bin=${0%/*}
+# The input: up to 16 KB with the shell's own read (it reads byte by byte, fine for the usual few hundred bytes). A
+# bigger one (a large Write) goes to the script, which reads the rest itself.
+LIMIT=16384
+in=
+IFS= read -r -d '' -n "$LIMIT" in
+big=
+[ "${#in}" -ge "$LIMIT" ] && big=1
+
+fallback() {
+  local script
+  case $kind in
+    gate) script=taskgate.mjs ;;
+    statusline) script=statusline.mjs ;;
+    *) exit 0 ;;
+  esac
+  if [ -n "$big" ]; then { printf '%s' "$in"; exec cat; } | node "$bin/$script" "$@"
+  else printf '%s' "$in" | node "$bin/$script" "$@"; fi
+  exit $?
+}
+
+[ -n "$big" ] && fallback "$@"
+[ -n "$CHATDECK_NO_HELPER" ] && fallback "$@"
+# Its port and token, from helper.json (one key per line).
+info=${HERDR_APP_HOME:-$HOME/.config/herdr-app}/chatdeck-data/helper.json
+port=
+token=
+if [ -r "$info" ]; then
+  while IFS= read -r l || [ -n "$l" ]; do
+    case $l in
+      *'"port":'*) port=${l#*: }; port=${port%,} ;;
+      *'"token":'*) token=${l#*: \"}; token=${token%%\"*} ;;
+    esac
+  done < "$info"
+fi
+case $port in ''|*[!0-9]*) fallback "$@" ;; esac
+case $token in ''|*[!0-9a-f]*) fallback "$@" ;; esac
+
+# This member's environment as the scripts and what they start (team.mjs, hc) see it: every HC_*, HERDR_* and CHATDECK_*
+# variable (hc knows the calling terminal by them), CLAUDE_CONFIG_DIR and PWD; then a blank line, then the input.
+# HC_TERMINAL_ID always goes, even empty: the helper must never use its own.
+body="HC_TERMINAL_ID=${HC_TERMINAL_ID-}
+"
+for k in $(compgen -e); do
+  case $k in
+    HC_TERMINAL_ID) ;;
+    HC_*|HERDR_*|CHATDECK_*|CLAUDE_CONFIG_DIR|PWD) v=${!k}; [ -n "$v" ] && body="$body$k=$v
+" ;;
+  esac
+done
+body="$body
+$in"
+
+{ exec 3<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null || fallback "$@"
+printf 'POST /hook HTTP/1.0\r\nx-chatdeck-token: %s\r\nx-hook: %s\r\nx-args: %s\r\nContent-Length: %s\r\n\r\n%s' "$token" "$kind" "$*" "${#body}" "$body" >&3 2>/dev/null || fallback "$@"
+# The answer: status line, headers up to a blank line, then the body exactly (read line by line, the last one may have
+# no line break). Each read waits at most 12 seconds (the hook itself has 20).
+IFS= read -r -t 12 status <&3 || fallback "$@"
+code=${status#* }
+code=${code%% *}
+while IFS= read -r -t 12 l <&3; do [ -z "${l%$'\r'}" ] && break; done
+out=
+while :; do
+  if IFS= read -r -t 12 l <&3; then out="$out$l
+"
+  else
+    [ $? -gt 128 ] && fallback "$@"
+    out="$out$l"
+    break
+  fi
+done
+exec 3<&-
+case $code in
+  200) [ -n "$out" ] && printf '%s' "$out"; exit 0 ;;
+  202) printf '%s' "$out" >&2; exit 2 ;;
+  *) fallback "$@" ;;
+esac

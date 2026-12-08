@@ -36,11 +36,15 @@ To install by hand:
 2. Copy `mods/chatdeck` and `mods/chatdeck-toast` to `~/.config/herdr-app/mods/`.
 3. Copy `claude/skills/*` to `~/.claude/skills/`, and `bin/team` and `bin/team.cmd` to a folder on PATH (for example `~/.local/bin`). These are only needed for Coordination teams.
 4. Merge `keys.json` into `~/.config/herdr-app/keys.json`, adding the `layout:chatdeck` section.
-5. Point Claude Code's status line at Chatdeck's bridge in `~/.claude/settings.json`, replacing any status line you already have:
+5. Point Claude Code's status line at Chatdeck's bridge in `~/.claude/settings.json`, replacing any status line you already have. On macOS and Linux:
+   ```json
+   "statusLine": { "type": "command", "command": "bash \"~/.config/herdr-app/mods/chatdeck/bin/chatdeck-hook\" statusline", "padding": 0 }
+   ```
+   `chatdeck-hook` hands the status to Chatdeck's helper, which is already running, instead of starting node each time; it runs the script itself when the helper isn't there. On Windows:
    ```json
    "statusLine": { "type": "command", "command": "node \"~/.config/herdr-app/mods/chatdeck/bin/statusline.mjs\"", "padding": 0 }
    ```
-   Use the full path to your home folder in place of `~`, for example `C:/Users/you/...`.
+   Use the full path to your home folder in place of `~`, for example `/Users/you/...` or `C:/Users/you/...`.
 
    The bridge prints nothing, so the status moves to Chatdeck's bar. Set `CHATDECK_STATUSLINE_TEXT=1` to keep a short line in the terminal too.
 6. Run `herdr-app check ~/.config/herdr-app/mods/chatdeck`, then switch to the layout with **ctrl-shift-l** (or `herdr-app do layout.switch --name chatdeck`).

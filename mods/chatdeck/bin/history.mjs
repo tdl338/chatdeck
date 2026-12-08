@@ -4,10 +4,12 @@
 // cached by size and time, so this stays quick with large logs.
 // Usage: node history.mjs <request.json>   request: { dirs: [projectDir], files: [path], cache: <file> }
 import { readdirSync, statSync, openSync, readSync, closeSync, readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs'
-import { join, dirname, basename } from 'node:path'
+import { join, dirname, basename, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { realpathSync } from 'node:fs'
 
-let req = {}
-try { req = JSON.parse(readFileSync(process.argv[2], 'utf8')) } catch {}
+// Also callable: history(req) returns { items }.
+export function history(req = {}) {
 const cacheFile = req.cache || null
 let cache = {}
 if (cacheFile) { try { cache = JSON.parse(readFileSync(cacheFile, 'utf8')) } catch {} }
@@ -70,4 +72,11 @@ for (const path of files.keys()) {
 }
 out.sort((a, b) => b.mtime - a.mtime)
 if (cacheFile) { try { mkdirSync(dirname(cacheFile), { recursive: true }); const tmp = cacheFile + '.' + process.pid; writeFileSync(tmp, JSON.stringify(nextCache)); renameSync(tmp, cacheFile) } catch {} }
-console.log(JSON.stringify({ items: out }))
+return { items: out }
+}
+
+if (process.argv[1] && (() => { try { return fileURLToPath(import.meta.url) === realpathSync(resolve(process.argv[1])) } catch { return false } })()) {
+  let req = {}
+  try { req = JSON.parse(readFileSync(process.argv[2], 'utf8')) } catch {}
+  console.log(JSON.stringify(history(req)))
+}

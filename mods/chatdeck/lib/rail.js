@@ -3,7 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, TextView } from "gpui-base";
 import { spaces, terminals, theme, run, exec, checking, settings, openOverlay, readTextFile, writeTextFile, setAgentOrder, pickFolder } from "herdr";
-import { S, setS, patchS, teamLog, listTeams, onScreen, convos, currentAddress, openConvo, openCoord, statusColor, statusWord, dot, ago, iconBtn, ICON, viewOf, railFolded, toggleRail, setRailFolded, BIN, DATA, readJson, isCoord, CLAUDE, encodeCwd, transcriptPath, isPast, openPast, btn } from "./common.js";
+import { S, setS, patchS, teamLog, listTeams, onScreen, helperJob, convos, currentAddress, openConvo, openCoord, statusColor, statusWord, dot, ago, iconBtn, ICON, viewOf, railFolded, toggleRail, setRailFolded, BIN, DATA, readJson, isCoord, CLAUDE, encodeCwd, transcriptPath, isPast, openPast, btn } from "./common.js";
 
 const ROW = 44;
 // The sidebar runs the window's full height under the 37 px header: that's how the other parts learn the height.
@@ -98,7 +98,9 @@ export class Rail extends View {
         // Herdr's own write (atomic; it needs the current contents, so read them first and retry once if they changed).
         const req = JSON.stringify({ dirs, files, cache: DATA() + "/history-cache.json" });
         for (let i = 0; i < 2; i++) { try { const old = await readTextFile(reqPath).catch(() => null); if (old !== req) await writeTextFile(reqPath, req, old); break; } catch {} }
-        const r = await exec("node", [BIN() + "/history.mjs", reqPath], { timeout: 60000 });
+        // Through the helper when it's there; else the script reads the request file written above.
+        const viaHelper = await helperJob("history", { dirs, files, cache: DATA() + "/history-cache.json" }, 60000, cx);
+        const r = viaHelper != null ? { stdout: viaHelper } : await exec("node", [BIN() + "/history.mjs", reqPath], { timeout: 60000 });
         const items = JSON.parse(r.stdout || "{}").items || [];
         const byFolder = new Map(sp.filter((s) => s.folder).map((s) => [norm(s.folder), s.id]));
         const ids = new Set(sp.map((s) => s.id));

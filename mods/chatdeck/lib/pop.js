@@ -17,7 +17,7 @@ export class Pop extends View {
     this.done = null;
     if (checking()) return;
     cx.spawn(async (cx) => {
-      this.data = await loadStatus(this.p.addr);
+      this.data = await loadStatus(this.p.addr, cx);
       cx.notify();
       const sid = this.data?.b?.session_id;
       if (this.p.kind === "frugal") {

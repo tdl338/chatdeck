@@ -1,20 +1,30 @@
 #!/usr/bin/env node
 // Turns a Claude Code session log (JSONL) into the compact list the chat view draws.
 // Usage: node transcript.mjs <session.jsonl> [--turns 40] [--cache <folder>] [--have <size>]
-// Prints JSON: { session, cwd, model, title, compactions, updated, size, total, items: [...] }.
+// Prints JSON: { session, cwd, model, title, compactions, updated, size, total, earlier, items: [...] }.
+// earlier: older turns exist than the ones printed (ask for more with a larger --turns).
+// Changes only: --since <ver> --epoch <e> --first <n> --count <n> (what the caller holds, from an earlier answer) gives
+// { delta: true, first, count, changed: [[index, item]…], …meta }: the window from item number "first" on, with only
+// the items added or changed since (a tool's result arrives after its call). The caller fills in the rest from its copy.
+// Every answer carries epoch and ver for the next one. Also callable: readTranscript(args) returns the JSON text.
 // With --cache it keeps what it worked out in that folder and, next time, reads only what the log gained
 // since (the log is only ever added to). With --have <size>, the size the caller's copy was made at, it
 // prints { same: true } when nothing was added.
-import { openSync, readSync, closeSync, fstatSync, readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs'
+import { openSync, readSync, closeSync, fstatSync, readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, statSync, unlinkSync, realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { randomBytes } from 'node:crypto'
 
-const [path, ...rest] = process.argv.slice(2)
+export function readTranscript(args) {
+let fd
+try {
+const [path, ...rest] = args
 const opt = (k) => { const i = rest.indexOf(k); return i >= 0 ? rest[i + 1] : undefined }
 const turnsWanted = Number(opt('--turns')) || 40
 const cacheDir = opt('--cache') || null
 const have = opt('--have') != null ? Number(opt('--have')) : null
-if (!path) { console.log(JSON.stringify({ error: 'no path' })); process.exit(0) }
+if (!path) return JSON.stringify({ error: 'no path' })
 
 const clip = (s, n) => (s.length > n ? s.slice(0, n) + '…' : s)
 const lines = (s) => (s ? String(s).split('\n').length : 0)
@@ -69,15 +79,14 @@ function detailOf(name, input) {
 const SKIP = new Set(['Poll'])
 
 // ---- what's been worked out so far: kept between runs when there's a cache folder ----
-const VERSION = 3
+const VERSION = 4
 // Text pasted into Claude Code (hc send pastes every message) is stored wrapped in <pasted_content id="x"> tags.
 const unwrapPasted = (s) => String(s || '').replace(/<\/?pasted_content(?:\s+id="[^"]*")?\s*>/g, '').trim()
 const KEEP = Math.max(turnsWanted, 60) // turns kept in the cache (a turn starts at a person's message)
-const fresh = () => ({ v: VERSION, offset: 0, head: '', tail: '', keep: KEEP, trimmed: false, total: 0,
+const fresh = () => ({ v: VERSION, epoch: randomBytes(6).toString('hex'), ver: 0, offset: 0, head: '', tail: '', keep: KEEP, trimmed: false, total: 0,
   meta: { session: null, cwd: null, branch: null, model: null, title: null, compactions: 0, updated: null }, items: [] })
 
-let fd
-try { fd = openSync(path, 'r') } catch (e) { console.log(JSON.stringify({ error: 'unreadable: ' + e.message })); process.exit(0) }
+try { fd = openSync(path, 'r') } catch (e) { fd = undefined; return JSON.stringify({ error: 'unreadable: ' + e.message }) }
 const size = fstatSync(fd).size
 const bytes = (pos, len) => { const b = Buffer.alloc(len); const n = len ? readSync(fd, b, 0, len, pos) : 0; return b.subarray(0, n) }
 const mark = (pos, len) => createHash('sha1').update(bytes(pos, len)).digest('hex')
@@ -94,12 +103,13 @@ if (cacheFile) {
     if (ok) st = c
   } catch {}
 }
-if (have != null && st.offset > 0 && have === size && st.size === size) { closeSync(fd); console.log(JSON.stringify({ same: true, size })); process.exit(0) }
+if (have != null && st.offset > 0 && have === size && st.size === size) return JSON.stringify({ same: true, size })
 
 const byTool = new Map()
 for (const it of st.items) if (it.k === 'tool' && it.result === null) byTool.set(it.id, it)
 const m = st.meta
-const add = (it) => { st.items.push(it); st.total++ }
+// u: the change number of an item's latest version (added, or later given its result or summary).
+const add = (it) => { it.u = ++st.ver; st.items.push(it); st.total++ }
 function feed(o) {
   if (o.sessionId) m.session = o.sessionId
   if (o.cwd) m.cwd = o.cwd
@@ -122,7 +132,7 @@ function feed(o) {
       for (const r of c) {
         if (r.type !== 'tool_result') continue
         const t = byTool.get(r.tool_use_id)
-        if (t) { t.result = clip(resultText(r.content), 1500); t.error = !!r.is_error }
+        if (t) { t.result = clip(resultText(r.content), 1500); t.error = !!r.is_error; t.u = ++st.ver }
       }
       return
     }
@@ -134,7 +144,7 @@ function feed(o) {
       if (at >= 0) s = s.slice(at).replace(/^Summary:\s*/, '')
       s = s.split(/\n\s*If you need specific details from before compaction/)[0].replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim()
       const last = st.items.at(-1)
-      if (last && last.k === 'compact' && !last.summary) last.summary = clip(s, 20000)
+      if (last && last.k === 'compact' && !last.summary) { last.summary = clip(s, 20000); last.u = ++st.ver }
       else add({ k: 'compact', id: o.uuid, ts: o.timestamp, trigger: null, pre: null, post: null, summary: clip(s, 20000) })
       return
     }
@@ -196,11 +206,27 @@ if (cacheFile && (st.offset !== start || st.size !== size)) {
     if (Math.random() < 0.02) for (const n of readdirSync(cacheDir)) { const p = join(cacheDir, n); try { if (Date.now() - statSync(p).mtimeMs > 14 * 86400000) unlinkSync(p) } catch {} }
   } catch {}
 }
-closeSync(fd)
+closeSync(fd); fd = undefined
 
 // Print the last N turns. Stay well under the 8 MiB a mod can read back: drop the oldest until it fits.
-let keep = st.items.slice(cutAt(st.items, turnsWanted))
-const pack = () => JSON.stringify({ session: m.session, cwd: m.cwd, branch: m.branch, model: m.model, title: m.title, compactions: m.compactions, updated: m.updated, size, total: st.total, items: keep })
+const firstKept = cutAt(st.items, turnsWanted)
+let keep = st.items.slice(firstKept)
+// Item numbers count every item the log ever gave; the window is the end of the list, so it starts at total - length.
+const earlier = () => firstKept > 0 || st.trimmed || keep.length < st.items.length - firstKept
+const head = () => ({ session: m.session, cwd: m.cwd, branch: m.branch, model: m.model, title: m.title, compactions: m.compactions, updated: m.updated, size, total: st.total, earlier: earlier(), epoch: st.epoch, ver: st.ver })
+const since = opt('--since') != null ? Number(opt('--since')) : null
+const cFirst = Number(opt('--first')), cCount = Number(opt('--count'))
+if (since != null && opt('--epoch') === st.epoch && since <= st.ver && Number.isFinite(cFirst) && Number.isFinite(cCount)) {
+  const first = st.total - keep.length
+  const changed = []
+  keep.forEach((it, i) => { const sq = first + i; if (it.u > since || sq < cFirst || sq >= cFirst + cCount) changed.push([i, it]) })
+  return JSON.stringify({ ...head(), delta: true, first, count: keep.length, changed })
+}
+const pack = () => JSON.stringify({ ...head(), first: st.total - keep.length, items: keep })
 let out = pack()
 while (out.length > 4 * 1024 * 1024 && keep.length > 20) { keep = keep.slice(Math.ceil(keep.length / 4)); out = pack() }
-console.log(out)
+return out
+} finally { if (fd !== undefined) { try { closeSync(fd) } catch {} } }
+}
+
+if (process.argv[1] && (() => { try { return fileURLToPath(import.meta.url) === realpathSync(resolve(process.argv[1])) } catch { return false } })()) console.log(readTranscript(process.argv.slice(2)))

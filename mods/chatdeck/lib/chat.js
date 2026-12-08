@@ -195,7 +195,9 @@ export class Chat extends View {
     cx.spawn(async (cx) => {
       try {
         const path = await transcriptPath(addr);
-        let d = path ? await transcript(path, 40) : null;
+        // Only the turns on screen (and a couple more): a long chat's 40 turns were 2 MB that Herdr parsed on its UI
+        // thread at every reload while the agent worked. "Show earlier" asks for more.
+        let d = path ? await transcript(path, (this.shown || TURNS_SHOWN) + 2, cx) : null;
         // A new conversation has no log until its first message: that's "no messages yet", not an error.
         if (d?.error && /ENOENT|no such file/i.test(d.error)) d = null;
         if (addr !== this.addr) return;
@@ -534,6 +536,10 @@ export class Chat extends View {
     return v_flex().p(14).gap(10).rounded(12).border(1).border_color(t.blocked).bg(t.blocked + "14")
       .child(h_flex().gap(8).items_center().child(div().size(9).rounded_full().bg(t.blocked)).child(div().text_size(13.5).font_semibold().text_color(t.blocked).child("The agent needs you")))
       .when(Boolean(d.question), (e) => e.child(div().text_size(13).line_height(1.5).text_color(t.foreground).child(d.question)))
+      // What it asks about: the command, file or tool, as the terminal shows it above the question.
+      .when(Boolean(d.context), (e) => e.child(v_flex().id("dlg-ctx").max_h(260).overflow_y_scroll().py(8).px(10).rounded(8).border(1).border_color(t.border).bg(t.background)
+        .font_family(mono).text_size(12).line_height(1.5).text_color(t.muted)
+        .children(String(d.context).split("\n").map((l) => div().min_h(18).child(l || " ")))))
       .child(h_flex().flex_wrap().gap(8).children(d.options.map((o, i) => btn(t, "dlg-" + (o.key ?? "s" + o.steps), o.label, (_e, cx) => { answerDialog(this.addr, o); this.dialog = null; cx.notify(); }, i === 0 ? "amber" : "plain"))));
   }
 
@@ -635,6 +641,8 @@ export class Chat extends View {
     const all = this.turns();
     const earlier = Math.max(0, all.length - (this.shown || TURNS_SHOWN));
     const turns = earlier ? all.slice(earlier) : all;
+    // Older turns than the ones read: the log has more (only the ones on screen are read).
+    const more = earlier > 0 || Boolean(this.data?.earlier);
     const q = S("queue", {})[addr] || [];
     const body = [];
     // The empty and loading states sit well below the top, centered, rather than against the edge.
@@ -642,10 +650,10 @@ export class Chat extends View {
     else if (this.data.none || this.data.error) body.push(div().pt(56).w_full().text_center().text_size(13).line_height(1.5).text_color(t.dim).child(this.data.error ? "Couldn't read the session log: " + this.data.error
       : !isClaudeTerm(addr) ? nameOf(addr) + " isn't running Claude Code, so there's no chat to show. What you send below still goes to its terminal."
       : "No messages yet. Say what you want done below."));
-    if (earlier) body.push(h_flex().id("earlier").self_center().h(28).px(12).gap(6).items_center().rounded(14).border(1).border_color(t.border).cursor_pointer()
+    if (more) body.push(h_flex().id("earlier").self_center().h(28).px(12).gap(6).items_center().rounded(14).border(1).border_color(t.border).cursor_pointer()
       .text_size(12).text_color(t.muted).hover((h) => h.bg(t.hover))
-      .on_click((_e, cx) => { this.shown = (this.shown || TURNS_SHOWN) + TURNS_SHOWN; this.stick = false; this.wheelAt = Date.now(); cx.notify(); })
-      .child("Show " + Math.min(earlier, TURNS_SHOWN) + " earlier turns (" + earlier + " hidden)"));
+      .on_click((_e, cx) => { this.shown = (this.shown || TURNS_SHOWN) + TURNS_SHOWN; this.stick = false; this.wheelAt = Date.now(); if (all.length < this.shown) this.kick(cx); cx.notify(); })
+      .child(earlier ? "Show " + Math.min(earlier, TURNS_SHOWN) + " earlier turns" : "Show earlier turns"));
     turns.forEach((turn, ti) => {
       const lastTurn = ti === turns.length - 1;
       if (turn.compact) { body.push(this.compactCard(t, turn.compact, turn.id)); return; }

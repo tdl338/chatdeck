@@ -1,8 +1,9 @@
 // Shared by every Chatdeck part: state, data loaders and small UI pieces.
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, spaces, terminals, panes, shared, setShared, exec, hc, home, appHome, run, layout, theme, readTextFile, window } from "herdr";
+import { agents, spaces, terminals, panes, shared, setShared, exec, hc, home, appHome, run, layout, theme, readTextFile, window, checking } from "herdr";
 import * as fs from "fs/promises";
+import net from "net";
 
 export const MOD = "mods/chatdeck";
 export const BIN = () => appHome().replace(/\\/g, "/") + "/" + MOD + "/bin";
@@ -209,14 +210,14 @@ export async function readJson(path) {
 // has had a reply. Until then (a new or just-resumed chat, right after a restart) use the newest report any
 // conversation saved, leaving out windows that have reset since.
 let limitsCache = { at: 0, v: null };
-export async function latestLimits() {
+export async function latestLimits(cx = null) {
   if (Date.now() - limitsCache.at < 20000) return limitsCache.v;
   let v = null;
   try {
     // Each window (5-hour, weekly) from the newest session that reported it: a session may report only some of them.
     const js = "const fs=require('fs'),p=require('path');const d=process.argv[1];const w={};let at=null;for(const n of fs.readdirSync(d)){if(!n.endsWith('.json'))continue;try{const j=JSON.parse(fs.readFileSync(p.join(d,n),'utf8'));if(!j.rate_limits||!j.at)continue;for(const[k,v]of Object.entries(j.rate_limits)){if(v&&(!w[k]||j.at>w[k].at))w[k]={at:j.at,v}}if(!at||j.at>at)at=j.at}catch{}}const rl={};for(const k in w)rl[k]=w[k].v;process.stdout.write(JSON.stringify(at?{at,rate_limits:rl}:null))";
-    const r = await exec("node", ["-e", js, DATA() + "/sessions"]);
-    v = JSON.parse(r.stdout || "null");
+    const raw = await helperJob("limits", null, 15000, cx);
+    v = JSON.parse(raw ?? ((await exec("node", ["-e", js, DATA() + "/sessions"])).stdout || "null"));
   } catch {}
   limitsCache = { at: Date.now(), v };
   return v;
@@ -269,18 +270,119 @@ export async function transcriptPath(addr) {
   cache.set(k, { at: Date.now(), v });
   return v;
 }
-// The reader keeps a cache (chatdeck-data/cache) and only reads what the log gained since last time. When
-// nothing was added it says so, and the copy from last time is handed back as it is.
+// ---------- the helper (bin/helper.mjs) ----------
+// One node process that stays running: the reads below go to it instead of starting node each time. Whenever it
+// isn't there (not started yet, restarting on new code, or failing), the caller runs the script itself, and the
+// helper is asked to start (at most once a minute).
+const helper = { info: null, at: 0, downUntil: 0, askedAt: 0, ok: 0, fell: {}, last: null, savedAt: 0 };
+// Why calls fell back, kept in chatdeck-data/helper-client.json (per part of Chatdeck), for checking the helper is used.
+function noteHelper(job, why) {
+  if (why) { helper.fell[why] = (helper.fell[why] || 0) + 1; helper.last = { job, why, at: new Date().toISOString() }; } else helper.ok++;
+  if (Date.now() - helper.savedAt < 5000) return;
+  helper.savedAt = Date.now();
+  const part = (globalThis.__chatdeckPart ||= Math.random().toString(36).slice(2, 7));
+  (async () => {
+    const f = DATA() + "/helper-client.json";
+    let all = {};
+    try { all = JSON.parse((await readTextFile(f)) || "{}"); } catch {}
+    all[part] = { ok: helper.ok, fell: helper.fell, last: helper.last, at: new Date().toISOString() };
+    for (const k of Object.keys(all)) if (Date.now() - Date.parse(all[k].at || 0) > 3600000) delete all[k];
+    try { await fs.writeFile(f, JSON.stringify(all, null, 1)); } catch {}
+  })();
+}
+// JSON in plain ASCII, so its length is its length in bytes.
+const asciiJson = (o) => JSON.stringify(o).replace(/[\u007f-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+async function helperInfo(fresh) {
+  if (!fresh && helper.info && Date.now() - helper.at < 30000) return helper.info;
+  try { helper.info = JSON.parse(await readTextFile(DATA() + "/helper.json")); } catch { helper.info = null; }
+  helper.at = Date.now();
+  return helper.info;
+}
+function askForHelper() {
+  if (Date.now() - helper.askedAt < 60000) return;
+  helper.askedAt = Date.now();
+  exec("node", [BIN() + "/team.mjs", "helper"]).catch(() => {});
+}
+// The wait is cx.sleep (the caller's task context): Herdr has no setTimeout. Without a cx there is no time limit.
+async function httpPost(h, path, body, timeoutMs, cx) {
+  let sock = null;
+  const work = (async () => {
+    sock = await net.connect("127.0.0.1", h.port);
+    await sock.write("POST " + path + " HTTP/1.0\r\nHost: 127.0.0.1\r\nx-chatdeck-token: " + h.token + "\r\nContent-Type: application/json\r\nContent-Length: " + body.length + "\r\n\r\n" + body);
+    const parts = [];
+    for (;;) { const c = await sock.read(1 << 20); if (!c) break; parts.push(Buffer.from(c)); }
+    try { sock.close(); } catch {}
+    sock = null;
+    const text = Buffer.concat(parts).toString("utf8");
+    const he = text.indexOf("\r\n\r\n");
+    return { status: Number((/^HTTP\/\d\.\d (\d+)/.exec(text) || [])[1] || 0), body: he >= 0 ? text.slice(he + 4) : "" };
+  })();
+  const late = cx && typeof cx.sleep === "function" ? cx.sleep(timeoutMs).then(() => { throw new Error("timeout"); }) : null;
+  try { return await (late ? Promise.race([work, late]) : work); }
+  finally { if (sock) { try { sock.close(); } catch {} } }
+}
+// A job's answer (the script's JSON text), or null: then run the script yourself.
+export async function helperJob(job, args, timeoutMs = 15000, cx = null) {
+  if (checking()) return null;
+  if (Date.now() < helper.downUntil) { noteHelper(job, "waiting"); return null; }
+  let why = "no helper.json";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const h = await helperInfo(attempt > 0);
+    if (!h?.port || !h?.token) { why = "no helper.json"; break; }
+    let r = null;
+    try { r = await httpPost(h, "/job", asciiJson({ job, args }), timeoutMs, cx); } catch (e) { why = "error: " + String(e?.message ?? e).slice(0, 80); r = null; }
+    if (r && r.status === 200) { noteHelper(job, null); return r.body; }
+    // Starting again on new code, or the job failed: run it here this time.
+    if (r && (r.status === 503 || r.status === 500)) { if (r.status === 503) helper.downUntil = Date.now() + 3000; noteHelper(job, "answered " + r.status); return null; }
+    if (r) why = "answered " + r.status;
+    // Refused (stopped, or restarted on another port with another token): read its address again once.
+  }
+  noteHelper(job, why);
+  askForHelper();
+  helper.downUntil = Date.now() + 10000;
+  return null;
+}
+
+// Applies a changes-only answer of transcript.mjs to the copy it was asked about; null when it doesn't fit.
+export function applyDelta(prev, d) {
+  if (!d || !d.delta) return d;
+  if (!prev || !Array.isArray(prev.items) || prev.epoch !== d.epoch) return null;
+  const byIdx = new Map(d.changed.map(([i, it]) => [i, it]));
+  const items = new Array(d.count);
+  for (let i = 0; i < d.count; i++) {
+    if (byIdx.has(i)) { items[i] = byIdx.get(i); continue; }
+    const old = prev.items[d.first + i - prev.first];
+    if (!old) return null;
+    items[i] = old;
+  }
+  const { delta, changed, count, ...meta } = d;
+  return { ...meta, items };
+}
+
+// The reader keeps a cache (chatdeck-data/cache) and only reads what the log gained since last time. When nothing was
+// added it says so, and the copy from last time is handed back as it is. Through the helper, an update brings only
+// the items added or changed since our copy (a few KB instead of the whole window), merged here.
 const lastRead = new Map();
-export async function transcript(path, turns = 40) {
+export async function transcript(path, turns = 40, cx = null) {
   if (!path) return null;
   const k = path + "|" + turns, had = lastRead.get(k);
   try {
-    const args = [BIN() + "/transcript.mjs", path, "--turns", String(turns), "--cache", DATA() + "/cache"];
-    if (had) args.push("--have", String(had.size));
-    const r = await exec("node", args, { timeout: 20000 });
-    const d = JSON.parse(r.stdout);
-    if (d?.same) { if (had) return had; lastRead.delete(k); return transcript(path, turns); }
+    const base = [path, "--turns", String(turns), "--cache", DATA() + "/cache"];
+    const args = had ? [...base, "--have", String(had.size)] : base;
+    let d = null;
+    let raw = await helperJob("transcript", had && had.epoch && had.first != null ? [...args, "--since", String(had.ver), "--epoch", had.epoch, "--first", String(had.first), "--count", String(had.items.length)] : args, 15000, cx);
+    if (raw != null) {
+      d = JSON.parse(raw);
+      if (d?.delta) {
+        const nothingNew = had && !d.changed.length && d.first === had.first && d.count === had.items.length;
+        // Nothing to show changed: keep our copy (the same object, so the chat has nothing to redo).
+        if (nothingNew) { Object.assign(had, { size: d.size, ver: d.ver, updated: d.updated, total: d.total, earlier: d.earlier }); return had; }
+        d = applyDelta(had, d);
+        if (!d) { raw = await helperJob("transcript", base, 15000, cx); d = raw != null ? JSON.parse(raw) : null; }
+      }
+    }
+    if (d == null) d = JSON.parse((await exec("node", [BIN() + "/transcript.mjs", ...args], { timeout: 20000 })).stdout);
+    if (d?.same) { if (had) return had; lastRead.delete(k); return transcript(path, turns, cx); }
     if (d && !d.error && d.size) { lastRead.delete(k); lastRead.set(k, d); if (lastRead.size > 8) lastRead.delete(lastRead.keys().next().value); }
     return d;
   } catch (e) { return { error: String(e) }; }
@@ -431,7 +533,23 @@ export function parseDialog(text) {
   const before = lines.slice(Math.max(0, first - 12), first).map((l) => l.trim().replace(/^[☐☒✔✓□■●◯○•·]\s*/, ""))
     .filter((l) => l && !isSep(l) && !/^(Enter to|Esc to|Tab to|←|→)/.test(l) && !/^[✻✽✶✳✢*·⏺◐◓◑◒]?\s*(Working|Thinking|Brewing|Churning|Crunching|Pondering)\b/i.test(l) && !/\(\d+s\b|· \d+s/.test(l));
   const q = [...before].reverse().find((l) => /\?\s*$/.test(l));
-  return { question: q ?? before.slice(-2).join(" "), options: opts.slice(0, 6) };
+  // What the dialog is about: everything between its top rule and its question (the tool, the command or file and its
+  // description). Without it a permission prompt read only "Do you want to proceed?".
+  let context = null;
+  let top = first - 1;
+  while (top >= 0 && first - top <= 60 && !isSep(lines[top])) top--;
+  if (top >= 0 && isSep(lines[top])) {
+    const block = lines.slice(top + 1, first);
+    let qi = -1;
+    for (let i = block.length - 1; i >= 0; i--) if (/\?\s*$/.test(block[i])) { qi = i; break; }
+    const body = qi >= 0 ? block.slice(0, qi) : block;
+    while (body.length && !body[0].trim()) body.shift();
+    while (body.length && !body[body.length - 1].trim()) body.pop();
+    const ind = Math.min(...body.filter((l) => l.trim()).map((l) => l.search(/\S/)));
+    const out = body.map((l) => l.slice(Number.isFinite(ind) ? ind : 0));
+    if (out.length) context = (out.length > 14 ? [...out.slice(0, 13), "… " + (out.length - 13) + " more lines in the terminal"] : out).join("\n");
+  }
+  return { question: q ?? before.slice(-2).join(" "), context, options: opts.slice(0, 6) };
 }
 // Picks an option from parseDialog: its number, or arrow keys then Enter.
 export async function answerDialog(addr, o) {

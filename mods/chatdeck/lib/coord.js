@@ -4,7 +4,7 @@
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, terminals, spaces, exec, readTextFile, checking, hc, run, settings, pickFolder } from "herdr";
-import { S, setS, patchS, teamLog, listTeams, isCoord, onScreen, currentConvo, BIN, DATA, statusColor, statusWord, dot, btn, iconBtn, ICON, send, mono, hhmm, railFolded, span, openConvo } from "./common.js";
+import { S, setS, patchS, teamLog, listTeams, isCoord, onScreen, helperJob, currentConvo, BIN, DATA, statusColor, statusWord, dot, btn, iconBtn, ICON, send, mono, hhmm, railFolded, span, openConvo } from "./common.js";
 
 // Narrower than this (logical px) and Coordination shows one thing at a time: the team, a member's chat, or the log.
 const NARROW = 720;
@@ -93,16 +93,18 @@ export class Coord extends View {
         const busy = this.members().filter((m) => m.status === "working").map((m) => m.address);
         this.runTick = (this.runTick || 0) + 1;
         if (!busy.length) this.running = {};
-        else if (this.runTick % 2 === 1) { try { this.running = JSON.parse((await exec("node", [BIN() + "/running.mjs", ...busy])).stdout || "{}"); } catch {} }
+        else if (this.runTick % 2 === 1) { try { this.running = JSON.parse((await helperJob("running", busy, 15000, cx)) ?? ((await exec("node", [BIN() + "/running.mjs", ...busy])).stdout || "{}")); } catch {} }
         let sel = S("teamSel", null);
         // A member that ended is no longer selected: its chat closes and the status bar stops showing its leftovers.
         if (sel && terminals().length && !terminals().some((x) => x.address === sel && x.state === "live")) { setS("teamSel", null); sel = null; this.status = null; }
         this.syncChat(cx, sel);
-        if (sel) this.status = await loadStatus(sel);
+        if (sel) this.status = await loadStatus(sel, cx);
         // No member selected: the account's usage limits alone, the newest any session reported.
-        else { const s = await loadStatus(null); this.usage = s?.b?.rate_limits ? { b: { rate_limits: s.b.rate_limits } } : null; }
+        else { const s = await loadStatus(null, cx); this.usage = s?.b?.rate_limits ? { b: { rate_limits: s.b.rate_limits } } : null; }
       } catch {}
       this.loading = false;
+      // Until the first read, "No teams yet" would flash for a moment after every start or reload.
+      this.loadedOnce = true;
       cx.notify();
     });
   }
@@ -174,7 +176,7 @@ export class Coord extends View {
     this.syncChat(cx, next);
     if (next) {
       setS("coordLog", false);
-      cx.spawn(async (cx) => { this.status = await loadStatus(next); cx.notify(); });
+      cx.spawn(async (cx) => { this.status = await loadStatus(next, cx); cx.notify(); });
     }
     cx.notify();
   }
@@ -700,7 +702,7 @@ export class Coord extends View {
             div().id("tab-" + k).h(24).px(12).rounded(6).flex().items_center().text_size(12).cursor_pointer()
               .when(this.tab === k, (x) => x.bg(t.raised).font_semibold().text_color(t.foreground)).when(this.tab !== k, (x) => x.text_color(t.dim).hover((h) => h.text_color(t.foreground)))
               .on_click((_e, cx) => { this.tab = k; setS("coordTab", k); if (this.panel === "questions" || this.panel === "perms") this.panel = null; cx.notify(); }).child(label))))))
-      .when(!form, (e) => e.child(div().flex_1().min_h(0).relative().child(addForm ? addForm : team && (this.panel === "questions" || this.panel === "perms") ? this.panelView(t) : team && this.tab === "board" ? this.boardView(t, ms) : team ? this.graph(t, ms) : v_flex().size_full().px(24).items_center().justify_center().gap(10)
+      .when(!form, (e) => e.child(div().flex_1().min_h(0).relative().child(addForm ? addForm : team && (this.panel === "questions" || this.panel === "perms") ? this.panelView(t) : team && this.tab === "board" ? this.boardView(t, ms) : team ? this.graph(t, ms) : !this.loadedOnce ? div() : v_flex().size_full().px(24).items_center().justify_center().gap(10)
         .child(svg(ICON("coord")).size(22).text_color(t.accent))
         .child(div().text_center().text_size(15).text_color(t.foreground).child("No teams yet"))
         .child(div().max_w(380).text_center().text_size(12.5).line_height(1.5).text_color(t.dim).child("A team is a lead session that plans the work and runs long-lived workers. You talk to the lead; the graph here shows who is messaging whom."))

@@ -15,15 +15,19 @@
 // team has had no live member for 10 minutes. It runs under a small supervisor: when Chatdeck's code changes on disk
 // it exits and the supervisor starts it again on the new code, so an update reaches it without a restart by hand.
 //   node watchdog.mjs --team <id> [--once]
-import { readFileSync, openSync, readSync, fstatSync, closeSync, existsSync } from 'node:fs'
+import { readFileSync, openSync, readSync, fstatSync, closeSync, existsSync, readdirSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { watchdogCode, byRank, heldReportsOf, takeHeldReports, addHeldReport, REPORT_HOLD_MS, requestsOf, HOME, SESSIONS, hc, hcJson, labelsOf, readJson, writeJson, teamFile, appendLog, readLog, usage, holdsOf, updateHold, fyisOf, takeFyis, addFyi, fyiBlock, boardOf, questionsOf, now } from './teamkit.mjs'
 
 const argv = process.argv.slice(2)
-const id = argv[argv.indexOf('--team') + 1]
-if (!id || argv.indexOf('--team') < 0) { process.stderr.write('watchdog: --team <id> needed\n'); process.exit(1) }
+// --all: one watchdog for every team (Chatdeck starts this one); --team <id>: just that team (one look with --once,
+// and the self-test). --teams a,b limits --all to those teams.
+const ALL = argv.includes('--all')
+let id = argv.indexOf('--team') >= 0 ? argv[argv.indexOf('--team') + 1] : null
+if (!ALL && !id) { process.stderr.write('watchdog: --team <id> or --all needed\n'); process.exit(1) }
+const ONLY = argv.indexOf('--teams') >= 0 ? String(argv[argv.indexOf('--teams') + 1] || '').split(',').filter(Boolean) : null
 const ONCE = argv.includes('--once')
 // --dry: one look, printing what it would do; it sends nothing and changes no file.
 const DRY = argv.includes('--dry')
@@ -41,7 +45,20 @@ const CTX = { member: 200000, lead: 300000, afterTask: 150000 }
 const TEAM = join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs')
 
 const say = (to, text) => { if (!DRY) appendLog(id, { kind: 'watch', from: 'watchdog', to, text }); process.stdout.write((DRY ? '[dry] ' : '') + new Date().toLocaleTimeString() + '  ' + to + ': ' + text + '\n') }
-const stateFile = teamFile(id, 'watch-state.json')
+let stateFile = id ? teamFile(id, 'watch-state.json') : null
+const setTeam = (t) => { id = t; stateFile = teamFile(t, 'watch-state.json') }
+// The shared watchdog's own state: its code and heartbeat (team.mjs replaces one on older code) and its pid.
+const GLOBAL = join(HOME, 'chatdeck-data', 'watch.json')
+const ROOT = join(HOME, 'chatdeck-data', 'teams')
+// Every team's folder, but not a self-test's throwaway team (it runs without a watchdog on purpose).
+function teamsToWatch() {
+  let ds = []
+  try { ds = readdirSync(ROOT, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name) } catch {}
+  return ONLY ? ds.filter((d) => ONLY.includes(d)) : ds.filter((d) => !d.startsWith('selftest-'))
+}
+// One look at the terminals per round, shared by all teams (roster() asks for it).
+let lsCache = null
+const hasLive = (t) => ((lsCache || hcJson(['ls']) || {}).terminals || []).some((x) => x.state === 'live' && x.name && x.name.startsWith(t.slice(0, 20)))
 
 function tail(path, max = 96 * 1024) {
   try {
@@ -73,7 +90,7 @@ function contextTokens(address) {
 }
 
 function roster() {
-  const ls = hcJson(['ls']) || { terminals: [] }
+  const ls = lsCache || hcJson(['ls']) || { terminals: [] }
   const out = []
   for (const t of ls.terminals || []) {
     if (t.state !== 'live' || !t.name || !t.name.startsWith(id.slice(0, 20))) continue
@@ -328,11 +345,17 @@ function tick() {
   return true
 }
 
-if (ONCE || DRY) { process.stdout.write('Watchdog for team ' + id + ' (one look).\n'); tick(); process.exit(0) }
+if (ONCE || DRY) {
+  const teams = ALL ? teamsToWatch() : [id]
+  process.stdout.write('Watchdog for ' + (ALL ? 'teams ' + teams.join(', ') : 'team ' + id) + ' (one look).\n')
+  lsCache = ALL ? hcJson(['ls']) : null
+  for (const t of teams) { setTeam(t); try { tick() } catch (e) { process.stdout.write('tick failed for ' + t + ': ' + (e && e.stack || e) + '\n') } }
+  process.exit(0)
+}
 if (!CHILD) {
   // The supervisor: runs the watchdog (--child) and starts it again when it exits because Chatdeck's code changed.
   // A child that fails at once (an update still being written) is tried again a few times. Closing the terminal ends both.
-  process.stdout.write('Watchdog for team ' + id + ' (every 20s). Ctrl+C stops it.\n')
+  process.stdout.write('Watchdog for ' + (ALL ? 'every team' : 'team ' + id) + ' (every 20s). Ctrl+C stops it.\n')
   let child = null, startedAt = 0, quickFails = 0
   const run = () => {
     startedAt = Date.now()
@@ -346,17 +369,53 @@ if (!CHILD) {
   for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.on(sig, () => { if (child) child.kill('SIGTERM'); process.exit(0) })
   run()
 } else {
+  // The shared watchdog runs once: a second one started at the same moment (two team commands) leaves at once.
+  if (ALL) {
+    const g = readJson(GLOBAL, {})
+    let other = false
+    try { other = Boolean(g.pid && g.pid !== process.pid && Date.now() - Date.parse(g.beat || 0) < 60000 && process.kill(g.pid, 0)) } catch {}
+    if (other) { process.stdout.write('Another watchdog (pid ' + g.pid + ') already watches every team.\n'); process.exit(0) }
+    writeJson(GLOBAL, { code: CODE, beat: now(), pid: process.pid, teams: [] })
+  }
+  // Teams with no live members for 10 minutes: not watched (and nothing written) until a member is back.
+  const paused = new Set()
   const loop = () => {
     // The supervisor is gone (its terminal was closed or killed): so is this.
     if (process.ppid !== PARENT) process.exit(0)
-    // The team's folder was removed (the team deleted, or a self-test cleaning up after itself): stop, and write nothing,
-    // since writing its state would bring the folder back as an empty team.
-    if (!existsSync(teamFile(id, ''))) process.exit(0)
+    const teams = ALL ? teamsToWatch() : [id]
     // Chatdeck was updated: exit, and the supervisor starts this again on the new code.
-    if (watchdogCode().stamp !== CODE) { say('team', 'Chatdeck changed on disk: watchdog restarted on the new code'); process.exit(RESTART) }
-    let go = true
-    try { go = tick() } catch (e) { process.stdout.write('tick failed: ' + (e && e.stack || e) + '\n') }
-    if (go === false) { appendLog(id, { kind: 'watch', from: 'watchdog', to: 'team', text: 'no live members for 10 minutes: watchdog stopped' }); process.exit(0) }
+    if (watchdogCode().stamp !== CODE) {
+      for (const t of teams) if (!paused.has(t) && existsSync(teamFile(t, ''))) { setTeam(t); say('team', 'Chatdeck changed on disk: watchdog restarted on the new code') }
+      process.exit(RESTART)
+    }
+    // A single team's folder was removed (the team deleted, or a self-test cleaning up after itself): stop, and write
+    // nothing, since writing its state would bring the folder back as an empty team.
+    if (!ALL && !existsSync(teamFile(id, ''))) process.exit(0)
+    lsCache = ALL ? hcJson(['ls']) : null
+    let active = 0
+    for (const t of teams) {
+      if (!existsSync(teamFile(t, ''))) { paused.delete(t); continue }
+      setTeam(t)
+      if (ALL && !hasLive(t)) {
+        if (paused.has(t)) continue
+        // Empty since before this watchdog started: nothing to watch, and already said so.
+        const S0 = readJson(stateFile, {})
+        if (S0.emptySince && Date.now() - S0.emptySince >= T.gone) { paused.add(t); continue }
+      }
+      paused.delete(t)
+      let go = true
+      try { go = tick() } catch (e) { process.stdout.write('tick failed for ' + t + ': ' + (e && e.stack || e) + '\n') }
+      if (go === false) {
+        appendLog(t, { kind: 'watch', from: 'watchdog', to: 'team', text: 'no live members for 10 minutes: watchdog stopped' })
+        if (!ALL) process.exit(0)
+        paused.add(t)
+      } else active++
+    }
+    lsCache = null
+    if (ALL) {
+      writeJson(GLOBAL, { code: CODE, beat: now(), pid: process.pid, teams: teams.filter((t) => !paused.has(t)) })
+      if (!active) { process.stdout.write('No team has live members: watchdog stopped.\n'); process.exit(0) }
+    }
     setTimeout(loop, 20000)
   }
   loop()

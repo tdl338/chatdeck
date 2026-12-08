@@ -54,7 +54,7 @@ import { join, resolve, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { runningOf } from './running.mjs'
-import { watchdogCode, readJson, heldReportsOf, addHeldReport, takeHeldReports, isRoutineReport, REPORT_HOLD_MS, requestsOf, addRequest, closeRequest, usage, addHold, holdsOf, updateHold, addFyi, takeFyis, fyiBlock, addQuestion, questionsOf, updateQuestion, boardOf, addTask, changeTask, nextTaskFor, byRank, orderTasks, STATUSES, proposeRules, appliedRules, setRules, settingsPathOf } from './teamkit.mjs'
+import { watchdogCode, helperCode, readJson, heldReportsOf, addHeldReport, takeHeldReports, isRoutineReport, REPORT_HOLD_MS, requestsOf, addRequest, closeRequest, usage, addHold, holdsOf, updateHold, addFyi, takeFyis, fyiBlock, addQuestion, questionsOf, updateQuestion, boardOf, addTask, changeTask, nextTaskFor, byRank, orderTasks, STATUSES, proposeRules, appliedRules, setRules, settingsPathOf } from './teamkit.mjs'
 import { ask, jevOn, readChoice, readScore, EFFORT_RUBRIC, MODEL_CRITERIA } from './jev.mjs'
 
 const HOME = process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app')
@@ -356,9 +356,20 @@ function kitPlan(kit, cwd, servers = () => []) {
 const MEMBER_COMPACT = Number(process.env.CHATDECK_MEMBER_COMPACT ?? 250000)
 // allow: the kit's MCP allowlist (kitPlan), written as allowedMcpServers; null leaves MCP servers alone.
 // projectMcp: the project (.mcp.json) servers it approves and turns off, so Claude Code doesn't ask (kitPlan).
+let hookViaHelperMemo = null
+function hookViaHelper() {
+  // Only with the client there: a hook command that can't run (bash exits 127) lets every tool call through.
+  if (hookViaHelperMemo == null) hookViaHelperMemo = process.platform !== 'win32' && !process.env.CHATDECK_NO_HELPER && existsSync(join(HOME, 'mods', 'chatdeck', 'bin', 'chatdeck-hook')) && spawnSync('bash', ['-c', 'true']).status === 0
+  return hookViaHelperMemo
+}
 function gateSettings(id, name, readsOnly, allow = null, projectMcp = null) {
   const p = join(dirOf(id), 'gate', name + '.json')
-  const cmd = 'node "' + join(HOME, 'mods', 'chatdeck', 'bin', 'taskgate.mjs').replace(/\\/g, '/') + '" --team ' + id + ' --name ' + name + (readsOnly ? ' --reads-only' : '')
+  // Through bin/chatdeck-hook (bash, handing the work to the helper; it runs taskgate.mjs itself whenever the helper
+  // can't answer) where bash is there; else, and on Windows, the script.
+  const via = hookViaHelper()
+    ? 'bash "' + join(HOME, 'mods', 'chatdeck', 'bin', 'chatdeck-hook') + '" gate'
+    : 'node "' + join(HOME, 'mods', 'chatdeck', 'bin', 'taskgate.mjs').replace(/\\/g, '/') + '"'
+  const cmd = via + ' --team ' + id + ' --name ' + name + (readsOnly ? ' --reads-only' : '')
   const hooks = {
     PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: cmd, timeout: 20 }] }],
     SessionStart: [{ matcher: 'compact', hooks: [{ type: 'command', command: cmd + ' --event session-start', timeout: 20 }] }],
@@ -460,24 +471,52 @@ function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive
 
 // One watchdog per team (bin/watchdog.mjs): delivers held work after a usage-limit reset, nudges a stalled
 // team, compacts members whose context grew large, and hands over FYIs. Started by the commands that run a team.
+// One watchdog watches every team (watchdog.mjs --all, terminal "chatdeck-watch"). Before 0.1.15 each team had its
+// own (<team>-watch): those are replaced by the shared one.
+const WATCH_NAME = 'chatdeck-watch'
 function ensureWatchdog(id) {
   if (!id || process.env.CHATDECK_NO_WATCHDOG) return null
-  const name = (id + '-watch').toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 32)
   const ls = hcJson(['ls']) || { terminals: [] }
-  const cur = (ls.terminals || []).find((t) => t.name === name && t.state === 'live')
+  const live = (ls.terminals || []).filter((t) => t.state === 'live')
+  const gone = (address) => { for (let i = 0; i < 20 && (() => { const y = hcJson(['get', address]); const z = y && (y.terminal || y); return z && z.state === 'live' })(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250) }
+  for (const t of live) {
+    if (t.name === WATCH_NAME || !/-watch$/.test(t.name || '')) continue
+    const g = hcJson(['get', t.address]), x = g && (g.terminal || g)
+    if (!x || !labelsOf(x)['chatdeck.watch']) continue
+    hc(['kill', t.address]); gone(t.address); hc(['rm', t.address])
+  }
+  const cur = live.find((t) => t.name === WATCH_NAME)
   if (cur) {
     // Still on old code: a watchdog restarts itself when Chatdeck changes, but one started before it could (or whose
     // restart failed) keeps running what it loaded. Given a minute to notice the change itself, then replaced.
-    const S = readJson(join(dirOf(id), 'watch-state.json'), {}), code = watchdogCode()
+    const S = readJson(join(HOME, 'chatdeck-data', 'watch.json'), {}), code = watchdogCode()
+    if (S.code === code.stamp || Date.now() - code.at < 60000) return cur.address
+    const g = hcJson(['get', cur.address]), x = g && (g.terminal || g)
+    if (x && x.created_ms && Date.now() - x.created_ms < 60000) return cur.address
+    hc(['kill', cur.address]); gone(cur.address); hc(['rm', cur.address])
+    log(id, { kind: 'watch', from: 'watchdog', to: 'team', text: 'was running older Chatdeck code: restarted it on the current code' })
+  }
+  const r = hc(['run', '--bg', '--name', WATCH_NAME, '--no-parent', '--outlive-parent', '--no-notify', '--label', 'chatdeck.watch=all', '--cwd', HOME, '--json', '--', 'node', join(HOME, 'mods', 'chatdeck', 'bin', 'watchdog.mjs'), '--all'])
+  try { const j = JSON.parse(r.stdout); return j.address || (j.terminal && j.terminal.address) } catch { return null }
+}
+// The helper (helper.mjs, terminal "chatdeck-helper"): one node process the mod and the hooks hand small jobs to,
+// instead of starting node each time. Started by the mod (and "team helper"); replaced when it runs old code and
+// didn't start again on its own within a minute.
+const HELPER_NAME = 'chatdeck-helper'
+function ensureHelper() {
+  if (process.env.CHATDECK_NO_HELPER) return null
+  const ls = hcJson(['ls']) || { terminals: [] }
+  const cur = (ls.terminals || []).find((t) => t.name === HELPER_NAME && t.state === 'live')
+  if (cur) {
+    const S = readJson(join(HOME, 'chatdeck-data', 'helper.json'), {}), code = helperCode()
     if (S.code === code.stamp || Date.now() - code.at < 60000) return cur.address
     const g = hcJson(['get', cur.address]), x = g && (g.terminal || g)
     if (x && x.created_ms && Date.now() - x.created_ms < 60000) return cur.address
     hc(['kill', cur.address])
     for (let i = 0; i < 20 && (() => { const y = hcJson(['get', cur.address]); const z = y && (y.terminal || y); return z && z.state === 'live' })(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250)
     hc(['rm', cur.address])
-    log(id, { kind: 'watch', from: 'watchdog', to: 'team', text: 'was running older Chatdeck code: restarted it on the current code' })
   }
-  const r = hc(['run', '--bg', '--name', name, '--no-parent', '--outlive-parent', '--no-notify', '--label', 'chatdeck.watch=' + id, '--cwd', HOME, '--json', '--', 'node', join(HOME, 'mods', 'chatdeck', 'bin', 'watchdog.mjs'), '--team', id])
+  const r = hc(['run', '--bg', '--name', HELPER_NAME, '--no-parent', '--outlive-parent', '--no-notify', '--label', 'chatdeck.helper=1', '--cwd', HOME, '--json', '--', 'node', join(HOME, 'mods', 'chatdeck', 'bin', 'helper.mjs')])
   try { const j = JSON.parse(r.stdout); return j.address || (j.terminal && j.terminal.address) } catch { return null }
 }
 // The transcripts of everyone the team has run (for proposing permission rules).
@@ -557,6 +596,8 @@ async function main() {
   if (cmd === 'help' && argv[0] && HELP[argv[0].toLowerCase()]) { out(HELP[argv[0].toLowerCase()]); return }
   if (cmd === 'help' && argv[0]) { out('No topic "' + argv[0] + '". Topics: ' + Object.keys(HELP).join(', ') + '. "team help" alone lists every command.'); return }
   if (!cmd || cmd === 'help' || cmd === '--help') { out(readFileSync(new URL(import.meta.url), 'utf8').split('\n').filter((l) => l.startsWith('//')).map((l) => l.slice(3)).join('\n')); return }
+  // team helper: start Chatdeck's helper if it isn't running (no team needed).
+  if (cmd === 'helper') { out({ helper: ensureHelper() }); return }
   if (cmd === 'teams') {
     let ids = []
     try { ids = readdirSync(ROOT) } catch {}

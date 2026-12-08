@@ -4,7 +4,8 @@
 // has taken (status "doing"). Without one it may read, look around and use the team and hc commands,
 // to take a task or ask the lead for one; everything else is refused with an explanation.
 //   node taskgate.mjs --team <id> --name <member>     (stdin: the hook's JSON)
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync, realpathSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
@@ -14,25 +15,40 @@ import { openSync, readSync, fstatSync, closeSync } from 'node:fs'
 const TEAM_JS = join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs').replace(/\\/g, '/')
 const teamCmdText = (args) => 'node "' + TEAM_JS + '" ' + args
 
-const argv = process.argv.slice(2)
+// The gate as a function, for the helper (helper.mjs) and for this script: the hook's arguments, its JSON input, and
+// the member's environment and folder. Returns the exit code and what it would print; Claude Code reads exit 2 as
+// "refused" with the reason on stderr.
+class GateExit { constructor(code) { this.code = code } }
+export function runGate(args, input = {}, env = process.env, cwd = process.cwd()) {
+  const io = { out: '', err: '' }
+  const out = (x) => { io.out += x }, err = (x) => { io.err += x }
+  try {
+    gate(args, input || {}, env, cwd, out, err)
+    return { code: 0, ...io }
+  } catch (e) {
+    if (e instanceof GateExit) return { code: e.code, ...io }
+    throw e
+  }
+}
+
+function gate(args, input, env, cwd, out, err) {
+const argv = args
 const arg = (k) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : null }
 const team = arg('--team'), name = arg('--name')
 // --reads-only: the lead runs this hook only for the re-read guard below, not the task board.
-let input = {}
-try { input = JSON.parse(readFileSync(0, 'utf8') || '{}') } catch {}
 const tool = input.tool_name || ''
 const ti = input.tool_input || {}
-const allow = () => process.exit(0)
-if (!team || !name || process.env.CHATDECK_NO_GATE) allow()
+const allow = () => { throw new GateExit(0) }
+if (!team || !name || env.CHATDECK_NO_GATE) allow()
 const event = arg('--event') || 'pre-tool'
 const isLeadHook = argv.includes('--reads-only')
 
 // ---- After a compaction (SessionStart, source "compact"): the summary blurs the first message, which held the
 // rules, the task and the worktree. Put the short rules and the exact current state back.
 if (event === 'session-start') {
-  const r = spawnSync('node', [TEAM_JS, 'brief', '--name', name, '--team', team], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: '' } })
+  const r = spawnSync('node', [TEAM_JS, 'brief', '--name', name, '--team', team], { encoding: 'utf8', env: { ...env, HC_TERMINAL_ID: '' } })
   const text = (r.stdout || '').trim()
-  if (r.status === 0 && text) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } }))
+  if (r.status === 0 && text) out(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } }))
   allow()
 }
 
@@ -42,7 +58,7 @@ if (event === 'session-start') {
 // gets forgotten. Never twice in a row, and at most once per task every 20 minutes, so it can't loop or nag. The
 // watchdog's later reminder (idle with a task in Doing) stays as a backup.
 if (event === 'stop') {
-  if (isLeadHook || input.stop_hook_active || process.env.CHATDECK_NO_STOP_CHECK) allow()
+  if (isLeadHook || input.stop_hook_active || env.CHATDECK_NO_STOP_CHECK) allow()
   const doing = boardOf(team).tasks.filter((t) => t.owner === name && t.status === 'doing')
   const reqs = requestsOf(team).filter((x) => x.status === 'open')
   const owes = reqs.filter((x) => x.to === name), waits = reqs.filter((x) => x.from === name)
@@ -93,7 +109,7 @@ if (event === 'stop') {
   if (owedNow.length) say.push('You owe an answer to ' + owedNow.map((x) => x.id + ' from ' + x.from).join(', ') + ': ' + teamCmdText('send <asker> "<answer>" --re <id>') + '.')
   say.push('If you are deliberately pausing (a background build is running, or you are waiting on a teammate), say so in one line and end your turn again: this reminder comes only once.')
   appendLog(team, { kind: 'watch', from: 'board', to: name, text: 'turn ended without ' + (needTask ? 'a report on ' + t.id : '') + (needTask && owedNow.length ? ' or ' : '') + (owedNow.length ? 'an answer to ' + owedNow.map((x) => x.id).join(', ') : '') + ': asked once' })
-  process.stdout.write(JSON.stringify({ decision: 'block', reason: 'Before you end your turn: ' + say.join(' ') }))
+  out(JSON.stringify({ decision: 'block', reason: 'Before you end your turn: ' + say.join(' ') }))
   allow()
 }
 
@@ -106,8 +122,8 @@ if (event === 'stop') {
   const shellText = tool === 'Bash' || tool === 'PowerShell' ? String(ti.command || '') : tool === 'REPL' ? String(ti.code || '') : ''
   const shellWrites = shellText && SETTINGS_REL.test(shellText) && /(>|\btee\b|Set-Content|Add-Content|Out-File|\bsed\s+-i|\b(cp|mv|Copy-Item|Move-Item|Remove-Item|rm)\b|\b(write|edit)\s*\(|writeFile|appendFile|update-config)/i.test(shellText)
   if (writesFile || shellWrites) {
-    process.stderr.write('Not changed: Claude Code\'s settings (permission rules among them) are the person\'s to change, not a team session\'s. To propose a permission rule, run ' + teamCmdText('perms') + ' to see the proposals and tell ' + (isLeadHook ? 'the person' : 'the lead') + ' which one you need' + (isLeadHook ? ' (team ask "Allow <rule>?", or ask them to use Permissions in Coordination)' : ' (team report)') + '; the person allows it in Coordination > Permissions. If the person asked for this change in your chat, ask them to apply it there.\n')
-    process.exit(2)
+    err('Not changed: Claude Code\'s settings (permission rules among them) are the person\'s to change, not a team session\'s. To propose a permission rule, run ' + teamCmdText('perms') + ' to see the proposals and tell ' + (isLeadHook ? 'the person' : 'the lead') + ' which one you need' + (isLeadHook ? ' (team ask "Allow <rule>?", or ask them to use Permissions in Coordination)' : ' (team report)') + '; the person allows it in Coordination > Permissions. If the person asked for this change in your chat, ask them to apply it there.\n')
+    throw new GateExit(2)
   }
 }
 
@@ -116,7 +132,7 @@ if (event === 'stop') {
 // re-read is refused with how to read just the part needed; doing the same Read again right after is allowed.
 const READ_GUARD_BYTES = 40 * 1024
 function rereadGuard() {
-  if (tool !== 'Read' || !ti.file_path || ti.offset != null || ti.limit != null || process.env.CHATDECK_NO_READ_GUARD) return
+  if (tool !== 'Read' || !ti.file_path || ti.offset != null || ti.limit != null || env.CHATDECK_NO_READ_GUARD) return
   // Only a Read the model makes itself (tool_use_id "toolu_…") puts the file into the conversation. A Read inside a
   // REPL script ("repl_…") returns it to the script, which passes on only what it returns: refusing that saves
   // nothing and can break a script that reads a file to edit it. No id: let it through.
@@ -127,7 +143,7 @@ function rereadGuard() {
   // The conversation's size now, from the status-line bridge: when it is smaller than at the last read, the
   // conversation was compacted (or cleared) since, and that copy is gone.
   let ctx = null
-  try { const j = JSON.parse(readFileSync(join(SESSIONS, (process.env.HC_TERMINAL_ID || '') + '.json'), 'utf8')); const u = j.context_window && j.context_window.current_usage; if (u && (!input.session_id || j.session_id === input.session_id)) ctx = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) } catch {}
+  try { const j = JSON.parse(readFileSync(join(SESSIONS, (env.HC_TERMINAL_ID || '') + '.json'), 'utf8')); const u = j.context_window && j.context_window.current_usage; if (u && (!input.session_id || j.session_id === input.session_id)) ctx = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) } catch {}
   const f = teamFile(team, 'reads-' + name + '.json')
   const R = readJson(f, {})
   const sid = input.session_id || 'session'
@@ -141,8 +157,8 @@ function rereadGuard() {
   prev.warned = new Date(now).toISOString(); writeJson(f, R)
   const kb = Math.round(st.size / 1024), tok = Math.round(st.size / 4 / 1000)
   const changed = st.mtimeMs > Date.parse(prev.at)
-  process.stderr.write('Not read again: you already read ' + ti.file_path + ' (' + kb + ' KB, about ' + tok + 'k tokens) in full at ' + new Date(prev.at).toLocaleTimeString() + ', and that copy is still in your conversation' + (changed ? '; the file has changed since' : ', and the file has not changed since') + '. A second full copy costs tokens on every step after it. Find what you need with Grep, then Read only those lines with offset and limit' + (changed ? ' (or see what changed with git diff)' : '') + '. If you really need the whole file again, run the same Read once more: it will be allowed.\n')
-  process.exit(2)
+  err('Not read again: you already read ' + ti.file_path + ' (' + kb + ' KB, about ' + tok + 'k tokens) in full at ' + new Date(prev.at).toLocaleTimeString() + ', and that copy is still in your conversation' + (changed ? '; the file has changed since' : ', and the file has not changed since') + '. A second full copy costs tokens on every step after it. Find what you need with Grep, then Read only those lines with offset and limit' + (changed ? ' (or see what changed with git diff)' : '') + '. If you really need the whole file again, run the same Read once more: it will be allowed.\n')
+  throw new GateExit(2)
 }
 rereadGuard()
 if (isLeadHook) allow()
@@ -152,7 +168,7 @@ if (isLeadHook) allow()
 function gitGuard() {
   const text = tool === 'Bash' || tool === 'PowerShell' ? String(ti.command || '') : tool === 'REPL' ? [...String(ti.code || '').matchAll(/\$`([^`]*)`/g)].map((m) => m[1]).join(' ; ') : ''
   if (!/\bgit\b[^;&|]*\b(checkout|switch)\b/.test(text)) return
-  const cwd0 = input.cwd || process.cwd()
+  const cwd0 = input.cwd || cwd
   let cwd = cwd0, hit = null
   for (const part of text.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, (q) => q.replace(/[;&|]/g, ' ')).split(/\s*(?:&&|\|\||;)\s*/)) {
     const cd = /^\s*(?:cd|Set-Location|pushd)\s+(?:-d\s+)?["']?([^"']+?)["']?\s*$/i.exec(part)
@@ -181,9 +197,9 @@ function gitGuard() {
   const sharers = [...live.keys()].filter((n) => n !== name && !wts[n])
   const shared = here === main && (own || sharers.length)
   if (!other && !shared) return
-  process.stderr.write('Not run: ' + hit.cmd.slice(0, 100) + ' would switch the branch of ' + top.stdout.trim() + ', ' + (other ? other[0] + '\'s worktree' : 'the team\'s main folder, which ' + (sharers.length ? sharers.join(', ') + (sharers.length > 1 ? ' also work' : ' also works') + ' in' : 'others use')) + ', and change their files under them. '
+  err('Not run: ' + hit.cmd.slice(0, 100) + ' would switch the branch of ' + top.stdout.trim() + ', ' + (other ? other[0] + '\'s worktree' : 'the team\'s main folder, which ' + (sharers.length ? sharers.join(', ') + (sharers.length > 1 ? ' also work' : ' also works') + ' in' : 'others use')) + ', and change their files under them. '
     + (own ? 'Work in your own worktree, ' + wts[name].path + ': cd there and switch branches there.' : 'Make your own worktree and work there: git worktree add ../' + top.stdout.trim().split(/[\\/]/).pop() + '-' + name + ' <branch> (or ask the lead to restart you with --worktree). To build on another member\'s branch, have it pushed and branch from origin/<branch>.') + '\n')
-  process.exit(2)
+  throw new GateExit(2)
 }
 gitGuard()
 
@@ -248,7 +264,7 @@ if (tool === 'REPL' && ti.code) {
 // team work. Writing there, or looking there with a read-only command, needs no task and doesn't ask the lead (leads
 // were answering "no memory file needed" several times a day).
 const slash = (p) => String(p || '').replace(/\\/g, '/')
-const claudeDir = slash(resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'))).toLowerCase()
+const claudeDir = slash(resolve(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'))).toLowerCase()
 const isMemoryPath = (p) => {
   if (!p) return false
   const n = slash(resolve(String(p))).toLowerCase()
@@ -272,7 +288,7 @@ if ((tool === 'Bash' || tool === 'PowerShell') && ti.command) {
 const doneIds = new Set(b.tasks.filter((t) => t.status === 'done').map((t) => t.id))
 // Without a task in Doing: take one for the member if there is one it may take, else ask the lead for one.
 const what = tool === 'Bash' ? String(ti.command || '').slice(0, 80) : tool === 'Edit' || tool === 'Write' ? String(ti.file_path || '').split(/[\\/]/).pop() : tool
-const block = (m) => { process.stderr.write('Blocked by the team\'s task board (' + tool + '). ' + m + ' You can still read files and use team and hc commands.\n'); process.exit(2) }
+const block = (m) => { err('Blocked by the team\'s task board (' + tool + '). ' + m + ' You can still read files and use team and hc commands.\n'); throw new GateExit(2) }
 const take = (t, how) => {
   changeTask(team, t.id, { owner: name, status: 'doing' }, name, how)
   appendLog(team, { kind: 'task', from: name, to: 'board', text: t.id + ' taken (by the board, ' + how + '): ' + t.title, task: t.id })
@@ -290,7 +306,7 @@ let asked = false
 if (Date.now() - last > 10 * 60000) {
   const waiting = mine.find((t) => t.status === 'todo')
   const text = name + ' needs a task: it tried to work (' + tool + (what && what !== tool ? ': ' + what : '') + ') with nothing in Doing' + (waiting ? ' (its ' + waiting.id + ' waits for ' + waiting.after + ')' : '') + '. Add one: team task add "…" --for ' + name + ' , or tell it to wait.'
-  const r = spawnSync('node', [TEAM_JS, 'report', text, '--team', team], { encoding: 'utf8', env: process.env })
+  const r = spawnSync('node', [TEAM_JS, 'report', text, '--team', team], { encoding: 'utf8', env: env })
   asked = r.status === 0
   if (asked) { asks[name] = new Date().toISOString(); writeJson(teamFile(team, 'gate-asks.json'), asks) }
 }
@@ -298,3 +314,13 @@ const recent = !asked && Date.now() - last <= 10 * 60000
 if (!asked && !recent) block('You have no task on the board, and the board could not reach the lead to ask for one. Ask it yourself with: ' + teamCmdText('report "I need a task on the board"') + ' , then end your turn and wait. To check for an open task: ' + teamCmdText('task next'))
 block((asked ? 'You have no task on the board, so the board has asked the lead for one for you.' : 'You have no task on the board; the lead was already asked for one at ' + new Date(last).toLocaleTimeString() + '.')
   + ' End your turn now and wait: the task arrives as a message. When it does, take it with: ' + teamCmdText('task take <id>') + ' . To check for an open task yourself: ' + teamCmdText('task next'))
+}
+
+if (process.argv[1] && (() => { try { return fileURLToPath(import.meta.url) === realpathSync(resolve(process.argv[1])) } catch { return false } })()) {
+  let input = {}
+  try { input = JSON.parse(readFileSync(0, 'utf8') || '{}') } catch {}
+  const r = runGate(process.argv.slice(2), input)
+  if (r.out) process.stdout.write(r.out)
+  if (r.err) process.stderr.write(r.err)
+  process.exitCode = r.code
+}

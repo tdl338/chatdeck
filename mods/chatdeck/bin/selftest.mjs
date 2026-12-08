@@ -4,9 +4,9 @@
 // real team.mjs, taskgate.mjs and watchdog.mjs. --live adds one real Haiku member (a few cents) to check tool kits
 // and reporting end to end. --keep leaves the team and terminals in place for a look.
 //   node selftest.mjs [--live [--cwd <trusted folder>]] [--keep] [--json]
-import { spawnSync } from 'node:child_process'
-import { writeFileSync, mkdirSync, rmSync, readFileSync, existsSync, chmodSync } from 'node:fs'
-import { join } from 'node:path'
+import { spawnSync, spawn } from 'node:child_process'
+import { writeFileSync, mkdirSync, rmSync, readFileSync, existsSync, chmodSync, realpathSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { HOME, ROOT, SESSIONS, hc, hcJson, readJson, writeJson } from './teamkit.mjs'
 
@@ -156,6 +156,45 @@ try {
     return expect(r.status === 0 && Date.now() - t0 < 10000 && !back, 'exit ' + r.status + ' after ' + (Date.now() - t0) + ' ms, folder back ' + back + ' ' + (r.stderr || '').slice(0, 200))
   })
 
+  check('one watchdog watches several teams in a round, and leaves a removed team folder removed', () => {
+    const second = id + '-b', gone = id + '-gone'
+    const d2 = join(ROOT, second); mkdirSync(d2, { recursive: true }); writeFileSync(join(d2, 'team.json'), JSON.stringify({ name: second }))
+    const r = spawnSync('node', [WATCH, '--all', '--once', '--teams', [id, second, gone].join(',')], { encoding: 'utf8', timeout: 60000, env: { ...process.env, HC_TERMINAL_ID: '' } })
+    const both = new RegExp('teams ' + id + ', ' + second).test(r.stdout || '')
+    const stateB = existsSync(join(d2, 'watch-state.json'))
+    const back = existsSync(join(ROOT, gone))
+    rmSync(d2, { recursive: true, force: true })
+    return expect(r.status === 0 && both && stateB && !back, 'exit ' + r.status + ', saw ' + (r.stdout || '').split('\n')[0] + ', second watched ' + stateB + ', removed folder back ' + back + ' ' + (r.stderr || '').slice(0, 200))
+  })
+
+  check('the hook client answers exactly like the gate script, through the helper and without it', () => {
+    if (process.platform === 'win32' || spawnSync('bash', ['-c', 'true']).status !== 0) return true
+    // A helper for this check, unless one is running already (then it's used).
+    const info = readJson(join(HOME, 'chatdeck-data', 'helper.json'), {})
+    let alive = false
+    try { alive = Boolean(info.pid && process.kill(info.pid, 0)) } catch {}
+    const started = alive ? null : spawn('node', [join(BIN, 'helper.mjs')], { stdio: 'ignore' })
+    if (started) sleep(2500)
+    const client = (as, input, extra = {}) => {
+      const r = spawnSync('bash', [join(BIN, 'chatdeck-hook'), 'gate', '--team', id, '--name', as], { input: JSON.stringify(input), encoding: 'utf8', env: { ...base, HC_TERMINAL_ID: terms[as], ...extra } })
+      return { code: r.status, err: r.stderr || '', out: r.stdout || '' }
+    }
+    const norm = (r) => JSON.stringify([r.code, r.out, r.err.replace(/\d{1,2}:\d{2}:\d{2}(\s?[AP]M)?/g, 't')])
+    const cases = [
+      ['docs', { tool_name: 'Edit', tool_input: { file_path: join(work, 'x.md') }, session_id: 's-docs', tool_use_id: 'toolu_c1' }],
+      ['docs', { tool_name: 'Write', tool_input: { file_path: join(work, '.claude', 'settings.local.json'), content: '{}' }, session_id: 's-docs', tool_use_id: 'toolu_c2' }],
+      ['docs', { tool_name: 'Write', tool_input: { file_path: join(work, '.claude', 'projects', 'p', 'memory', 'n.md'), content: 'x' }, session_id: 's-docs', tool_use_id: 'toolu_c3' }],
+    ]
+    const bad = []
+    for (const [as, input] of cases) {
+      const g = gate(as, input), viaHelper = client(as, input), without = client(as, input, { CHATDECK_NO_HELPER: '1' })
+      const want = norm({ code: g.code, out: '', err: g.err })
+      if (norm(viaHelper) !== want || norm(without) !== want) bad.push(input.tool_name + ': script ' + g.code + ', helper ' + viaHelper.code + ', without ' + without.code + ' ' + viaHelper.err.slice(0, 80))
+    }
+    if (started) started.kill()
+    return expect(!bad.length, bad.join(' | '))
+  })
+
   check('re-reading a large file whole is refused once; reads inside scripts are left alone', () => {
     const big = join(work, 'big.txt'); writeFileSync(big, 'x'.repeat(60 * 1024))
     const read = (idTool) => gate('verifier', { tool_name: 'Read', tool_input: { file_path: big }, session_id: 's-ver', tool_use_id: idTool }).code
@@ -278,7 +317,10 @@ try {
     const term = j && hcJson(['get', j.address]); const cwd = term && (term.terminal || term).cwd
     const status = g('status', '--porcelain').stdout.trim()
     const listed = (file('worktrees.json', {}).wt || {}).path
-    return expect(j && existsSync(join(path, 'a.txt')) && status === '' && listed && String(cwd || '').replace(/\\/g, '/').toLowerCase() === path.replace(/\\/g, '/').toLowerCase(),
+    // The same folder can have two spellings: macOS's temp folder /var/… is a link to /private/var/…, and git (which
+    // names the worktree) gives the resolved one. Compare them resolved.
+    const same = (a, b) => { const r = (p) => { try { return realpathSync(p) } catch { return resolve(String(p)) } }; return r(a).replace(/\\/g, '/').toLowerCase() === r(b).replace(/\\/g, '/').toLowerCase() }
+    return expect(j && existsSync(join(path, 'a.txt')) && status === '' && listed && cwd && same(cwd, path) && same(listed, path),
       'out ' + (r.stdout + r.stderr).slice(0, 200) + ' | exists ' + existsSync(path) + ' | status "' + status + '" | cwd ' + cwd)
   })
 
