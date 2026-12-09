@@ -114,8 +114,9 @@ for (const it of st.items) if (it.k === 'tool' && it.result === null) byTool.set
 const m = st.meta
 // u: the change number of an item's latest version (added, or later given its result or summary).
 const add = (it) => { it.u = ++st.ver; st.items.push(it); st.total++ }
-const KNOWN_RECORDS = new Set(['ai-title', 'system', 'file-history-snapshot', 'attachment', 'user', 'assistant'])
-const KNOWN_BLOCKS = new Set(['text', 'tool_use', 'tool_result', 'thinking', 'redacted_thinking', 'image'])
+// api-request: Claude Code's own request diagnostics (params, shape hash); nothing to show in the chat.
+const KNOWN_RECORDS = new Set(['ai-title', 'system', 'file-history-snapshot', 'attachment', 'user', 'assistant', 'api-request', 'tools-used', 'artifact-autoreact-ledger', 'permission-mode'])
+const KNOWN_BLOCKS = new Set(['text', 'tool_use', 'tool_result', 'thinking', 'redacted_thinking', 'image', 'server_tool_use', 'advisor_tool_result'])
 function feed(o) {
   if (o.type && !KNOWN_RECORDS.has(o.type)) unhandled('transcript-record', o.type, { subtype: o.subtype, keys: Object.keys(o).slice(0, 10) })
   if (o.sessionId) m.session = o.sessionId

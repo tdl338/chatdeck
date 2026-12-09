@@ -4,6 +4,15 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+## 0.1.17 (2026-12-09)
+
+- Claude Code's `api-request` transcript records (request diagnostics) are now recognised and ignored instead of being logged as unhandled.
+- The `tools-used` transcript record is now recognised and ignored instead of being logged as unhandled.
+- The `server_tool_use` transcript block is now recognised and ignored instead of being logged as unhandled.
+- The `advisor_tool_result` transcript block is now recognised and ignored instead of being logged as unhandled.
+- The `artifact-autoreact-ledger` transcript record is now recognised and ignored instead of being logged as unhandled.
+- The `permission-mode` transcript record is now recognised and ignored instead of being logged as unhandled.
+
 ## 0.1.16 (2026-12-08)
 
 - **Self-heal: Chatdeck fixes its own gaps, on a branch you review.** A new tool (card "Self-heal", chip "N to review") reads the unhandled log. It shows what was caught (a graph of the last 24 hours, counts by kind, each item and whether it is open, being fixed, has a branch ready or needed no change) and every `heal/*` branch waiting for you with its commits and test result. A macOS notification tells you when something new is caught, when a fix starts, and when a branch is ready or a fix failed.
