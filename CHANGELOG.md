@@ -4,6 +4,10 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+## 0.1.19 (2026-12-09)
+
+- The sidebar's System section shows only the Chatdeck team row, like Coordination, instead of a row for each of its members. The header still shows the "need you" count and the status dots.
+
 ## 0.1.18 (2026-12-09)
 
 - **A System area in the sidebar, and fix sessions you can talk to.** Next to Coordination and Spaces, System holds the agents that work on Chatdeck itself: the **Chatdeck team** (a team marked `system`, with the same board, messages and lead as any team) and each self-heal fix session, which is now one of its members. A fix is an interactive Claude Code session in its own worktree, so you can watch it, answer it when it needs you ("needs you" shows in the sidebar, the chip and the Next banner) and ask for changes after it finishes; the tests run again each time its branch gets a new commit while it is idle. The **+** on System makes the team the first time and starts its lead.

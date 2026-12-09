@@ -310,8 +310,7 @@ export class Rail extends View {
     };
     const teamRows = this.teams.filter((tm) => !tm.system).map(teamRow);
 
-    // System: the agents that work on Chatdeck itself. The Chatdeck team (a team marked "system": self-heal's fix sessions are its members) and
-    // each of its sessions; a fix session opens like any team member: its chat, with Split and Terminal.
+    // System: the agents that work on Chatdeck itself. The Chatdeck team (a team marked "system": self-heal's fix sessions are its members); its sessions are not listed here (open the team to reach them).
     const dev = this.dev === true;
     const sysTeams = this.teams.filter((tm) => tm.system);
     const sysMembers = allMembers.filter((x) => sysIds.has(x.labels.team));
@@ -322,15 +321,7 @@ export class Rail extends View {
       .when(sysNeeds > 0, (e) => e.child(div().text_size(11).text_color(t.blocked).child(sysNeeds + " need you")))
       .child(h_flex().gap(3).children(sysMembers.slice(0, 6).map((m) => dot(statusColor(t, m.status), 7))))
       .child(iconBtn(t, "new-system", ICON("plus"), sysTeams.length ? "Open the Chatdeck team (starts its lead if it isn't running)" : "Start the Chatdeck team", (_e, cx) => this.startSystem(cx)));
-    const sysMemberRow = (m) => {
-      const sel = m.address === cur;
-      return h_flex().id("sys-" + m.address).flex_none().h(34).pl(44).pr(8).gap(8).items_center().rounded(8).cursor_pointer().when(sel, (e) => e.bg(t.raised)).hover((h) => h.bg(sel ? t.raised : t.hover))
-        .on_click(() => openConvo(m.address))
-        .child(dot(statusColor(t, m.status), 8))
-        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(sel ? t.foreground : t.muted).child((m.labels["chatdeck.task"] || m.labels["chatdeck.name"] || m.address).replace(/^Fix: /, "")))
-        .child(div().text_size(11).text_color(statusColor(t, m.status)).child(statusWord(m.status)));
-    };
-    const sysRows = sysTeams.flatMap((tm) => [teamRow(tm), ...sysMembers.filter((m) => m.labels.team === tm.id && m.labels.role !== "lead").map(sysMemberRow)]);
+    const sysRows = sysTeams.map(teamRow);
 
     // Herdr's next/previous agent keys go in the order shown here: spaces top to bottom, newest update first.
     const order = sp.flatMap((s) => all.filter((c) => c.space === s.id).sort((a, b) => (b.changed || 0) - (a.changed || 0) || b.seq - a.seq).map((c) => c.address));
