@@ -370,7 +370,7 @@ export function cycle({ act = true, now = Date.now(), refresh = false } = {}) {
       if (!sx.live) { if (commits() > 0) { r.state = 'done'; r.closed = true; r.finished = nowS(); writeRun(r); spawnVerify(r) } else { r.state = 'failed'; r.finished = nowS(); r.summary = 'The session ended before finishing.' } }
       else if (idleNow && (r.sawWorking || nowS() - r.started > 120)) {
         r.finished = nowS()
-        if (commits() > 0) { r.state = 'done'; writeRun(r); spawnVerify(r) } else { writeRun(r); verify(r.id); Object.assign(r, readJson(join(runsDir(), r.id + '.json'), r)); r.state = 'noop' }
+        if (commits() > 0) { r.state = 'done'; writeRun(r); spawnVerify(r) } else { writeRun(r); verify(r.id); Object.assign(r, readJson(join(runsDir(), r.id + '.json'), r)); r.state = r.summary ? 'noop' : 'failed'; if (!r.summary) r.summary = 'The session went idle without a commit or a summary: it did not do the work.' } // "no change needed" is the member's own verdict, written to .heal-summary.txt; with none, nothing was decided and the item must stay open
       }
       writeRun(r)
     } else if (!sx.live) { r.closed = true; writeRun(r) } // done, and you closed its session: the branch stays

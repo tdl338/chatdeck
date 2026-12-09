@@ -25,6 +25,17 @@ const cases = [
   ['advisor_tool_result', asst({ type: 'advisor_tool_result', tool_use_id: 'x', content: [] })],
   ['artifact-autoreact-ledger', rec({ type: 'artifact-autoreact-ledger', v: 1, sessionId: 's1', accountUuid: 'a', artifacts: [] })],
   ['permission-mode', rec({ type: 'permission-mode', permissionMode: 'default', sessionId: 's1' })],
+  ['pr-link', rec({ type: 'pr-link', sessionId: 's1', prNumber: 1, prUrl: 'https://example.com/pr/1', prRepository: 'o/r', timestamp: '2026-12-08T10:00:00Z' })],
+  ['session-owner', rec({ type: 'session-owner', accountUuid: 'a', organizationUuid: 'o', via: 'cli', sessionId: 's1' })],
+  ['atis-latch', rec({ type: 'atis-latch', atis: true, sessionId: 's1' })],
+  ['api-request-route', rec({ type: 'api-request-route', provider: 'firstParty', credential: 'oauth', sessionId: 's1' })],
+  ['last-prompt', rec({ type: 'last-prompt', lastPrompt: 'hello', leafUuid: 'u1', sessionId: 's1' })],
+  ['mode', rec({ type: 'mode', mode: 'normal', sessionId: 's1' })],
+  ['queue-operation', rec({ type: 'queue-operation', operation: 'enqueue', timestamp: '2026-12-08T10:00:00Z', sessionId: 's1', content: 'next thing' })],
+  ['api-request-blob', rec({ type: 'api-request-blob', sessionId: 's1', hash: 'h', message: {} })],
+  ['isolation-latch', rec({ type: 'isolation-latch', side: 'main', sessionId: 's1' })],
+  ['api-request-shape', rec({ type: 'api-request-shape', sessionId: 's1', shapeHash: 'abc', timestamp: '2026-12-08T10:00:00Z', version: '2.1', shape: {} })],
+  ['file-history-delta', rec({ type: 'file-history-delta', messageId: 'm1', snapshotMessageId: 'm0', trackingPath: 'a.txt', backup: 'b', timestamp: '2026-12-08T10:00:00Z' })],
 ]
 for (const [name, line] of cases) {
   writeFileSync(f, [line, user].join('\n') + '\n')

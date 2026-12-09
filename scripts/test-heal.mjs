@@ -157,6 +157,12 @@ await t('a turn that changes nothing is "no change needed": the session is stopp
   cyc(); assert.equal(lastRun().state, 'noop'); assert.match(lastRun().summary, /Expected and harmless\. No change\./)
   cyc(); assert.equal(stateOf()['tool-unknown|NewTool'].status, 'no-fix'); assert.deepEqual(fake.stopped, [r.address]); assert.equal(sh(repo, 'git', 'branch', '--list', 'heal/*'), ''); assert.ok(!existsSync(r.wt))
 })
+await t('a turn that ends with no commit and no summary is a failed attempt, not "no change needed": the item stays open', async () => {
+  reset(); putCfg(); catchOne(); cyc(); const r = lastRun(); setSt(r, { live: true, status: 'idle' }) // never seen working, so it only counts after 120 s
+  const f = join(process.env.CHATDECK_HEAL_DIR, 'runs', r.id + '.json'), run = JSON.parse(readFileSync(f, 'utf8')); run.started -= 200; writeFileSync(f, JSON.stringify(run))
+  cyc(); assert.equal(lastRun().state, 'failed'); assert.match(lastRun().summary, /did not do the work/)
+  cyc(); assert.equal(stateOf()['tool-unknown|NewTool'].status, 'open'); assert.deepEqual(fake.stopped, [r.address]); assert.equal(sh(repo, 'git', 'branch', '--list', 'heal/*'), '')
+})
 await t('a batch is one session, one branch and one prompt for every item; its outcome applies to all of them', async () => {
   reset(); putCfg(); for (const k of ['RecA', 'RecB', 'RecC']) catchOne('transcript-record', k); catchOne('tool-unknown', 'OtherKind')
   const c = cyc(); assert.ok(c.started); assert.equal(fake.started.length, 1, 'one session, not one per item')

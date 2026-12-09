@@ -4,6 +4,23 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+## 0.1.20 (2026-12-09)
+
+- **Resume members asks which.** The button opens a window listing the ended members with checkboxes (all ticked; Select all, Select none, Cancel); Resume selected brings back only the ticked ones, via `team resume <names>`.
+- **Resume window shows context per member.** Each row adds, in small dim text, its role and model, how long ago it was last active, and what it was for (its board task or first assignment) with that task's state. Worked out once when the window opens.
+- The `pr-link` transcript record (the pull request the session opened) is now recognised and ignored instead of being logged as unhandled.
+- The `session-owner` transcript record (account and organization bookkeeping) is now recognised and ignored instead of being logged as unhandled.
+- The `atis-latch` transcript record (an internal Claude Code feature latch) is now recognised and ignored instead of being logged as unhandled.
+- The `api-request-route` transcript record (which provider and credential served a request) is now recognised and ignored instead of being logged as unhandled.
+- The `last-prompt` transcript record (a copy of the last prompt, already shown as a user message) is now recognised and ignored instead of being logged as unhandled.
+- The `mode` transcript record (session mode bookkeeping) is now recognised and ignored instead of being logged as unhandled.
+- The `queue-operation` transcript record (a message queued, dequeued or removed while the agent works; nothing to show) is now recognised and ignored instead of being logged as unhandled.
+- The `api-request-blob` transcript record (request payload storage for diagnostics) is now recognised and ignored instead of being logged as unhandled.
+- Self-heal: a fix session that ends with no commit and no summary is now a failed attempt (the item stays open and is retried) instead of "no change needed". Before, one that never started working could be marked handled and then reopen when the same thing was logged again (seen with `pr-link` and `queue-operation`).
+- The `isolation-latch` transcript record (an internal Claude Code isolation latch) is now recognised and ignored instead of being logged as unhandled.
+- The `api-request-shape` transcript record (the shape of a request, for diagnostics) is now recognised and ignored instead of being logged as unhandled.
+- The `file-history-delta` transcript record (file backup bookkeeping for rewinding) is now recognised and ignored instead of being logged as unhandled.
+
 ## 0.1.19 (2026-12-09)
 
 - The sidebar's System section shows only the Chatdeck team row, like Coordination, instead of a row for each of its members. The header still shows the "need you" count and the status dots.

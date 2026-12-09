@@ -4,7 +4,7 @@
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, terminals, spaces, exec, readTextFile, checking, hc, run, settings, pickFolder } from "herdr";
-import { S, setS, patchS, teamLog, listTeams, isCoord, onScreen, helperJob, currentConvo, BIN, DATA, statusColor, statusWord, dot, btn, iconBtn, ICON, send, mono, hhmm, railFolded, span, openConvo } from "./common.js";
+import { S, setS, patchS, teamLog, listTeams, isCoord, onScreen, helperJob, currentConvo, BIN, DATA, statusColor, statusWord, dot, btn, iconBtn, ICON, send, mono, hhmm, railFolded, span, openConvo, ago } from "./common.js";
 
 // Narrower than this (logical px) and Coordination shows one thing at a time: the team, a member's chat, or the log.
 const NARROW = 720;
@@ -46,7 +46,7 @@ export class Coord extends View {
     this.taskIn.on("submit", (_e, cx) => { if (cx) this.addTask(cx); });
     this.answerIn = InputState.new({ placeholder: "Your answer…" }); this.answering = null;
     this.answerIn.on("submit", (_e, cx) => { if (cx && this.answering) this.answerQ(this.answering, this.answerIn.value().trim(), cx); });
-    this.questions = []; this.holds = []; this.panel = null; this.qIns = {}; this.perms = null; this.permSel = new Set(); this.watched = {};
+    this.questions = []; this.holds = []; this.panel = null; this.resumeModal = null; this.qIns = {}; this.perms = null; this.permSel = new Set(); this.watched = {};
     this.msgIn.on("submit", (_e, cx) => this.sendMsg(cx));
     if (checking()) return;
     this.load(cx);
@@ -347,12 +347,61 @@ export class Coord extends View {
     }
     return [...last.entries()].filter(([n, e]) => !live.has(n) && !stopped.has(n) && e.life !== "short").map(([n]) => n);
   }
-  resume(cx) {
+  // Resume opens a modal: the ended members, all ticked; only the ticked ones come back.
+  openResume(ms, cx) {
+    if (this.resuming) return;
+    const names = this.resumable(ms);
+    this.resumeModal = { names, sel: new Set(names), info: this.resumeInfo(names) }; cx.notify();
+  }
+  // Per ended member, computed once when the modal opens from the log and board already loaded: role and model
+  // (its last start), what it was for (its board task, else the start text), when it was last in the log, and the state of that task.
+  resumeInfo(names) {
+    const want = new Set(names), start = new Map(), seen = new Map(), tasks = this.board?.tasks || [];
+    for (const e of this.log) {
+      const t = Date.parse(e.t) || 0;
+      if ((e.kind === "start" || e.kind === "resume") && want.has(e.to) && e.address) start.set(e.to, { ...(start.get(e.to) || {}), ...e });
+      for (const n of [e.from, e.to]) if (want.has(n) && t > (seen.get(n) || 0)) seen.set(n, t);
+    }
+    const info = new Map();
+    for (const n of names) {
+      const st = start.get(n) || {}, mine = tasks.filter((x) => x.owner === n);
+      const bt = mine.find((x) => x.status === "doing") || mine.filter((x) => x.status !== "todo").sort((a, b) => (Date.parse(b.updated) || 0) - (Date.parse(a.updated) || 0))[0] || (st.task && tasks.find((x) => x.id === st.task));
+      const what = bt ? bt.id + " " + bt.title : String(st.text || "").replace(/\s+/g, " ");
+      const when = Math.max(seen.get(n) || 0, bt ? Date.parse(bt.updated) || 0 : 0);
+      const state = bt ? ({ doing: "was working on it", done: "last task done", review: "in review", blocked: "blocked" }[bt.status] || bt.status) : "";
+      info.set(n, { line1: [st.role && st.role !== "worker" ? st.role : "", String(st.model || "").replace(/^claude-/, ""), when ? ago(when) + " ago" : ""].filter(Boolean).join(" · "), line2: [state, what].filter(Boolean).join(": ").slice(0, 140) });
+    }
+    return info;
+  }
+  resumeModalView(t) {
+    const m = this.resumeModal; if (!m) return null;
+    const n = m.sel.size, row = (name) => h_flex().id("rm-" + name).min_w(0).min_h(32).py(5).px(10).gap(8).items_center().rounded(8).border(1)
+      .border_color(m.sel.has(name) ? t.accent : t.border).bg(m.sel.has(name) ? t.raised : t.background).cursor_pointer()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); if (m.sel.has(name)) m.sel.delete(name); else m.sel.add(name); cx.notify(); })
+      .child(div().w(16).flex_none().text_size(13).text_color(m.sel.has(name) ? t.accent : t.dim).child(m.sel.has(name) ? "☑" : "☐"))
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(h_flex().min_w(0).gap(8).items_center().child(div().truncate().text_size(12.5).text_color(t.foreground).child(name)).child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(m.info?.get(name)?.line1 || "")))
+        .when(Boolean(m.info?.get(name)?.line2), (e) => e.child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(m.info.get(name).line2))));
+    return div().id("rm-scrim").absolute().top(0).left(0).size_full().bg("#00000099").flex().items_center().justify_center()
+      .on_click((_e, cx) => { this.resumeModal = null; cx.notify(); })
+      .child(v_flex().id("rm-box").w(440).max_h(480).p(16).gap(10).rounded(12).border(1).border_color(t.border).bg(t.surface).shadow_lg().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => cx.stop_propagation())
+        .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Resume members"))
+        .child(div().text_size(12).line_height(1.5).text_color(t.dim).child("Pick who comes back into their own conversation."))
+        .child(h_flex().gap(6)
+          .child(btn(t, "rm-all", "Select all", (_e, cx) => { for (const x of m.names) m.sel.add(x); cx.notify(); }))
+          .child(btn(t, "rm-none", "Select none", (_e, cx) => { m.sel.clear(); cx.notify(); })))
+        .child(v_flex().id("rm-list").gap(4).max_h(260).overflow_y_scroll().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => cx.stop_propagation()).children(m.names.map(row)))
+        .child(h_flex().gap(8).justify_end()
+          .child(btn(t, "rm-cancel", "Cancel", (_e, cx) => { this.resumeModal = null; cx.notify(); }))
+          .child(btn(t, "rm-go", "Resume selected (" + n + ")", (_e, cx) => { if (!n) return; const names = m.names.filter((x) => m.sel.has(x)); this.resumeModal = null; this.resume(cx, names); }, n ? "primary" : "plain"))));
+  }
+  resume(cx, names = []) {
     const id = this.teamId();
     if (!id || this.resuming) return;
     this.resuming = true; this.resumeMsg = null; cx.notify();
     cx.spawn(async (cx) => {
-      const r = await exec("node", [BIN() + "/team.mjs", "resume", "--team", id], { timeout: 300000 }).catch((e) => ({ code: 1, stderr: String(e) }));
+      const r = await exec("node", [BIN() + "/team.mjs", "resume", ...names, "--team", id], { timeout: 300000 }).catch((e) => ({ code: 1, stderr: String(e) }));
       this.resuming = false;
       if (r.code !== 0) this.resumeMsg = "Couldn't resume: " + String(r.stderr || r.stdout || "").trim().replace(/^team: /, "").slice(0, 200);
       else { try { const j = JSON.parse(r.stdout); if (j.skipped?.length) this.resumeMsg = "Not resumed: " + j.skipped.map((s) => s.name + " (" + s.why + ")").join(", "); } catch {} }
@@ -543,7 +592,7 @@ export class Coord extends View {
       .when(!ms.length, (e) => e.child(v_flex().size_full().px(24).items_center().justify_center().gap(6).child(div().text_center().text_size(14).text_color(t.foreground).child("This team has no live sessions"))
         .child(div().max_w(420).text_center().text_size(12.5).line_height(1.5).text_color(t.dim).child(this.resumeMsg || this.releadErr || (this.resumable(ms).length ? "Herdr restarted or the team was stopped. Resume brings every member back into its own conversation, where it left off." : "Its lead has ended. Start it again to pick the team back up; the team's log stays.")))
         .child(h_flex().pt(6).gap(8)
-          .when(this.resumable(ms).length > 0, (e) => e.child(btn(t, "resume-all", this.resuming ? "Resuming…" : "Resume team (" + this.resumable(ms).length + ")", (_e, cx) => this.resume(cx), "primary")))
+          .when(this.resumable(ms).length > 0, (e) => e.child(btn(t, "resume-all", this.resuming ? "Resuming…" : "Resume team", (_e, cx) => this.openResume(ms, cx), "primary")))
           .child(btn(t, "relead", this.releading ? "Starting the lead…" : this.resumable(ms).length ? "Start a fresh lead" : "Restart lead", (_e, cx) => this.relead(cx), this.resumable(ms).length ? "plain" : "primary")))));
   }
 
@@ -643,8 +692,8 @@ export class Coord extends View {
         .when(Boolean(team?.goal), (e) => e.child(div().truncate().text_size(12.5).text_color(t.muted).child(team.goal))))
       .when(Boolean(team), (e) => e.child(h_flex().flex_wrap().gap(6)
         // Some members ended (Herdr restarted, or they were stopped with the team): bring them all back at once.
-        .when(ms.length > 0 && this.resumable(ms).length > 0, (e) => e.child(div().id("resume-h").tooltip("Back into their own conversations: " + this.resumable(ms).join(", "))
-          .child(btn(t, "rs", this.resuming ? "Resuming…" : "Resume " + this.resumable(ms).length + (this.resumable(ms).length === 1 ? " member" : " members"), (_e, cx) => this.resume(cx), "primary"))))
+        .when(ms.length > 0 && this.resumable(ms).length > 0, (e) => e.child(div().id("resume-h").tooltip("Pick which come back into their own conversations: " + this.resumable(ms).join(", "))
+          .child(btn(t, "rs", this.resuming ? "Resuming…" : "Resume members…", (_e, cx) => this.openResume(ms, cx), "primary"))))
         // Members but no lead (a team made without one, like Chatdeck's own): start one. A lead that only ended is brought back by Resume.
         .when(ms.length > 0 && !ms.some((m) => m.role === "lead") && !this.resumable(ms).includes("lead"), (e) => e.child(btn(t, "sl", this.releading ? "Starting the lead…" : "Start lead", (_e, cx) => this.relead(cx), "primary")))
         .when(this.questions.length > 0, (e) => e.child(btn(t, "qs", "Questions (" + this.questions.length + ")", (_e, cx) => { this.panel = this.panel === "questions" ? null : "questions"; cx.notify(); }, "amber")))
@@ -715,7 +764,8 @@ export class Coord extends View {
       // The legend is the first thing to go in a short window: the graph needs the height more.
       .when(ms.length > 0 && !form && !addForm && (this.fullH ?? 900) >= 560, (e) => e.child(div().id("graph-hint").py(8).px(16).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).truncate()
         .tooltip("Click a member for its chat · click a number for those messages · thicker = more messages · teal = direct · dashed purple = via lead")
-        .child("Click a member for its chat · click a number for those messages · thicker = more messages · teal = direct · dashed purple = via lead")));
+        .child("Click a member for its chat · click a number for those messages · thicker = more messages · teal = direct · dashed purple = via lead")))
+      .when(Boolean(this.resumeModal), (e) => e.child(this.resumeModalView(t)));
 
     const chatPane = selM && this.chat && this.chatAddr === selM.address ? v_flex().when(narrow, (e) => e.flex_1().min_w(0)).when(!narrow, (e) => e.w(chatW).flex_none()).h_full().gap(6)
       .child(h_flex().py(8).pl(narrow ? 6 : 12).pr(12).gap(8).items_center().rounded(12).border(1).border_color(t.border).bg(t.surface)
