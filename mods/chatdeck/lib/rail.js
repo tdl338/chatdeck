@@ -138,6 +138,12 @@ export class Rail extends View {
       .child(div().text_size(11).font_family("JetBrains Mono").text_color(t.dim).child(ago(it.mtime)));
   }
 
+  // The Chatdeck team: made (without a lead) the first time, its lead started if it isn't running, then shown in Coordination's screen.
+  startSystem(cx) {
+    exec("node", [BIN() + "/heal.mjs", "lead"]).then((r) => {
+      try { const j = JSON.parse(r.stdout); if (j.team) { if (cx) this.loadTeams(cx); openCoord(j.team); } } catch {}
+    }).catch(() => {});
+  }
   async loadTeams(cx) {
     cx.spawn(async (cx) => {
       try {
@@ -154,6 +160,7 @@ export class Rail extends View {
           }
         }
         this.teams = list;
+        this.dev = (await readJson(DATA() + "/config.json"))?.developer === true; // developer mode (team dev on): System is for people who work on Chatdeck
       } catch { this.teams = []; }
       cx.notify();
     });
@@ -194,7 +201,9 @@ export class Rail extends View {
     const drafts = S("draftFlags", {});
     const att = this.attention().filter((x) => x.addr !== cur);
     const attN = att.length;
-    const teamMembers = terminals().filter((x) => x.state === "live" && x.labels?.team);
+    const sysIds = new Set(this.teams.filter((tm) => tm.system).map((tm) => tm.id));
+    const allMembers = terminals().filter((x) => x.state === "live" && x.labels?.team);
+    const teamMembers = allMembers.filter((x) => !sysIds.has(x.labels.team)); // Coordination's; the system team's are under System
     const sp = spaces();
     const open = S("open", {});
     const arranging = !!this.arranging;
@@ -205,6 +214,7 @@ export class Rail extends View {
         .child(v_flex().id("rail-strip").flex_1().min_h(0).w_full().items_center().gap(10).py(10).overflow_y_scroll()
         .when(attN > 0, (e) => e.child(div().id("att-strip").flex_none().min_w(24).h(24).px(6).rounded(12).bg(t.blocked).text_color("#1a1205").text_size(12).font_semibold().flex().items_center().justify_center().cursor_pointer().tooltip("Next: " + att[0].label).on_click(() => this.goNext(att)).child(String(attN))))
         .child(iconBtn(t, "coord-strip", svg(ICON("coord")).size(15).text_color(t.accent), "Coordination", () => openCoord()))
+        .when(this.dev === true, (e) => e.child(iconBtn(t, "system-strip", svg(ICON("fork")).size(15).text_color(t.accent), "System", () => (sysIds.size ? openCoord([...sysIds][0]) : this.startSystem(null)))))
         .child(div().flex_none().w(24).h(1).bg(t.border))
         .children(sp.map((s) => v_flex().id("strip-" + s.id).flex_none().w(40).py(6).gap(4).items_center().rounded(8).cursor_pointer().hover((h) => h.bg(t.hover)).tooltip(s.name)
           .on_click(() => { patchS("open", s.id, true); setRailFolded(false); })
@@ -284,7 +294,7 @@ export class Rail extends View {
         .child(arranging ? "Done" : "Rearrange"))
       .child(iconBtn(t, "new-space", ICON("plus"), "New space: choose its folder", (_e, cx) => this.newSpace(cx)));
 
-    const teamRows = this.teams.map((tm) => {
+    const teamRow = (tm) => {
       const n = this.teamUnread(tm);
       const on = isCoord() && S("team", null) === tm.id;
       const mem = teamMembers.filter((m) => m.labels.team === tm.id);
@@ -297,7 +307,30 @@ export class Rail extends View {
           .tooltip(n + " updates since you left: catch me up")
           .on_click((_e, cx) => { cx.stop_propagation(); setS("digest", { team: tm.id, mode: "big", at: Date.now() }); openCoord(tm.id); })
           .child(String(n))));
-    });
+    };
+    const teamRows = this.teams.filter((tm) => !tm.system).map(teamRow);
+
+    // System: the agents that work on Chatdeck itself. The Chatdeck team (a team marked "system": self-heal's fix sessions are its members) and
+    // each of its sessions; a fix session opens like any team member: its chat, with Split and Terminal.
+    const dev = this.dev === true;
+    const sysTeams = this.teams.filter((tm) => tm.system);
+    const sysMembers = allMembers.filter((x) => sysIds.has(x.labels.team));
+    const sysNeeds = sysMembers.filter((x) => x.status === "blocked").length;
+    const sysHead = h_flex().id("system-head").flex_none().h(40).pl(10).pr(4).gap(8).items_center()
+      .child(svg(ICON("fork")).size(15).text_color(t.accent))
+      .child(div().flex_1().text_size(13.5).font_semibold().text_color(t.foreground).child("System"))
+      .when(sysNeeds > 0, (e) => e.child(div().text_size(11).text_color(t.blocked).child(sysNeeds + " need you")))
+      .child(h_flex().gap(3).children(sysMembers.slice(0, 6).map((m) => dot(statusColor(t, m.status), 7))))
+      .child(iconBtn(t, "new-system", ICON("plus"), sysTeams.length ? "Open the Chatdeck team (starts its lead if it isn't running)" : "Start the Chatdeck team", (_e, cx) => this.startSystem(cx)));
+    const sysMemberRow = (m) => {
+      const sel = m.address === cur;
+      return h_flex().id("sys-" + m.address).flex_none().h(34).pl(44).pr(8).gap(8).items_center().rounded(8).cursor_pointer().when(sel, (e) => e.bg(t.raised)).hover((h) => h.bg(sel ? t.raised : t.hover))
+        .on_click(() => openConvo(m.address))
+        .child(dot(statusColor(t, m.status), 8))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(sel ? t.foreground : t.muted).child((m.labels["chatdeck.task"] || m.labels["chatdeck.name"] || m.address).replace(/^Fix: /, "")))
+        .child(div().text_size(11).text_color(statusColor(t, m.status)).child(statusWord(m.status)));
+    };
+    const sysRows = sysTeams.flatMap((tm) => [teamRow(tm), ...sysMembers.filter((m) => m.labels.team === tm.id && m.labels.role !== "lead").map(sysMemberRow)]);
 
     // Herdr's next/previous agent keys go in the order shown here: spaces top to bottom, newest update first.
     const order = sp.flatMap((s) => all.filter((c) => c.space === s.id).sort((a, b) => (b.changed || 0) - (a.changed || 0) || b.seq - a.seq).map((c) => c.address));
@@ -382,6 +415,9 @@ export class Rail extends View {
         .child(coordRow)
         .children(teamRows)
         .child(div().flex_none().h(1).mx(8).my(6).bg(t.border))
+        .when(dev, (e) => e.child(sysHead).children(sysRows)
+          .when(!sysTeams.length, (x) => x.child(div().pl(34).py(4).text_size(12).text_color(t.dim).child("Nothing yet. Press + to start the Chatdeck team.")))
+          .child(div().flex_none().h(1).mx(8).my(6).bg(t.border)))
         .child(spacesHead)
         .children(spaceList)
         .when(!sp.length, (e) => e.child(div().px(10).py(8).text_size(12.5).text_color(t.dim).child("No spaces yet. Press + to start one."))))

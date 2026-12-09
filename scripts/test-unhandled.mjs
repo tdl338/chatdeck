@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 
 const home = mkdtempSync(join(tmpdir(), 'chatdeck-unhandled-test-'))
 process.env.HERDR_APP_HOME = home
+delete process.env.CHATDECK_HEAL // a fix session sets it; this test needs the log on
 const u = await import('../mods/chatdeck/bin/unhandled.mjs')
 const lines = () => (existsSync(u.logFile()) ? readFileSync(u.logFile(), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
 const fresh = () => { u._forget(); rmSync(join(home, 'chatdeck-data'), { recursive: true, force: true }) }

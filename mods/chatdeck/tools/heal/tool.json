@@ -12,8 +12,8 @@
  "code_file": "{mod}/bin/heal.mjs",
  "chip": {
   "label": "Self-heal",
-  "value": "todo",
-  "format": "{value} to review"
+  "value": "chip",
+  "format": "{value}"
  },
  "state": [
   {
@@ -50,6 +50,11 @@
   {
    "type": "text",
    "text": "{mode_line}"
+  },
+  {
+   "type": "text",
+   "text": "{last_line}",
+   "when": "has_last"
   },
   {
    "type": "events",
@@ -124,5 +129,6 @@
    ]
   }
  ],
- "wide": true
+ "wide": true,
+ "developer": true
 }

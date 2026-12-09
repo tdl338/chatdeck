@@ -5,8 +5,8 @@ import * as fs from "fs/promises";
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, props, window, appHome, exec, run, layout, readTextFile, openOverlay, closeOverlay, settings } from "herdr";
-import { S, setS, DATA, BIN, MOD, btn, mono, findNode, logUnhandled } from "./common.js";
-import { validateManifest, supportedHere, view, keyOf, sortTools } from "../bin/toolkit.mjs";
+import { S, setS, DATA, BIN, MOD, btn, mono, findNode, logUnhandled, readJson } from "./common.js";
+import { validateManifest, supportedHere, shownFor, view, keyOf, sortTools } from "../bin/toolkit.mjs";
 
 const COLORS = { ok: "#34d399", warn: "#fbbf24", bad: "#f87171", "dry-run": "#93c5fd", stale: "#fbbf24" };
 // An events row's title: coloured by its tone (ok, warn, bad, muted) when the manifest names one, else red, or muted for a dry run.
@@ -20,6 +20,7 @@ const reg = { manifests: null, at: 0, key: null, askedAt: 0, offUntil: 0, shown:
 async function manifests() {
   if (reg.manifests && Date.now() - reg.at < 60000) return reg.manifests;
   const found = new Map();
+  const dev = (await readJson(DATA() + "/config.json"))?.developer === true; // developer mode (bin/devmode.mjs): the mod reads the file, not the environment
   for (const root of [appHome().replace(/\\/g, "/") + "/" + MOD + "/tools", DATA() + "/tools"]) {
     let ents = [];
     try { ents = await fs.readdir(root, { withFileTypes: true }); } catch { continue; }
@@ -29,7 +30,7 @@ async function manifests() {
       try { m = JSON.parse(await readTextFile(root + "/" + e.name + "/tool.json")); } catch { continue; }
       const v = validateManifest(m);
       if (!v.ok || m.id !== e.name) { logUnhandled("tool-manifest", root.split("/").slice(-2).join("/") + "/" + e.name, { problem: v.ok ? "id must be the folder name" : v.errors.join("; ") }); continue; }
-      if (!supportedHere(m, platformNow())) continue;
+      if (!supportedHere(m, platformNow()) || !shownFor(m, dev)) continue;
       found.set(m.id, m); // your own tool replaces the shipped one with the same id
     }
   }

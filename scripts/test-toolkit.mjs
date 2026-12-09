@@ -128,4 +128,6 @@ t('an events section can name a tone per row; without one the row has none', () 
   assert.equal(v.sections[0].rows[0].tone, 'warn'); assert.equal(v.sections[1].rows[0].tone, '')
 })
 
+t('developer must be a boolean', () => { assert.equal(tk.validateManifest({ id: 'x', title: 'X', status: 'x/s.json', developer: 'yes' }).ok, false); assert.equal(tk.validateManifest({ id: 'x', title: 'X', status: 'x/s.json', developer: true }).ok, true) })
+
 process.stdout.write(passed + ' tests passed' + (process.exitCode ? ', some FAILED' : '') + '\n')

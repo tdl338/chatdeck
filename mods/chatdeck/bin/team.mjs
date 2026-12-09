@@ -23,6 +23,7 @@
 //   team stop <name>                  end a member (workers otherwise stay for the next task)
 //   team micro [list | run <id> <n>]  start Chatdeck's micro tools (memory guard, ...) if they aren't running; list them; run a manifest action
 //   team unhandled [--json | --clear]  what Chatdeck met and didn't recognise or handle, so it can be fixed (a tool, an agent state, a prompt it couldn't read, a bad manifest)
+//   team dev [on|off]                 developer mode: self-heal, the System sidebar area and the Chatdeck team are for people who work on Chatdeck itself, and off otherwise
 //   team heal [status|now|pause|resume|dismiss|reopen|set|clean]  self-heal: fixes for what `team unhandled` shows, on heal/* branches for you to review (bin/heal.mjs)
 //   team memguard set <key=value>     change a memory guard setting, e.g. dry_run=true or caps_gb.java=6
 //   team resume [<name>...] [--dry]   bring ended members back into their own conversations
@@ -59,6 +60,7 @@ import { homedir, loadavg, cpus } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { runningOf } from './running.mjs'
 import { validateManifest, expand, expandRun, supportedHere } from './toolkit.mjs'
+import { developerOn, setDeveloper, configFile } from './devmode.mjs'
 import { unhandled, entries as unhandledEntries, summarize as unhandledSummary, clear as unhandledClear, logFile as unhandledFile } from './unhandled.mjs'
 import { watchdogCode, helperCode, readJson, heldReportsOf, addHeldReport, takeHeldReports, isRoutineReport, REPORT_HOLD_MS, requestsOf, addRequest, closeRequest, usage, addHold, holdsOf, updateHold, addFyi, takeFyis, fyiBlock, addQuestion, questionsOf, updateQuestion, boardOf, addTask, changeTask, nextTaskFor, byRank, orderTasks, STATUSES, proposeRules, appliedRules, setRules, settingsPathOf } from './teamkit.mjs'
 import { ask, jevOn, readChoice, readScore, EFFORT_RUBRIC, MODEL_CRITERIA } from './jev.mjs'
@@ -165,8 +167,14 @@ const MEMBER_RULES = [
   '- Read only what you need: find the spot with Grep, then Read with offset/limit. ' + LONG_NOTE,
   '- Missing a tool (subagents, pages, a skill, MCP)? Ask the lead and say why.',
 ].join('\n')
+// The Chatdeck system team (info.system): it looks after Chatdeck itself. Self-heal starts its fix sessions as members of it.
+const systemNote = (info) => info.system ? [
+  'This is the Chatdeck system team: it looks after Chatdeck itself, whose repository is ' + info.cwd + '. Self-heal (bin/heal.mjs, the "Self-heal" card) starts fix sessions as members of this team, each in its own git worktree on a heal/* branch, and the person reviews them here.',
+  'Rules that always hold: never push, open a pull request, merge or release unless the person says so in this conversation; work in worktrees, not in the repository folder; the installed Chatdeck (~/.config/herdr-app) is only changed on the person\'s say-so. "team heal status" shows what self-heal has caught and which branches wait.',
+].join('\n') : null
 function leadPrompt(id, info) {
   return [
+    ...(systemNote(info) ? [systemNote(info)] : []),
     'You are the lead of the team "' + info.name + '" (team id ' + id + '). Goal: ' + info.goal,
     'You manage: plan, start members, give work as board tasks, review results, and ask the person for the decisions that are theirs. Do not implement yourself. ' + HELP_LINE.replace('helpers.', 'helpers, start, questions.'),
     [
@@ -425,7 +433,7 @@ function makeWorktree(id, name, cwd) {
   return { path: all[name].path, root: all[name].root, created }
 }
 const worktreeNote = (w) => 'You work in your own git worktree, ' + w.path + ' (your current folder), not in the main folder ' + w.root + '. Make your branches here (git switch -c <branch> origin/main, or from the branch you build on), and commit and push from here. Never check out branches in the main folder or in another member\'s worktree. A branch can be checked out in only one worktree at a time: to build on another member\'s branch, have it pushed and branch from origin/<branch>.'
-function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive, parent, picked, resume, task, kit }) {
+function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive, parent, picked, resume, task, kit, deny, noParent }) {
   const session = resume || randomUUID()
   // Its tool kit: as asked, else as recorded for it, else lean for a new member and every tool for one started before kits.
   const k = kit || kitsOf(id)[name] || (resume ? 'all' : 'lean')
@@ -451,12 +459,12 @@ function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive
   if (outlive) args.push('--outlive-parent')
   if (parent) args.push('--parent', parent)
   // The lead answers to the person, not to whichever terminal ran "team new": no parent, so hc's notes about it aren't typed into that session.
-  if (role === 'lead') args.push('--no-parent')
+  if (role === 'lead' || noParent) args.push('--no-parent')
   // hc's own flags go before "--": everything after it is the program's argv.
   // A known session id: "team resume" can always find this member's conversation again.
   // The self-test starts members without a model: a plain process in the same terminal setup.
   if (process.env.CHATDECK_SELFTEST === '1' && process.env.CHATDECK_FAKE_MEMBER === '1') args.push('--json', '--', 'node', '-e', 'setInterval(()=>{},1e9)')
-  else args.push('--json', '--', 'claude', resume ? '--resume' : '--session-id', session, '--model', model, '--effort', effort, ...plan.args, ...(gate ? ['--settings', gate] : []), prompt)
+  else args.push('--json', '--', 'claude', resume ? '--resume' : '--session-id', session, '--model', model, '--effort', effort, ...plan.args, ...(gate ? ['--settings', gate] : []), ...(deny ? ['--disallowedTools', deny] : []), prompt)
   const r = hc(args)
   let j = null
   try { j = JSON.parse(r.stdout) } catch {}
@@ -546,6 +554,7 @@ function toolManifests() {
       if (!v.ok) { problems.push(...v.errors); continue }
       if (m.id !== id) { problems.push(file + ': id must be the folder name'); continue }
       if ((m.run || []).some((x) => /(^|[\\/])\.\.([\\/]|$)/.test(x)) || /(^|[\\/])\.\.([\\/]|$)/.test(m.code_file || '')) { problems.push(file + ': run and code_file may not contain ..'); continue }
+      if (m.developer && !developerOn()) continue // for people who work on Chatdeck: not started, not listed (team dev on)
       found.set(m.id, { m, dir: join(dir, id) }) // your own tool replaces the shipped one with the same id
     }
   }
@@ -707,6 +716,11 @@ async function main() {
     if (!rows.length) { out('Nothing unrecognised or unhandled has been logged (' + unhandledFile() + ').'); return }
     out(rows.map((r) => r.kind.padEnd(18) + String(r.key).slice(0, 40).padEnd(42) + String(r.count).padStart(4) + '  ' + r.last.replace('T', ' ').slice(0, 16) + '  v' + r.versions.join(',') + '\n    ' + JSON.stringify(r.detail).slice(0, 200)).join('\n') + '\n\n' + rows.length + ' distinct, newest first. ' + unhandledFile()); return
   }
+  // team dev [on|off]: developer mode, for people who work on Chatdeck itself (self-heal, the System area, the Chatdeck team).
+  if (cmd === 'dev') {
+    if (argv[0] === 'on' || argv[0] === 'off') { setDeveloper(argv[0] === 'on'); out('Developer mode is ' + argv[0] + '.' + (argv[0] === 'on' ? ' Self-heal starts within a minute and System appears in the sidebar.' : ' Self-heal stops and System is hidden; its teams and branches are kept.')); return }
+    out('Developer mode is ' + (developerOn() ? 'on' : 'off') + (process.env.CHATDECK_DEVELOPER ? ' (CHATDECK_DEVELOPER=' + process.env.CHATDECK_DEVELOPER + ')' : ' (' + configFile() + ')') + '. team dev on|off changes it.'); return
+  }
   // team heal ...: bin/heal.mjs does the work (the daemon is a micro tool, tools/heal).
   if (cmd === 'heal') {
     const r = spawnSync(process.execPath, [join(MOD_DIR, 'bin', 'heal.mjs'), ...(argv.length ? argv : ['status'])], { encoding: 'utf8', timeout: 120000 })
@@ -763,8 +777,11 @@ async function main() {
     if (!goal) fail('new needs --goal')
     if (teamInfo(id)) fail('team ' + id + ' already exists')
     mkdirSync(dirOf(id), { recursive: true })
-    const info = { id, name, goal, cwd, started: now() }
+    const info = { id, name, goal, cwd, started: now(), ...(has('--system') ? { system: true } : {}) }
     writeFileSync(join(dirOf(id), 'team.json'), JSON.stringify(info, null, 2))
+    // --no-lead: the team exists (its folder, board and log) without a lead; "team relead --team <id>" starts one later. Self-heal makes the
+    // Chatdeck team this way so a fix session has a team to belong to before anyone has asked the lead for anything.
+    if (has('--no-lead')) { log(id, { kind: 'msg', from: 'you', to: 'team', text: goal }); out({ team: id, lead: null }); return }
     const pick = await pickModel(goal, 'lead')
     log(id, { kind: 'msg', from: 'you', to: 'lead', text: goal })
     const s = spawnClaude({ id, name: 'lead', role: 'lead', model: pick.model, effort: pick.effort, prompt: leadPrompt(id, info), cwd, outlive: true, picked: pick.by })
@@ -866,6 +883,7 @@ async function main() {
     // Started by the person (from Chatdeck, not from a team member): exactly who they asked for, attached to the lead.
     const byYou = !myTerm || !labelsOf(myTerm).team
     const wantModel = flag('--model'), wantEffort = flag('--effort')
+    const deny = flag('--deny') // tools this member may never use, as Claude Code's --disallowedTools list (comma-separated); self-heal's fix sessions use it
     const kit = has('--all-tools') ? 'all' : parseKit(flag('--with'), 'lean', () => mcpServersOf(teamId, (teamInfo(teamId) || {}).cwd, false))
     if (wantModel && !['haiku', 'sonnet', 'opus'].includes(wantModel)) fail('--model is haiku, sonnet or opus')
     if (wantEffort && !['low', 'medium', 'high', 'xhigh', 'max'].includes(wantEffort)) fail('--effort is low, medium, high, xhigh or max')
@@ -912,14 +930,15 @@ async function main() {
     const leadLive = info.lead && (() => { const g = hcJson(['get', info.lead]); const x = g && (g.terminal || g); return x && x.state === 'live' })()
     const before = existingTask ? { owner: existingTask.owner, status: existingTask.status } : null
     const boardTask = giveTask(name)
-    const s = spawnClaude({ id: teamId, name, role, life: helper || 'worker', model: pick.model, effort: pick.effort, prompt: workerPrompt(teamId, info, name, role, task, lead, { boardTask, worktree, short: helper === 'short' }), cwd, outlive: true, parent: byYou && leadLive ? info.lead : undefined, picked: pick.by, kit })
+    const s = spawnClaude({ id: teamId, name, role, life: helper || 'worker', model: pick.model, effort: pick.effort, prompt: workerPrompt(teamId, info, name, role, task, lead, { boardTask, worktree, short: helper === 'short' }), cwd, outlive: true, parent: byYou && leadLive ? info.lead : undefined, picked: pick.by, kit, deny, noParent: has('--no-parent') })
     if (!s.ok) {
       // Leave the board as it was: a new task goes, an existing one goes back to its owner and column.
       if (boardTask && before) changeTask(teamId, boardTask.id, before, myName, name + ' could not start')
       else if (boardTask) { const b = boardOf(teamId); b.tasks = b.tasks.filter((t) => t.id !== boardTask.id); writeFileSync(join(dirOf(teamId), 'board.json'), JSON.stringify(b, null, 2)) }
       fail('could not start ' + name + ': ' + s.raw.stderr.trim())
     }
-    hc(['label', s.address, 'chatdeck.task=' + task.slice(0, 200)])
+    // The label is what the sidebar shows: the board title where there is one on the system team (its tasks are long instructions), else the task.
+    hc(['label', s.address, 'chatdeck.task=' + (info.system && taskFlag && !/^t\d+$/i.test(taskFlag) ? taskFlag : task).slice(0, 200)])
     // Tell the lead about a member the person added, so it plans with it instead of starting a duplicate.
     if (byYou && leadLive) hc(['send', info.lead, 'The person added "' + name + '" (' + role + ', ' + pick.model + ' · ' + pick.effort + ') to the team. Its responsibility: ' + task + (boardTask ? '\nIt started on ' + boardTask.id + '.' : '') + '\nIt reports to you; give it work with "team task add \"<title>\" --for ' + name + '" and include it in your plan.'])
     log(teamId, { kind: 'start', from: myName, to: name, address: s.address, role, life: helper || 'worker', model: pick.model, effort: pick.effort, text: task, ...(boardTask ? { task: boardTask.id } : {}), ...(worktree ? { worktree: worktree.path.replace(/\\/g, '/') } : {}), route: { choice: 'model', p: pick.p, why: pick.why, score: pick.score, conf: pick.conf } })

@@ -645,6 +645,8 @@ export class Coord extends View {
         // Some members ended (Herdr restarted, or they were stopped with the team): bring them all back at once.
         .when(ms.length > 0 && this.resumable(ms).length > 0, (e) => e.child(div().id("resume-h").tooltip("Back into their own conversations: " + this.resumable(ms).join(", "))
           .child(btn(t, "rs", this.resuming ? "Resuming…" : "Resume " + this.resumable(ms).length + (this.resumable(ms).length === 1 ? " member" : " members"), (_e, cx) => this.resume(cx), "primary"))))
+        // Members but no lead (a team made without one, like Chatdeck's own): start one. A lead that only ended is brought back by Resume.
+        .when(ms.length > 0 && !ms.some((m) => m.role === "lead") && !this.resumable(ms).includes("lead"), (e) => e.child(btn(t, "sl", this.releading ? "Starting the lead…" : "Start lead", (_e, cx) => this.relead(cx), "primary")))
         .when(this.questions.length > 0, (e) => e.child(btn(t, "qs", "Questions (" + this.questions.length + ")", (_e, cx) => { this.panel = this.panel === "questions" ? null : "questions"; cx.notify(); }, "amber")))
         .child(btn(t, "ck", "Check in", () => { const l = ms.find((m) => m.role === "lead"); if (l) send(l.address, "Check in with every worker and tell me where things stand."); }))
         .child(btn(t, "am", "Add member", (_e, cx) => { this.adding = this.adding ? false : true; cx.notify(); }))

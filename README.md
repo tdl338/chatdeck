@@ -98,11 +98,11 @@ runaway agent command before it freezes the machine. Write your own with a statu
 `mods/chatdeck/tools/README.md`. The bar and the hub need the newer `layouts/chatdeck.json` (copy it again; updates never replace
 your layout). With an older layout the worst tool shows in the status bar and the hub opens as a popup.
 
-**Self-heal** is the second tool. Chatdeck logs what it doesn't recognise (`team unhandled`); self-heal turns that into fixes. Its card
-shows what was caught, what is being fixed, and the `heal/*` branches waiting for review. A fix runs Claude Code in a git worktree on its
-own branch, tests it, and stops there: it never pushes, merges or touches your checkout or the installed Chatdeck. Automatic fixes are
-limited (one a day, cool-down after a failure, not under memory pressure); pause them from the card or `team heal pause`. Settings:
-`team heal set max_per_day=2` (see `DEFAULTS` in `mods/chatdeck/bin/heal.mjs`).
+**Self-heal** is the second tool, for people who work on Chatdeck itself: it and the **System** sidebar area are hidden unless developer mode is on (`team dev on`). Chatdeck logs what it doesn't recognise (`team unhandled`); self-heal turns that into fixes. Its card
+shows what was caught, what is being fixed, and the `heal/*` branches waiting for review. A fix is an interactive Claude Code session (a member of the Chatdeck team, under **System** in the sidebar) in a git worktree on its
+own branch: you can watch it, answer it and ask for changes. It tests, and stops there: it never pushes, merges or touches your checkout or the installed Chatdeck. Automatic fixes are
+limited (up to 3 sessions a day, one working at a time, cool-down after a failure, not under memory pressure). A session takes up to 10 open items of the same kind together, so a backlog (say, 17 unknown record types) is one branch to review, not a fix a day. Pause automatic fixes from the card or `team heal pause`. Settings:
+`team heal set max_per_day=2`, `team heal set batch_size=5` (see `DEFAULTS` in `mods/chatdeck/bin/heal.mjs`).
 
 ## Updates
 

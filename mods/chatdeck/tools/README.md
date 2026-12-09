@@ -67,6 +67,7 @@ holds command lines or paths.
 | `state` | rules in order; the first whose `when` is true gives the state. None true: `ok`. |
 | `sections` | what the card shows, top to bottom; see below. Each may have a `when` expression, a `side` (`left` or `right`, used by wide cards) and `popover: false` to keep it out of the small card. A list section with nothing to show and no `empty` message is left out. |
 | `actions` | buttons. Chatdeck runs exactly the listed `run` after a confirmation. |
+| `developer` | `true` hides the tool unless developer mode is on (`team dev on`). For tools about working on Chatdeck itself. |
 | `wide` | `true` gives the tool a double-width card in the hub, in two columns: sections with `"side": "right"` go in the second column, the rest in the first. The popover is always one column. |
 
 ### Sections

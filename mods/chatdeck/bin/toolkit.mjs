@@ -102,6 +102,7 @@ export function validateManifest(m, source = "tool.json") {
   if (m.run != null && (!Array.isArray(m.run) || !m.run.length || m.run.some((x) => typeof x !== "string"))) bad("run must be a list of strings");
   if (m.terminal != null && !/^[a-z0-9_-]{1,32}$/.test(m.terminal)) bad("terminal must be 1 to 32 characters of a-z, 0-9, - and _");
   if (m.code_file != null && typeof m.code_file !== "string") bad("code_file must be a string");
+  if (m.developer != null && typeof m.developer !== "boolean") bad("developer must be true or false");
   if (m.platforms != null && (!Array.isArray(m.platforms) || m.platforms.some((x) => typeof x !== "string"))) bad("platforms must be a list of strings");
   for (const r of m.state ?? []) { if (typeof r?.when !== "string" || !STATES.includes(r?.is)) bad("state rules need a when expression and one of " + STATES.join(", ")); else if (tryEval(r.when, {}) === undefined) bad("state rule does not parse: " + r.when); }
   for (const a of m.actions ?? []) { if (typeof a?.label !== "string" || !Array.isArray(a?.run) || !a.run.length || a.run.some((x) => typeof x !== "string")) bad("an action needs a label and a run list"); }
@@ -111,6 +112,8 @@ export function validateManifest(m, source = "tool.json") {
 // {mod} and {tool} only. Nothing from a status file ever reaches a command.
 export const expand = (str, vars) => String(str).replace(PLACEHOLDER, (_m, k) => vars[k] ?? "");
 export const expandRun = (run, vars) => run.map((x) => expand(x, vars));
+// A tool marked "developer": true is for people who work on Chatdeck: it is absent unless developer mode is on (bin/devmode.mjs).
+export const shownFor = (m, developer) => !m.developer || Boolean(developer);
 export const supportedHere = (m, platform) => !m.platforms || m.platforms.includes(platform);
 
 // ---------- what to show ----------
