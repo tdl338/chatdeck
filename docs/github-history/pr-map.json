@@ -1,0 +1,372 @@
+[
+ {
+  "pr": 1,
+  "title": "README: link the Frugal plugin",
+  "state": "merged",
+  "created": "2026-11-28T01:33:45Z",
+  "merged": "2026-11-28T01:34:06Z",
+  "branch": "readme-frugal-link",
+  "main_commit": "25b0eaa79712b4c076cbba79fe11f0722ae3731c",
+  "old_merge_sha": "25b0eaa79712b4c076cbba79fe11f0722ae3731c"
+ },
+ {
+  "pr": 2,
+  "title": "Make your own chat messages selectable",
+  "state": "merged",
+  "created": "2026-11-28T02:20:19Z",
+  "merged": "2026-11-28T02:33:23Z",
+  "branch": "selectable-messages",
+  "main_commit": "56b20f02a086ee38b236ace7ee6aa81cc6ab605f",
+  "old_merge_sha": "56b20f02a086ee38b236ace7ee6aa81cc6ab605f"
+ },
+ {
+  "pr": 4,
+  "title": "Choose a new space's folder; rename or delete spaces",
+  "state": "merged",
+  "created": "2026-11-30T14:36:49Z",
+  "merged": "2026-11-30T14:54:02Z",
+  "branch": "space-folder-and-delete",
+  "main_commit": "23e118217b6ae4a3c90e7b6a71a8d6c0523a293d",
+  "old_merge_sha": "23e118217b6ae4a3c90e7b6a71a8d6c0523a293d"
+ },
+ {
+  "pr": 5,
+  "title": "Resume a team's members in their own conversations",
+  "state": "merged",
+  "created": "2026-11-30T16:27:49Z",
+  "merged": "2026-11-30T16:28:29Z",
+  "branch": "team-resume",
+  "main_commit": "ca985e084c7d685bdcf267f224cd68f16fa65413",
+  "old_merge_sha": "ca985e084c7d685bdcf267f224cd68f16fa65413"
+ },
+ {
+  "pr": 6,
+  "title": "Team task board, questions, usage holds, watchdog and permissions review",
+  "state": "merged",
+  "created": "2026-11-30T17:44:22Z",
+  "merged": "2026-11-30T17:46:34Z",
+  "branch": "team-autonomy",
+  "main_commit": "4a2644c22724bfd3460c802c9e17e1609ed68eb1",
+  "old_merge_sha": "4a2644c22724bfd3460c802c9e17e1609ed68eb1"
+ },
+ {
+  "pr": 7,
+  "title": "Confirm Claude Code's prompt when switching model from the status bar",
+  "state": "merged",
+  "created": "2026-12-03T20:44:15Z",
+  "merged": "2026-12-04T19:01:16Z",
+  "branch": "fix/model-switch-confirm",
+  "main_commit": "c8dab721b5cf01fe063006e58872ad2d9e68a468",
+  "old_merge_sha": "c8dab721b5cf01fe063006e58872ad2d9e68a468"
+ },
+ {
+  "pr": 8,
+  "title": "Teams: lean tool kits, compaction between tasks, and leaner communication",
+  "state": "merged",
+  "created": "2026-12-04T20:04:53Z",
+  "merged": "2026-12-04T20:05:34Z",
+  "branch": "team-efficiency",
+  "main_commit": "9355e592ec71e1c4abf5c17d0fc76a9a964dd70a",
+  "old_merge_sha": "9355e592ec71e1c4abf5c17d0fc76a9a964dd70a"
+ },
+ {
+  "pr": 9,
+  "title": "Teams: hold routine reports for an idle lead, and team selftest",
+  "state": "merged",
+  "created": "2026-12-04T20:47:31Z",
+  "merged": "2026-12-04T20:47:47Z",
+  "branch": "report-batching-selftest",
+  "main_commit": "33329a338a105496e43c6a1acc5ea0f1c57eca7f",
+  "old_merge_sha": "33329a338a105496e43c6a1acc5ea0f1c57eca7f"
+ },
+ {
+  "pr": 10,
+  "title": "Teams: team cost report and member cards",
+  "state": "merged",
+  "created": "2026-12-04T21:04:46Z",
+  "merged": "2026-12-04T21:05:23Z",
+  "branch": "cost-report-cards",
+  "main_commit": "7a67e7adc68488e99c11f34e412c78e4e6ce642a",
+  "old_merge_sha": "7a67e7adc68488e99c11f34e412c78e4e6ce642a"
+ },
+ {
+  "pr": 11,
+  "title": "Teams: members add tasks for themselves; member cards fit their width",
+  "state": "merged",
+  "created": "2026-12-04T21:25:57Z",
+  "merged": "2026-12-04T21:26:24Z",
+  "branch": "self-tasks-card-fix",
+  "main_commit": "4684990877598f462832e0b0723016856128a230",
+  "old_merge_sha": "4684990877598f462832e0b0723016856128a230"
+ },
+ {
+  "pr": 12,
+  "title": "Versions, releases and an update check (0.1.0)",
+  "state": "merged",
+  "created": "2026-12-04T21:32:40Z",
+  "merged": "2026-12-04T21:33:07Z",
+  "branch": "versions-and-updates",
+  "main_commit": "f39b5f08802ce714f0468c73436f605e724924a9",
+  "old_merge_sha": "f39b5f08802ce714f0468c73436f605e724924a9"
+ },
+ {
+  "pr": 13,
+  "title": "Chatdeck 0.1.1: unpack updates with Expand-Archive on Windows",
+  "state": "merged",
+  "created": "2026-12-04T21:34:45Z",
+  "merged": "2026-12-04T21:35:12Z",
+  "branch": "release-0.1.1",
+  "main_commit": "c9fcaed84d961bce842a532948a9d6fb2a89d178",
+  "old_merge_sha": "c9fcaed84d961bce842a532948a9d6fb2a89d178"
+ },
+ {
+  "pr": 14,
+  "title": "Chatdeck 0.1.2: show <placeholders> in chats",
+  "state": "merged",
+  "created": "2026-12-04T21:37:15Z",
+  "merged": "2026-12-04T21:37:41Z",
+  "branch": "release-0.1.2",
+  "main_commit": "6bb5774a19b16bff83fdc726d25c18baae783577",
+  "old_merge_sha": "6bb5774a19b16bff83fdc726d25c18baae783577"
+ },
+ {
+  "pr": 15,
+  "title": "Chatdeck 0.1.3: team forms as pages, no default folder",
+  "state": "merged",
+  "created": "2026-12-04T21:40:32Z",
+  "merged": "2026-12-04T21:41:00Z",
+  "branch": "release-0.1.3",
+  "main_commit": "8377256035e3670b113f934edba68ffae92f4dac",
+  "old_merge_sha": "8377256035e3670b113f934edba68ffae92f4dac"
+ },
+ {
+  "pr": 16,
+  "title": "Chatdeck 0.1.4: Check for updates button",
+  "state": "merged",
+  "created": "2026-12-04T21:44:34Z",
+  "merged": "2026-12-04T21:45:00Z",
+  "branch": "release-0.1.4",
+  "main_commit": "30365f14f25df1a82c9c30285cfce2759b566dfd",
+  "old_merge_sha": "30365f14f25df1a82c9c30285cfce2759b566dfd"
+ },
+ {
+  "pr": 17,
+  "title": "Chatdeck 0.1.5: team member full-screen chat",
+  "state": "merged",
+  "created": "2026-12-04T21:52:07Z",
+  "merged": "2026-12-04T21:52:35Z",
+  "branch": "release-0.1.5",
+  "main_commit": "722e19750355b15f69c4f0de2ad109725ba0e5c6",
+  "old_merge_sha": "722e19750355b15f69c4f0de2ad109725ba0e5c6"
+ },
+ {
+  "pr": 18,
+  "title": "Chatdeck 0.1.6: start with a task, task order, member worktrees",
+  "state": "merged",
+  "created": "2026-12-04T22:06:33Z",
+  "merged": "2026-12-04T22:07:01Z",
+  "branch": "release-0.1.6",
+  "main_commit": "0f23769518ad255bf3318bf942421f1573e542dc",
+  "old_merge_sha": "0f23769518ad255bf3318bf942421f1573e542dc"
+ },
+ {
+  "pr": 19,
+  "title": "Chatdeck 0.1.7",
+  "state": "merged",
+  "created": "2026-12-05T18:00:14Z",
+  "merged": "2026-12-05T18:00:35Z",
+  "branch": "release-0.1.7",
+  "main_commit": "bdf1000e79b8979581b6eac96fb85fbc06a090d6",
+  "old_merge_sha": "bdf1000e79b8979581b6eac96fb85fbc06a090d6"
+ },
+ {
+  "pr": 20,
+  "title": "MCP servers one at a time, and ToolSearch for MCP kits",
+  "state": "merged",
+  "created": "2026-12-07T15:40:26Z",
+  "merged": "2026-12-07T15:40:57Z",
+  "branch": "mcp-servers-per-member",
+  "main_commit": "2e9d7dbfd0585767827173d5640574dce2f9c6ad",
+  "old_merge_sha": "2e9d7dbfd0585767827173d5640574dce2f9c6ad"
+ },
+ {
+  "pr": 21,
+  "title": "Chatdeck 0.1.8",
+  "state": "merged",
+  "created": "2026-12-07T15:42:07Z",
+  "merged": "2026-12-07T15:42:31Z",
+  "branch": "release-0.1.8",
+  "main_commit": "2cb0cb25390952f4016f416260f79e258b40e57d",
+  "old_merge_sha": "2cb0cb25390952f4016f416260f79e258b40e57d"
+ },
+ {
+  "pr": 22,
+  "title": "Usage limits: the account's newest, not one session's",
+  "state": "merged",
+  "created": "2026-12-07T16:03:12Z",
+  "merged": "2026-12-07T16:03:42Z",
+  "branch": "usage-limits-account-wide",
+  "main_commit": "8485085baf1d79c3f12d53a64cb414643b56bcc9",
+  "old_merge_sha": "8485085baf1d79c3f12d53a64cb414643b56bcc9"
+ },
+ {
+  "pr": 23,
+  "title": "Chatdeck 0.1.9",
+  "state": "merged",
+  "created": "2026-12-07T16:04:28Z",
+  "merged": "2026-12-07T16:04:49Z",
+  "branch": "release-0.1.9",
+  "main_commit": "06a6619737b4a207d1770120ee816e2091fb2a4f",
+  "old_merge_sha": "06a6619737b4a207d1770120ee816e2091fb2a4f"
+ },
+ {
+  "pr": 24,
+  "title": "Chatdeck 0.1.10: accept or reject short helpers' results",
+  "state": "merged",
+  "created": "2026-12-07T16:17:10Z",
+  "merged": "2026-12-07T16:17:41Z",
+  "branch": "helper-accept-reject",
+  "main_commit": "22fc1bbefc93bead77b7b183b682a4388cca70e5",
+  "old_merge_sha": "22fc1bbefc93bead77b7b183b682a4388cca70e5"
+ },
+ {
+  "pr": 25,
+  "title": "Chatdeck 0.1.11: catch members stalled waiting on each other",
+  "state": "merged",
+  "created": "2026-12-07T20:11:41Z",
+  "merged": "2026-12-07T20:15:26Z",
+  "branch": "team-stalls",
+  "main_commit": "da0a35a6b5c0aa93a9749c8a3612b360b5ab27b7",
+  "old_merge_sha": "da0a35a6b5c0aa93a9749c8a3612b360b5ab27b7"
+ },
+ {
+  "pr": 26,
+  "title": "Chatdeck 0.1.12: long chats render within Herdr's limit, lighter polling",
+  "state": "merged",
+  "created": "2026-12-08T17:45:35Z",
+  "merged": "2026-12-08T17:46:11Z",
+  "branch": "perf-render-polling",
+  "main_commit": "29fd14008ac86595f3e9074781c328e7a23b9089",
+  "old_merge_sha": "f4341d3ce620c67d3c19336c552bb3532ec150a3"
+ },
+ {
+  "pr": 27,
+  "title": "Chatdeck 0.1.13: members save memory without asking the lead",
+  "state": "merged",
+  "created": "2026-12-08T18:25:46Z",
+  "merged": "2026-12-08T18:26:17Z",
+  "branch": "memory-without-task",
+  "main_commit": "c08ca5f90c8d8ca0d37339187e80e18da9b62daf",
+  "old_merge_sha": "c08ca5f90c8d8ca0d37339187e80e18da9b62daf"
+ },
+ {
+  "pr": 28,
+  "title": "Chatdeck 0.1.14: self-test runs leave nothing behind",
+  "state": "merged",
+  "created": "2026-12-08T18:35:31Z",
+  "merged": "2026-12-08T18:36:54Z",
+  "branch": "selftest-leftovers",
+  "main_commit": "381e48defff4cf765ae6eec7fd6c5ce29e7330c0",
+  "old_merge_sha": "381e48defff4cf765ae6eec7fd6c5ce29e7330c0"
+ },
+ {
+  "pr": 29,
+  "title": "Self-test: worktree check passes on macOS",
+  "state": "closed",
+  "created": "2026-12-08T18:39:49Z",
+  "merged": null,
+  "branch": "fix-worktree-selftest",
+  "main_commit": null,
+  "old_merge_sha": "7e0a3765943c9abc82706200253546ab050105e8"
+ },
+ {
+  "pr": 30,
+  "title": "Permission prompts in the chat show what they're about",
+  "state": "closed",
+  "created": "2026-12-08T18:43:24Z",
+  "merged": null,
+  "branch": "dialog-context",
+  "main_commit": null,
+  "old_merge_sha": "7c7bfe32fc912cd9b95be0323cddfa8a71519440"
+ },
+ {
+  "pr": 31,
+  "title": "Lighter Chatdeck: helper process, change-only reads, hooks without node, one watchdog",
+  "state": "merged",
+  "created": "2026-12-08T19:51:20Z",
+  "merged": "2026-12-08T20:16:25Z",
+  "branch": "efficiency",
+  "main_commit": "ac0a88b8a85c1579e89c56f375e361d374c50ecb",
+  "old_merge_sha": "ac0a88b8a85c1579e89c56f375e361d374c50ecb"
+ },
+ {
+  "pr": 32,
+  "title": "Chatdeck 0.1.16: tools bar and hub, memory guard, self-heal, unhandled log",
+  "state": "merged",
+  "created": "2026-12-08T23:12:34Z",
+  "merged": "2026-12-08T23:12:57Z",
+  "branch": "feat/memguard",
+  "main_commit": "376143ddeba24c836d7e138cd151a5971b725a48",
+  "old_merge_sha": "376143ddeba24c836d7e138cd151a5971b725a48"
+ },
+ {
+  "pr": 33,
+  "title": "Chatdeck 0.1.17: ignore more Claude Code transcript records and blocks",
+  "state": "merged",
+  "created": "2026-12-09T18:11:26Z",
+  "merged": "2026-12-09T18:11:57Z",
+  "branch": "heal/roundup-1209",
+  "main_commit": "c634b33563e2e9d83bb54fd805adc852a84acbf1",
+  "old_merge_sha": "c634b33563e2e9d83bb54fd805adc852a84acbf1"
+ },
+ {
+  "pr": 34,
+  "title": "Chatdeck 0.1.18: System area, fix sessions you can talk to, developer mode",
+  "state": "merged",
+  "created": "2026-12-09T18:18:26Z",
+  "merged": "2026-12-09T18:18:55Z",
+  "branch": "feat/system-team",
+  "main_commit": "ba0d152ac01c5e721ddf510aa1e7e84c2abdfff2",
+  "old_merge_sha": "ba0d152ac01c5e721ddf510aa1e7e84c2abdfff2"
+ },
+ {
+  "pr": 35,
+  "title": "Chatdeck 0.1.19: System shows only the team row",
+  "state": "merged",
+  "created": "2026-12-09T18:24:44Z",
+  "merged": "2026-12-09T18:25:13Z",
+  "branch": "fix/system-no-members",
+  "main_commit": "e4a33a73cedc60354ea2f2ee4a5796d95aaad965",
+  "old_merge_sha": "e4a33a73cedc60354ea2f2ee4a5796d95aaad965"
+ },
+ {
+  "pr": 36,
+  "title": "Chatdeck 0.1.20: Resume members modal, more transcript records ignored, self-heal fix",
+  "state": "merged",
+  "created": "2026-12-09T18:59:07Z",
+  "merged": "2026-12-09T18:59:38Z",
+  "branch": "combined/0.1.20",
+  "main_commit": "84991517523e678277d1178a1e7808cfc6c1c355",
+  "old_merge_sha": "84991517523e678277d1178a1e7808cfc6c1c355"
+ },
+ {
+  "pr": 37,
+  "title": "Release v0.1.21",
+  "state": "merged",
+  "created": "2026-12-11T16:14:13Z",
+  "merged": "2026-12-11T16:14:40Z",
+  "branch": "combined/0.1.21",
+  "main_commit": "fe166aeb82e96ef9d75f819c183631cabb6af6ec",
+  "old_merge_sha": "fe166aeb82e96ef9d75f819c183631cabb6af6ec"
+ },
+ {
+  "pr": 38,
+  "title": "Release v0.1.22",
+  "state": "merged",
+  "created": "2026-12-11T17:03:44Z",
+  "merged": "2026-12-11T17:04:10Z",
+  "branch": "sendfix/quoted-path-transcript",
+  "main_commit": "b62681d4a3a721193d482172ffbaee59476d888e",
+  "old_merge_sha": "b62681d4a3a721193d482172ffbaee59476d888e"
+ }
+]
