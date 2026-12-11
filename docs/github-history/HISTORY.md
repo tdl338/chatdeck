@@ -7,7 +7,7 @@ Pull requests and issues from the original repository, which had to be deleted. 
 - State: merged 2026-11-28T01:34:06Z
 - Opened: 2026-11-28T01:33:45Z by tdl338
 - Branch: readme-frugal-link -> main
-- Main commit: 25b0eaa 2026-11-27T17:34:05-08:00
+- Main commit: 7342a1a 2026-11-27T17:34:05-08:00
 - Commits in the PR: 1
 
 Links the Frugal plugin's new public repo in the optional requirements and adds its install line.
@@ -21,7 +21,7 @@ Links the Frugal plugin's new public repo in the optional requirements and adds 
 - State: merged 2026-11-28T02:33:23Z
 - Opened: 2026-11-28T02:20:19Z by tdl338
 - Branch: selectable-messages -> main
-- Main commit: 56b20f0 2026-11-27T18:33:22-08:00
+- Main commit: 576aced 2026-11-27T18:33:22-08:00
 - Commits in the PR: 1
 
 ## What changed
@@ -46,7 +46,7 @@ Your own messages in a chat can now be selected and copied, like the agent's rep
 - State: merged 2026-11-30T14:54:02Z
 - Opened: 2026-11-30T14:36:49Z by tdl338
 - Branch: space-folder-and-delete -> main
-- Main commit: 23e1182 2026-11-30T06:54:01-08:00
+- Main commit: 297d102 2026-11-30T06:54:01-08:00
 - Commits in the PR: 1
 
 ## What changed
@@ -69,7 +69,7 @@ Your own messages in a chat can now be selected and copied, like the agent's rep
 - State: merged 2026-11-30T16:28:29Z
 - Opened: 2026-11-30T16:27:49Z by tdl338
 - Branch: team-resume -> main
-- Main commit: ca985e0 2026-11-30T08:28:28-08:00
+- Main commit: 2590c5c 2026-11-30T08:28:28-08:00
 - Commits in the PR: 1
 
 ## What changed
@@ -104,7 +104,7 @@ Teams can now be brought back after Herdr restarts. A core restart ends every pr
 - State: merged 2026-11-30T17:46:34Z
 - Opened: 2026-11-30T17:44:22Z by tdl338
 - Branch: team-autonomy -> main
-- Main commit: 4a2644c 2026-11-30T09:46:33-08:00
+- Main commit: 617dded 2026-11-30T09:46:33-08:00
 - Commits in the PR: 2
 
 ## What changed
@@ -143,7 +143,7 @@ Teams run with much less hand-holding. Full list in CHANGELOG.md; the main piece
 - State: merged 2026-12-04T19:01:16Z
 - Opened: 2026-12-03T20:44:15Z by tdl338
 - Branch: fix/model-switch-confirm -> main
-- Main commit: c8dab72 2026-12-04T14:01:15-05:00
+- Main commit: bdcda40 2026-12-04T14:01:15-05:00
 - Commits in the PR: 2
 
 ## Problem
@@ -178,7 +178,7 @@ The popup now starts `bin/setmodel.mjs <terminal> <model>` with `hc run --bg`, s
 - State: merged 2026-12-04T20:05:34Z
 - Opened: 2026-12-04T20:04:53Z by tdl338
 - Branch: team-efficiency -> main
-- Main commit: 9355e59 2026-12-04T15:05:32-05:00
+- Main commit: 40ccd11 2026-12-04T15:05:32-05:00
 - Commits in the PR: 1
 
 ## Why
@@ -219,7 +219,7 @@ From the drip team's three days (10 members, 972 messages) and the last 14 days 
 - State: merged 2026-12-04T20:47:47Z
 - Opened: 2026-12-04T20:47:31Z by tdl338
 - Branch: report-batching-selftest -> main
-- Main commit: 33329a3 2026-12-04T15:47:46-05:00
+- Main commit: 12f7939 2026-12-04T15:47:46-05:00
 - Commits in the PR: 1
 
 ## Why
@@ -249,7 +249,7 @@ The drip team's lead: 259 of its 366 turns (71%) were started by routine reports
 - State: merged 2026-12-04T21:05:23Z
 - Opened: 2026-12-04T21:04:46Z by tdl338
 - Branch: cost-report-cards -> main
-- Main commit: 7a67e7a 2026-12-04T16:05:22-05:00
+- Main commit: 1e14f64 2026-12-04T16:05:22-05:00
 - Commits in the PR: 1
 
 ## Why
@@ -282,7 +282,7 @@ Measuring whether the cost changes work needed one-off scripts. This makes the m
 - State: merged 2026-12-04T21:26:24Z
 - Opened: 2026-12-04T21:25:57Z by tdl338
 - Branch: self-tasks-card-fix -> main
-- Main commit: 4684990 2026-12-04T16:26:22-05:00
+- Main commit: 22db077 2026-12-04T16:26:22-05:00
 - Commits in the PR: 1
 
 ## Change
@@ -313,7 +313,7 @@ Measuring whether the cost changes work needed one-off scripts. This makes the m
 - State: merged 2026-12-04T21:33:07Z
 - Opened: 2026-12-04T21:32:40Z by tdl338
 - Branch: versions-and-updates -> main
-- Main commit: f39b5f0 2026-12-04T16:33:06-05:00
+- Main commit: 9573345 2026-12-04T16:33:06-05:00
 - Commits in the PR: 1
 
 ## Change
@@ -343,7 +343,7 @@ Measuring whether the cost changes work needed one-off scripts. This makes the m
 - State: merged 2026-12-04T21:35:12Z
 - Opened: 2026-12-04T21:34:45Z by tdl338
 - Branch: release-0.1.1 -> main
-- Main commit: c9fcaed 2026-12-04T16:35:11-05:00
+- Main commit: 96c5151 2026-12-04T16:35:11-05:00
 - Commits in the PR: 1
 
 ## Change
@@ -367,7 +367,7 @@ Running the real update to v0.1.0 failed with `tar: Cannot connect to C: resolve
 - State: merged 2026-12-04T21:37:41Z
 - Opened: 2026-12-04T21:37:15Z by tdl338
 - Branch: release-0.1.2 -> main
-- Main commit: 6bb5774 2026-12-04T16:37:39-05:00
+- Main commit: 4ec4ea0 2026-12-04T16:37:39-05:00
 - Commits in the PR: 1
 
 ## Change
@@ -388,7 +388,7 @@ Running the real update to v0.1.0 failed with `tar: Cannot connect to C: resolve
 - State: merged 2026-12-04T21:41:00Z
 - Opened: 2026-12-04T21:40:32Z by tdl338
 - Branch: release-0.1.3 -> main
-- Main commit: 8377256 2026-12-04T16:40:58-05:00
+- Main commit: 4294fc1 2026-12-04T16:40:58-05:00
 - Commits in the PR: 1
 
 ## Change
@@ -409,7 +409,7 @@ Running the real update to v0.1.0 failed with `tar: Cannot connect to C: resolve
 - State: merged 2026-12-04T21:45:00Z
 - Opened: 2026-12-04T21:44:34Z by tdl338
 - Branch: release-0.1.4 -> main
-- Main commit: 30365f1 2026-12-04T16:44:59-05:00
+- Main commit: 436a4e8 2026-12-04T16:44:59-05:00
 - Commits in the PR: 1
 
 ## Change
@@ -431,7 +431,7 @@ Running the real update to v0.1.0 failed with `tar: Cannot connect to C: resolve
 - State: merged 2026-12-04T21:52:35Z
 - Opened: 2026-12-04T21:52:07Z by tdl338
 - Branch: release-0.1.5 -> main
-- Main commit: 722e197 2026-12-04T16:52:33-05:00
+- Main commit: 6c2e184 2026-12-04T16:52:33-05:00
 - Commits in the PR: 1
 
 ## Change
@@ -456,7 +456,7 @@ Running the real update to v0.1.0 failed with `tar: Cannot connect to C: resolve
 - State: merged 2026-12-04T22:07:01Z
 - Opened: 2026-12-04T22:06:33Z by tdl338
 - Branch: release-0.1.6 -> main
-- Main commit: 0f23769 2026-12-04T17:07:00-05:00
+- Main commit: af52a1a 2026-12-04T17:07:00-05:00
 - Commits in the PR: 1
 
 ## Change
@@ -481,7 +481,7 @@ From the Trader team's first hour:
 - State: merged 2026-12-05T18:00:35Z
 - Opened: 2026-12-05T18:00:14Z by tdl338
 - Branch: release-0.1.7 -> main
-- Main commit: bdf1000 2026-12-05T13:00:34-05:00
+- Main commit: ea984ce 2026-12-05T13:00:34-05:00
 - Commits in the PR: 1
 
 Shorter team instructions (`team help <topic>`), `team reload --reason plugins`, point-of-use hints, and hooks in each member's settings: no branch switching in a shared folder, rules and state after a compaction (`team brief`), a once-only Stop nudge, 250k member compaction, and permission rules kept for the person. Self-test: 29/29 including live.
@@ -495,7 +495,7 @@ Shorter team instructions (`team help <topic>`), `team reload --reason plugins`,
 - State: merged 2026-12-07T15:40:57Z
 - Opened: 2026-12-07T15:40:26Z by tdl338
 - Branch: mcp-servers-per-member -> main
-- Main commit: 2e9d7db 2026-12-07T10:40:57-05:00
+- Main commit: b619864 2026-12-07T10:40:57-05:00
 - Commits in the PR: 1
 
 ## Why
@@ -526,7 +526,7 @@ A Live Meeting Tool member given the `mcp` kit compacted on every turn (511k →
 - State: merged 2026-12-07T15:42:31Z
 - Opened: 2026-12-07T15:42:07Z by tdl338
 - Branch: release-0.1.8 -> main
-- Main commit: 2cb0cb2 2026-12-07T10:42:30-05:00
+- Main commit: 29127eb 2026-12-07T10:42:30-05:00
 - Commits in the PR: 1
 
 Release 0.1.8: version in mod.json and the CHANGELOG section for #20 (MCP servers one at a time, ToolSearch for MCP kits, artifacts pages tools, --no-chrome for members).
@@ -540,7 +540,7 @@ Release 0.1.8: version in mod.json and the CHANGELOG section for #20 (MCP server
 - State: merged 2026-12-07T16:03:42Z
 - Opened: 2026-12-07T16:03:12Z by tdl338
 - Branch: usage-limits-account-wide -> main
-- Main commit: 8485085 2026-12-07T11:03:42-05:00
+- Main commit: 92d33c0 2026-12-07T11:03:42-05:00
 - Commits in the PR: 1
 
 Coordination with no member selected showed the first live terminal's own last usage report, which could be days old (5h 0%, week 4% while the account was at 49% and 15%). An idle member's bar had the same problem.
@@ -560,7 +560,7 @@ Testing: `herdr-app check` passes; the reader returns 5h 50% / week 15%, matchin
 - State: merged 2026-12-07T16:04:49Z
 - Opened: 2026-12-07T16:04:28Z by tdl338
 - Branch: release-0.1.9 -> main
-- Main commit: 06a6619 2026-12-07T11:04:48-05:00
+- Main commit: 9236068 2026-12-07T11:04:48-05:00
 - Commits in the PR: 1
 
 Release 0.1.9: version in mod.json and the CHANGELOG section for #22 (usage limits are the account's newest).
@@ -574,7 +574,7 @@ Release 0.1.9: version in mod.json and the CHANGELOG section for #22 (usage limi
 - State: merged 2026-12-07T16:17:41Z
 - Opened: 2026-12-07T16:17:10Z by tdl338
 - Branch: helper-accept-reject -> main
-- Main commit: 22fc1bb 2026-12-07T11:17:40-05:00
+- Main commit: e3ad6c8 2026-12-07T11:17:40-05:00
 - Commits in the PR: 1
 
 ## Why
@@ -604,7 +604,7 @@ Release 0.1.9: version in mod.json and the CHANGELOG section for #22 (usage limi
 - State: merged 2026-12-07T20:15:26Z
 - Opened: 2026-12-07T20:11:41Z by tdl338
 - Branch: team-stalls -> main
-- Main commit: da0a35a 2026-12-07T15:15:26-05:00
+- Main commit: d0dea4f 2026-12-07T15:15:26-05:00
 - Commits in the PR: 2
 
 Fixes for a team's stalls on 2026-12-07, where members sat waiting on each other and each stall ended only when the person asked the lead what was going on.
@@ -639,7 +639,7 @@ Fixes for a team's stalls on 2026-12-07, where members sat waiting on each other
 - State: merged 2026-12-08T17:46:11Z
 - Opened: 2026-12-08T17:45:35Z by tdl338
 - Branch: perf-render-polling -> main
-- Main commit: 29fd140 2026-12-08T12:46:11-05:00
+- Main commit: 09c10f9 2026-12-08T12:46:11-05:00
 - Commits in the PR: 1
 
 ## Why
@@ -677,7 +677,7 @@ Team members' chats sometimes showed Herdr's "This view could not be rendered" b
 - State: merged 2026-12-08T18:26:17Z
 - Opened: 2026-12-08T18:25:46Z by tdl338
 - Branch: memory-without-task -> main
-- Main commit: c08ca5f 2026-12-08T13:26:16-05:00
+- Main commit: 4b2e816 2026-12-08T13:26:16-05:00
 - Commits in the PR: 1
 
 ## Why
@@ -705,7 +705,7 @@ Self-test: new check passes (memory write and read-only look allowed, lead not a
 - State: merged 2026-12-08T18:36:54Z
 - Opened: 2026-12-08T18:35:31Z by tdl338
 - Branch: selftest-leftovers -> main
-- Main commit: 381e48d 2026-12-08T13:36:53-05:00
+- Main commit: 073a2e5 2026-12-08T13:36:53-05:00
 - Commits in the PR: 1
 
 ## Why
@@ -773,7 +773,7 @@ Tests: sample screens (plain-rule Bash prompt, boxed edit prompt, a long write p
 - State: merged 2026-12-08T20:16:25Z
 - Opened: 2026-12-08T19:51:20Z by tdl338
 - Branch: efficiency -> main
-- Main commit: ac0a88b 2026-12-08T15:16:24-05:00
+- Main commit: 29f8602 2026-12-08T15:16:24-05:00
 - Commits in the PR: 10
 
 ## What
@@ -817,7 +817,7 @@ Running team members keep their current `node taskgate.mjs` hooks until they nex
 - State: merged 2026-12-08T23:12:57Z
 - Opened: 2026-12-08T23:12:34Z by tdl338
 - Branch: feat/memguard -> main
-- Main commit: 376143d 2026-12-08T18:12:56-05:00
+- Main commit: 52930b3 2026-12-08T18:12:56-05:00
 - Commits in the PR: 1
 
 - **Self-heal: Chatdeck fixes its own gaps, on a branch you review.** A new tool (card "Self-heal", chip "N to review") reads the unhandled log. It shows what was caught (a graph of the last 24 hours, counts by kind, each item and whether it is open, being fixed, has a branch ready or needed no change) and every `heal/*` branch waiting for you with its commits and test result. A macOS notification tells you when something new is caught, when a fix starts, and when a branch is ready or a fix failed.
@@ -845,7 +845,7 @@ Tests: scripts/test-*.mjs (8, 15, 27, 10) and herdr-app check for both mods pass
 - State: merged 2026-12-09T18:11:57Z
 - Opened: 2026-12-09T18:11:26Z by tdl338
 - Branch: heal/roundup-1209 -> main
-- Main commit: c634b33 2026-12-09T13:11:56-05:00
+- Main commit: 9363d81 2026-12-09T13:11:56-05:00
 - Commits in the PR: 8
 
 Fixes every open self-heal item on one branch: `api-request`, `tools-used`, `artifact-autoreact-ledger` and `permission-mode` records, and `server_tool_use` and `advisor_tool_result` blocks are now known and ignored instead of logged as unhandled. One commit and one test case per item (`scripts/test-transcript.mjs`); all `scripts/test-*.mjs` pass. Version bumped to 0.1.17.
@@ -859,7 +859,7 @@ Fixes every open self-heal item on one branch: `api-request`, `tools-used`, `art
 - State: merged 2026-12-09T18:18:55Z
 - Opened: 2026-12-09T18:18:26Z by tdl338
 - Branch: feat/system-team -> main
-- Main commit: ba0d152 2026-12-09T13:18:54-05:00
+- Main commit: 4776880 2026-12-09T13:18:54-05:00
 - Commits in the PR: 1
 
 Commits work that was only in the local checkout: a System area in the sidebar holding the Chatdeck system team and self-heal fix sessions you can open and talk to, developer-mode gating (`"developer": true`), `devmode.mjs`, and new `team`/`heal.mjs` commands. See CHANGELOG 0.1.18. All `scripts/test-*.mjs` pass and `herdr-app check` passes. Version bumped to 0.1.18.
@@ -873,7 +873,7 @@ Commits work that was only in the local checkout: a System area in the sidebar h
 - State: merged 2026-12-09T18:25:13Z
 - Opened: 2026-12-09T18:24:44Z by tdl338
 - Branch: fix/system-no-members -> main
-- Main commit: e4a33a7 2026-12-09T13:25:12-05:00
+- Main commit: 697f23a 2026-12-09T13:25:12-05:00
 - Commits in the PR: 2
 
 The sidebar's System section shows only the Chatdeck team row, like Coordination; open the team to see its members. The header keeps its need-you count and dots. All `scripts/test-*.mjs` and `herdr-app check` pass.
@@ -887,7 +887,7 @@ The sidebar's System section shows only the Chatdeck team row, like Coordination
 - State: merged 2026-12-09T18:59:38Z
 - Opened: 2026-12-09T18:59:07Z by tdl338
 - Branch: combined/0.1.20 -> main
-- Main commit: 8499151 2026-12-09T13:59:37-05:00
+- Main commit: 40bb9d9 2026-12-09T13:59:37-05:00
 - Commits in the PR: 22
 
 - Resume members opens a window with checkboxes and per-member context (role, model, last active, last task); the buttons no longer show a count.
@@ -905,7 +905,7 @@ All scripts/test-*.mjs and herdr-app check pass. See CHANGELOG 0.1.20.
 - State: merged 2026-12-11T16:14:40Z
 - Opened: 2026-12-11T16:14:13Z by tdl338
 - Branch: combined/0.1.21 -> main
-- Main commit: fe166ae 2026-12-11T11:14:39-05:00
+- Main commit: a9f63e5 2026-12-11T11:14:39-05:00
 - Commits in the PR: 38
 
 - **The Gate button in the command form no longer resets a command that needs several gates.** The built-in Release command (`push`, `pr`, `release`) showed `none` and a click lost the list; it now shows `push+pr+release` and the button cycles through none, each single gate and the original list.
@@ -960,7 +960,7 @@ All scripts/test-*.mjs and herdr-app check pass. See CHANGELOG 0.1.20.
 - State: merged 2026-12-11T17:04:10Z
 - Opened: 2026-12-11T17:03:44Z by tdl338
 - Branch: sendfix/quoted-path-transcript -> main
-- Main commit: b62681d 2026-12-11T12:04:09-05:00
+- Main commit: 854db45 2026-12-11T12:04:09-05:00
 - Commits in the PR: 5
 
 - **"Sending…" ends for a message with an attached file whose path has spaces.** It is sent as `@"a b.png"` but the transcript keeps `@a b.png`, so it never matched; the quotes are now ignored when comparing (`inTranscript`).

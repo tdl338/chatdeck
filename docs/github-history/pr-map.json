@@ -6,8 +6,8 @@
   "created": "2026-11-28T01:33:45Z",
   "merged": "2026-11-28T01:34:06Z",
   "branch": "readme-frugal-link",
-  "main_commit": "25b0eaa79712b4c076cbba79fe11f0722ae3731c",
-  "old_merge_sha": "25b0eaa79712b4c076cbba79fe11f0722ae3731c"
+  "main_commit": "7342a1a73840105cea3a32704ca50288549ef095",
+  "old_merge_sha": "7342a1a73840105cea3a32704ca50288549ef095"
  },
  {
   "pr": 2,
@@ -16,8 +16,8 @@
   "created": "2026-11-28T02:20:19Z",
   "merged": "2026-11-28T02:33:23Z",
   "branch": "selectable-messages",
-  "main_commit": "56b20f02a086ee38b236ace7ee6aa81cc6ab605f",
-  "old_merge_sha": "56b20f02a086ee38b236ace7ee6aa81cc6ab605f"
+  "main_commit": "576acedc889fb550b83aca2c015095c19e33b03f",
+  "old_merge_sha": "576acedc889fb550b83aca2c015095c19e33b03f"
  },
  {
   "pr": 4,
@@ -26,8 +26,8 @@
   "created": "2026-11-30T14:36:49Z",
   "merged": "2026-11-30T14:54:02Z",
   "branch": "space-folder-and-delete",
-  "main_commit": "23e118217b6ae4a3c90e7b6a71a8d6c0523a293d",
-  "old_merge_sha": "23e118217b6ae4a3c90e7b6a71a8d6c0523a293d"
+  "main_commit": "297d102b7c60ff5ae27b3ee7aeebc1e6c6818d84",
+  "old_merge_sha": "297d102b7c60ff5ae27b3ee7aeebc1e6c6818d84"
  },
  {
   "pr": 5,
@@ -36,8 +36,8 @@
   "created": "2026-11-30T16:27:49Z",
   "merged": "2026-11-30T16:28:29Z",
   "branch": "team-resume",
-  "main_commit": "ca985e084c7d685bdcf267f224cd68f16fa65413",
-  "old_merge_sha": "ca985e084c7d685bdcf267f224cd68f16fa65413"
+  "main_commit": "2590c5cb1a686e0973a867fad65b0137cae01610",
+  "old_merge_sha": "2590c5cb1a686e0973a867fad65b0137cae01610"
  },
  {
   "pr": 6,
@@ -46,8 +46,8 @@
   "created": "2026-11-30T17:44:22Z",
   "merged": "2026-11-30T17:46:34Z",
   "branch": "team-autonomy",
-  "main_commit": "4a2644c22724bfd3460c802c9e17e1609ed68eb1",
-  "old_merge_sha": "4a2644c22724bfd3460c802c9e17e1609ed68eb1"
+  "main_commit": "617ddedface0635864d7f75155e2f582b7ec0467",
+  "old_merge_sha": "617ddedface0635864d7f75155e2f582b7ec0467"
  },
  {
   "pr": 7,
@@ -56,8 +56,8 @@
   "created": "2026-12-03T20:44:15Z",
   "merged": "2026-12-04T19:01:16Z",
   "branch": "fix/model-switch-confirm",
-  "main_commit": "c8dab721b5cf01fe063006e58872ad2d9e68a468",
-  "old_merge_sha": "c8dab721b5cf01fe063006e58872ad2d9e68a468"
+  "main_commit": "bdcda40020db68156f1ca0d9053daf0eba3cecf9",
+  "old_merge_sha": "bdcda40020db68156f1ca0d9053daf0eba3cecf9"
  },
  {
   "pr": 8,
@@ -66,8 +66,8 @@
   "created": "2026-12-04T20:04:53Z",
   "merged": "2026-12-04T20:05:34Z",
   "branch": "team-efficiency",
-  "main_commit": "9355e592ec71e1c4abf5c17d0fc76a9a964dd70a",
-  "old_merge_sha": "9355e592ec71e1c4abf5c17d0fc76a9a964dd70a"
+  "main_commit": "40ccd11db6235873dd56e89aade8ff6dc8adcaab",
+  "old_merge_sha": "40ccd11db6235873dd56e89aade8ff6dc8adcaab"
  },
  {
   "pr": 9,
@@ -76,8 +76,8 @@
   "created": "2026-12-04T20:47:31Z",
   "merged": "2026-12-04T20:47:47Z",
   "branch": "report-batching-selftest",
-  "main_commit": "33329a338a105496e43c6a1acc5ea0f1c57eca7f",
-  "old_merge_sha": "33329a338a105496e43c6a1acc5ea0f1c57eca7f"
+  "main_commit": "12f7939f3d7e725ce11b0889c2dc3406a1738ed6",
+  "old_merge_sha": "12f7939f3d7e725ce11b0889c2dc3406a1738ed6"
  },
  {
   "pr": 10,
@@ -86,8 +86,8 @@
   "created": "2026-12-04T21:04:46Z",
   "merged": "2026-12-04T21:05:23Z",
   "branch": "cost-report-cards",
-  "main_commit": "7a67e7adc68488e99c11f34e412c78e4e6ce642a",
-  "old_merge_sha": "7a67e7adc68488e99c11f34e412c78e4e6ce642a"
+  "main_commit": "1e14f64c599c43ae1af09521de35d01bf589c3f7",
+  "old_merge_sha": "1e14f64c599c43ae1af09521de35d01bf589c3f7"
  },
  {
   "pr": 11,
@@ -96,8 +96,8 @@
   "created": "2026-12-04T21:25:57Z",
   "merged": "2026-12-04T21:26:24Z",
   "branch": "self-tasks-card-fix",
-  "main_commit": "4684990877598f462832e0b0723016856128a230",
-  "old_merge_sha": "4684990877598f462832e0b0723016856128a230"
+  "main_commit": "22db07738353b833a297c3fca5fe77c7e6875822",
+  "old_merge_sha": "22db07738353b833a297c3fca5fe77c7e6875822"
  },
  {
   "pr": 12,
@@ -106,8 +106,8 @@
   "created": "2026-12-04T21:32:40Z",
   "merged": "2026-12-04T21:33:07Z",
   "branch": "versions-and-updates",
-  "main_commit": "f39b5f08802ce714f0468c73436f605e724924a9",
-  "old_merge_sha": "f39b5f08802ce714f0468c73436f605e724924a9"
+  "main_commit": "9573345dff3fd03377e769ebed083193fd06b4da",
+  "old_merge_sha": "9573345dff3fd03377e769ebed083193fd06b4da"
  },
  {
   "pr": 13,
@@ -116,8 +116,8 @@
   "created": "2026-12-04T21:34:45Z",
   "merged": "2026-12-04T21:35:12Z",
   "branch": "release-0.1.1",
-  "main_commit": "c9fcaed84d961bce842a532948a9d6fb2a89d178",
-  "old_merge_sha": "c9fcaed84d961bce842a532948a9d6fb2a89d178"
+  "main_commit": "96c51516513990d185a384aea2bb2e6f7ed927e1",
+  "old_merge_sha": "96c51516513990d185a384aea2bb2e6f7ed927e1"
  },
  {
   "pr": 14,
@@ -126,8 +126,8 @@
   "created": "2026-12-04T21:37:15Z",
   "merged": "2026-12-04T21:37:41Z",
   "branch": "release-0.1.2",
-  "main_commit": "6bb5774a19b16bff83fdc726d25c18baae783577",
-  "old_merge_sha": "6bb5774a19b16bff83fdc726d25c18baae783577"
+  "main_commit": "4ec4ea0a594378df3b144ef36e2714cba17f8ddd",
+  "old_merge_sha": "4ec4ea0a594378df3b144ef36e2714cba17f8ddd"
  },
  {
   "pr": 15,
@@ -136,8 +136,8 @@
   "created": "2026-12-04T21:40:32Z",
   "merged": "2026-12-04T21:41:00Z",
   "branch": "release-0.1.3",
-  "main_commit": "8377256035e3670b113f934edba68ffae92f4dac",
-  "old_merge_sha": "8377256035e3670b113f934edba68ffae92f4dac"
+  "main_commit": "4294fc1623b0693f6c3f783aa5e77aa03afaaf10",
+  "old_merge_sha": "4294fc1623b0693f6c3f783aa5e77aa03afaaf10"
  },
  {
   "pr": 16,
@@ -146,8 +146,8 @@
   "created": "2026-12-04T21:44:34Z",
   "merged": "2026-12-04T21:45:00Z",
   "branch": "release-0.1.4",
-  "main_commit": "30365f14f25df1a82c9c30285cfce2759b566dfd",
-  "old_merge_sha": "30365f14f25df1a82c9c30285cfce2759b566dfd"
+  "main_commit": "436a4e8a62722144cbe0159aab25699d2125408f",
+  "old_merge_sha": "436a4e8a62722144cbe0159aab25699d2125408f"
  },
  {
   "pr": 17,
@@ -156,8 +156,8 @@
   "created": "2026-12-04T21:52:07Z",
   "merged": "2026-12-04T21:52:35Z",
   "branch": "release-0.1.5",
-  "main_commit": "722e19750355b15f69c4f0de2ad109725ba0e5c6",
-  "old_merge_sha": "722e19750355b15f69c4f0de2ad109725ba0e5c6"
+  "main_commit": "6c2e184c29ed8617628b043b1610bfac0101c141",
+  "old_merge_sha": "6c2e184c29ed8617628b043b1610bfac0101c141"
  },
  {
   "pr": 18,
@@ -166,8 +166,8 @@
   "created": "2026-12-04T22:06:33Z",
   "merged": "2026-12-04T22:07:01Z",
   "branch": "release-0.1.6",
-  "main_commit": "0f23769518ad255bf3318bf942421f1573e542dc",
-  "old_merge_sha": "0f23769518ad255bf3318bf942421f1573e542dc"
+  "main_commit": "af52a1a2227078515506cfa2fc64b4cf683fa4a6",
+  "old_merge_sha": "af52a1a2227078515506cfa2fc64b4cf683fa4a6"
  },
  {
   "pr": 19,
@@ -176,8 +176,8 @@
   "created": "2026-12-05T18:00:14Z",
   "merged": "2026-12-05T18:00:35Z",
   "branch": "release-0.1.7",
-  "main_commit": "bdf1000e79b8979581b6eac96fb85fbc06a090d6",
-  "old_merge_sha": "bdf1000e79b8979581b6eac96fb85fbc06a090d6"
+  "main_commit": "ea984ce13e533cd3eec93ada751b7b27b9379865",
+  "old_merge_sha": "ea984ce13e533cd3eec93ada751b7b27b9379865"
  },
  {
   "pr": 20,
@@ -186,8 +186,8 @@
   "created": "2026-12-07T15:40:26Z",
   "merged": "2026-12-07T15:40:57Z",
   "branch": "mcp-servers-per-member",
-  "main_commit": "2e9d7dbfd0585767827173d5640574dce2f9c6ad",
-  "old_merge_sha": "2e9d7dbfd0585767827173d5640574dce2f9c6ad"
+  "main_commit": "b6198645ecaf866c957e180a78565d12da9c50f5",
+  "old_merge_sha": "b6198645ecaf866c957e180a78565d12da9c50f5"
  },
  {
   "pr": 21,
@@ -196,8 +196,8 @@
   "created": "2026-12-07T15:42:07Z",
   "merged": "2026-12-07T15:42:31Z",
   "branch": "release-0.1.8",
-  "main_commit": "2cb0cb25390952f4016f416260f79e258b40e57d",
-  "old_merge_sha": "2cb0cb25390952f4016f416260f79e258b40e57d"
+  "main_commit": "29127eb3ab3e10e8bd8087bb3e26722e1f8abca1",
+  "old_merge_sha": "29127eb3ab3e10e8bd8087bb3e26722e1f8abca1"
  },
  {
   "pr": 22,
@@ -206,8 +206,8 @@
   "created": "2026-12-07T16:03:12Z",
   "merged": "2026-12-07T16:03:42Z",
   "branch": "usage-limits-account-wide",
-  "main_commit": "8485085baf1d79c3f12d53a64cb414643b56bcc9",
-  "old_merge_sha": "8485085baf1d79c3f12d53a64cb414643b56bcc9"
+  "main_commit": "92d33c04e7094959523687a6234c0d61ec35a052",
+  "old_merge_sha": "92d33c04e7094959523687a6234c0d61ec35a052"
  },
  {
   "pr": 23,
@@ -216,8 +216,8 @@
   "created": "2026-12-07T16:04:28Z",
   "merged": "2026-12-07T16:04:49Z",
   "branch": "release-0.1.9",
-  "main_commit": "06a6619737b4a207d1770120ee816e2091fb2a4f",
-  "old_merge_sha": "06a6619737b4a207d1770120ee816e2091fb2a4f"
+  "main_commit": "92360680dc32072f5eb35386d44e9bf07512be00",
+  "old_merge_sha": "92360680dc32072f5eb35386d44e9bf07512be00"
  },
  {
   "pr": 24,
@@ -226,8 +226,8 @@
   "created": "2026-12-07T16:17:10Z",
   "merged": "2026-12-07T16:17:41Z",
   "branch": "helper-accept-reject",
-  "main_commit": "22fc1bbefc93bead77b7b183b682a4388cca70e5",
-  "old_merge_sha": "22fc1bbefc93bead77b7b183b682a4388cca70e5"
+  "main_commit": "e3ad6c89f8e6d9f2b9741b7b70fd300e4d46ec2f",
+  "old_merge_sha": "e3ad6c89f8e6d9f2b9741b7b70fd300e4d46ec2f"
  },
  {
   "pr": 25,
@@ -236,8 +236,8 @@
   "created": "2026-12-07T20:11:41Z",
   "merged": "2026-12-07T20:15:26Z",
   "branch": "team-stalls",
-  "main_commit": "da0a35a6b5c0aa93a9749c8a3612b360b5ab27b7",
-  "old_merge_sha": "da0a35a6b5c0aa93a9749c8a3612b360b5ab27b7"
+  "main_commit": "d0dea4f45e06924948e9cb8a8efa9c683a1e7e15",
+  "old_merge_sha": "d0dea4f45e06924948e9cb8a8efa9c683a1e7e15"
  },
  {
   "pr": 26,
@@ -246,7 +246,7 @@
   "created": "2026-12-08T17:45:35Z",
   "merged": "2026-12-08T17:46:11Z",
   "branch": "perf-render-polling",
-  "main_commit": "29fd14008ac86595f3e9074781c328e7a23b9089",
+  "main_commit": "09c10f9a07dafe2837713e0e1d7568e00751bcfd",
   "old_merge_sha": "f4341d3ce620c67d3c19336c552bb3532ec150a3"
  },
  {
@@ -256,8 +256,8 @@
   "created": "2026-12-08T18:25:46Z",
   "merged": "2026-12-08T18:26:17Z",
   "branch": "memory-without-task",
-  "main_commit": "c08ca5f90c8d8ca0d37339187e80e18da9b62daf",
-  "old_merge_sha": "c08ca5f90c8d8ca0d37339187e80e18da9b62daf"
+  "main_commit": "4b2e816c2e2f8c3fce303d0c0025710487da1126",
+  "old_merge_sha": "4b2e816c2e2f8c3fce303d0c0025710487da1126"
  },
  {
   "pr": 28,
@@ -266,8 +266,8 @@
   "created": "2026-12-08T18:35:31Z",
   "merged": "2026-12-08T18:36:54Z",
   "branch": "selftest-leftovers",
-  "main_commit": "381e48defff4cf765ae6eec7fd6c5ce29e7330c0",
-  "old_merge_sha": "381e48defff4cf765ae6eec7fd6c5ce29e7330c0"
+  "main_commit": "073a2e5c05c5de5dc87e81aed88df2c941b6b1b5",
+  "old_merge_sha": "073a2e5c05c5de5dc87e81aed88df2c941b6b1b5"
  },
  {
   "pr": 29,
@@ -296,8 +296,8 @@
   "created": "2026-12-08T19:51:20Z",
   "merged": "2026-12-08T20:16:25Z",
   "branch": "efficiency",
-  "main_commit": "ac0a88b8a85c1579e89c56f375e361d374c50ecb",
-  "old_merge_sha": "ac0a88b8a85c1579e89c56f375e361d374c50ecb"
+  "main_commit": "29f86028160ce68d03ddeafd928e9057b1f7679b",
+  "old_merge_sha": "29f86028160ce68d03ddeafd928e9057b1f7679b"
  },
  {
   "pr": 32,
@@ -306,8 +306,8 @@
   "created": "2026-12-08T23:12:34Z",
   "merged": "2026-12-08T23:12:57Z",
   "branch": "feat/memguard",
-  "main_commit": "376143ddeba24c836d7e138cd151a5971b725a48",
-  "old_merge_sha": "376143ddeba24c836d7e138cd151a5971b725a48"
+  "main_commit": "52930b3a4f305d327eebc20be15d2a26a189369d",
+  "old_merge_sha": "52930b3a4f305d327eebc20be15d2a26a189369d"
  },
  {
   "pr": 33,
@@ -316,8 +316,8 @@
   "created": "2026-12-09T18:11:26Z",
   "merged": "2026-12-09T18:11:57Z",
   "branch": "heal/roundup-1209",
-  "main_commit": "c634b33563e2e9d83bb54fd805adc852a84acbf1",
-  "old_merge_sha": "c634b33563e2e9d83bb54fd805adc852a84acbf1"
+  "main_commit": "9363d815dbcdae8668c1f0a57c28f7bf235637c6",
+  "old_merge_sha": "9363d815dbcdae8668c1f0a57c28f7bf235637c6"
  },
  {
   "pr": 34,
@@ -326,8 +326,8 @@
   "created": "2026-12-09T18:18:26Z",
   "merged": "2026-12-09T18:18:55Z",
   "branch": "feat/system-team",
-  "main_commit": "ba0d152ac01c5e721ddf510aa1e7e84c2abdfff2",
-  "old_merge_sha": "ba0d152ac01c5e721ddf510aa1e7e84c2abdfff2"
+  "main_commit": "4776880c9c4bdc1e8521aa6f460e7873eddc8f59",
+  "old_merge_sha": "4776880c9c4bdc1e8521aa6f460e7873eddc8f59"
  },
  {
   "pr": 35,
@@ -336,8 +336,8 @@
   "created": "2026-12-09T18:24:44Z",
   "merged": "2026-12-09T18:25:13Z",
   "branch": "fix/system-no-members",
-  "main_commit": "e4a33a73cedc60354ea2f2ee4a5796d95aaad965",
-  "old_merge_sha": "e4a33a73cedc60354ea2f2ee4a5796d95aaad965"
+  "main_commit": "697f23a67143f145087f998822cea2b07d61f45f",
+  "old_merge_sha": "697f23a67143f145087f998822cea2b07d61f45f"
  },
  {
   "pr": 36,
@@ -346,8 +346,8 @@
   "created": "2026-12-09T18:59:07Z",
   "merged": "2026-12-09T18:59:38Z",
   "branch": "combined/0.1.20",
-  "main_commit": "84991517523e678277d1178a1e7808cfc6c1c355",
-  "old_merge_sha": "84991517523e678277d1178a1e7808cfc6c1c355"
+  "main_commit": "40bb9d9bdd6e35d5d1c622c3d8fb50cd81e44138",
+  "old_merge_sha": "40bb9d9bdd6e35d5d1c622c3d8fb50cd81e44138"
  },
  {
   "pr": 37,
@@ -356,8 +356,8 @@
   "created": "2026-12-11T16:14:13Z",
   "merged": "2026-12-11T16:14:40Z",
   "branch": "combined/0.1.21",
-  "main_commit": "fe166aeb82e96ef9d75f819c183631cabb6af6ec",
-  "old_merge_sha": "fe166aeb82e96ef9d75f819c183631cabb6af6ec"
+  "main_commit": "a9f63e59b7aa9f7a419084f032132df9c7b4917c",
+  "old_merge_sha": "a9f63e59b7aa9f7a419084f032132df9c7b4917c"
  },
  {
   "pr": 38,
@@ -366,7 +366,7 @@
   "created": "2026-12-11T17:03:44Z",
   "merged": "2026-12-11T17:04:10Z",
   "branch": "sendfix/quoted-path-transcript",
-  "main_commit": "b62681d4a3a721193d482172ffbaee59476d888e",
-  "old_merge_sha": "b62681d4a3a721193d482172ffbaee59476d888e"
+  "main_commit": "854db45333eedfd84742cb62ce547cdafd781b50",
+  "old_merge_sha": "854db45333eedfd84742cb62ce547cdafd781b50"
  }
 ]
