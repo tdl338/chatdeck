@@ -13,8 +13,9 @@ import { Search } from "./lib/search.js";
 import { Pop } from "./lib/pop.js";
 import { RowMenu } from "./lib/rowmenu.js";
 import { ToolsBar, ToolPop, Hub } from "./lib/tools.js";
+import { Dev } from "./lib/dev.js";
 
-const PARTS = { header: Header, rail: Rail, top: Top, chat: Chat, status: Status, coord: Coord, search: Search, pop: Pop, digest: Chat, rowmenu: RowMenu, tools: ToolsBar, toolpop: ToolPop, hub: Hub };
+const PARTS = { header: Header, rail: Rail, top: Top, chat: Chat, status: Status, coord: Coord, search: Search, pop: Pop, digest: Chat, rowmenu: RowMenu, tools: ToolsBar, toolpop: ToolPop, hub: Hub, dev: Dev };
 
 // This copy becomes the part itself (not a view nested inside a wrapper), so Herdr's live-data
 // and shared-state updates re-render the part directly.

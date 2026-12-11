@@ -14,7 +14,7 @@
 //   team reject <T id> "<what to fix>"  lead: send a result in Review back to the member that did it
 //   team tools [<name> [<kit>]]        a member's tool kit: lean (shell, files, search, web), all, or lean+agents etc.; "+artifacts" adds; changing it restarts the member in its own conversation
 //   team mcp [--refresh]              MCP servers a member can be given one by one: team tools <name> +mcp:<id>
-//   team send <to> "<message>"        message a member (Jev routes it; without Jev, through the lead unless --direct)
+//   team send <to> "<message>"        message a member (Jev routes it; without Jev, through the lead unless --direct). To a member with nothing on the board it also becomes a task for it (--no-task: information only); a message that cannot be delivered fails
 //   team send <to> "<message>" --now  lead only: stop its current turn and deliver the message at once
 //   team report "<message>"           tell your lead (done, stuck, a question)
 //   team decided "<decision>" [--context ...]  the person decided something in your chat: recorded, and the lead gets it as an FYI
@@ -22,9 +22,12 @@
 //   team forward <to> [--from <member>] ["<note>"]  pass on, unchanged, the latest message from <member> that reached you (without --from: the latest one meant for <to>)
 //   team stop <name>                  end a member (workers otherwise stay for the next task)
 //   team micro [list | run <id> <n>]  start Chatdeck's micro tools (memory guard, ...) if they aren't running; list them; run a manifest action
+//   team scout "<topic>" [--files "<where to look>"] | list   lead: a read-only haiku helper maps the files, symbols and line references of a topic into a shared context file (pass it as --context to the members of the round); opt-in
+//   team stats [--week|--day|--marker] [--since <marker>] [--no-git] [--team <id>|--all] [--json] | mark "<label>" [--team <id>|--all] | compare <markerA> <markerB> [--all]   cost and time per completed task over time, with the tasks behind each number (bin/stats.mjs)
+//   team jev stats [--json]           how Jev's picks turned out: counts by model and effort, fallbacks, and whether the tasks were done first time, rejected or blocked
 //   team unhandled [--json | --clear]  what Chatdeck met and didn't recognise or handle, so it can be fixed (a tool, an agent state, a prompt it couldn't read, a bad manifest)
 //   team dev [on|off]                 developer mode: self-heal, the System sidebar area and the Chatdeck team are for people who work on Chatdeck itself, and off otherwise
-//   team heal [status|now|pause|resume|dismiss|reopen|set|clean]  self-heal: fixes for what `team unhandled` shows, on heal/* branches for you to review (bin/heal.mjs)
+//   team heal [status|now|pause|resume|dismiss|reopen|set|doctor|clean]  self-heal: fixes for what `team unhandled` shows, on heal/* branches for you to review (bin/heal.mjs)
 //   team memguard set <key=value>     change a memory guard setting, e.g. dry_run=true or caps_gb.java=6
 //   team resume [<name>...] [--dry]   bring ended members back into their own conversations
 //                                     (after Herdr restarts, or "Stop team"); members ended
@@ -38,6 +41,11 @@
 //   team holds [--cancel <id>]        what is held until the reset
 //   team board | team task add "<title>" [--for <name>] [--after <id>] [--notes "..."]
 //   team task next | take <id> | done <id> "<what>" | move <id> <status> | assign <id> <name> | remove <id>
+//   team check [--] <command...>      run a check (tests, a build, a grep) and record command + exit + tail; its output and exit code pass through. task done attaches what was run
+//   team install-dev <branch> [--base <ref>] [--force] [--dry-run] [--skip-tests]   put a tested branch into the local install: tests, per-file check, dry run, backup, copy, check, automatic rollback. Needs the person's allow install
+//   team release <version> [--as <gh user>] [--wait <min>]   bump, commit, push, PR, wait for checks, squash-merge, tag + release. Needs allow push, allow pr and allow release
+//   team policy list [--all] | propose | add <install|rm> [--path <folder>] [--branch <glob>] [--if tests-green,backup-made] [--expires 7d] [--note ..] | revoke <id>   standing authorizations: narrow, expiring, logged; never for push/pr/merge/release
+//   team verify <T id> [--no-rerun] [--json]   re-run the checks a task recorded where they ran, pass/fail per check, and risk flags (failing or missing checks, files outside --context, security/data paths, big diff)
 //   team task order <id> <id> ...     these come first, in this order (team task next and the board follow it)
 //   team ask "<question>" [--options "a|b"] lead only: a question for the person, collected in Coordination
 //   team questions [--all] | team answer <id> "<answer>"
@@ -54,22 +62,34 @@
 //
 // The team comes from --team, $CHATDECK_TEAM, or the calling terminal's team label.
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, renameSync, statSync } from 'node:fs'
-import { join, resolve, dirname } from 'node:path'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, renameSync, statSync, realpathSync } from 'node:fs'
+import { join, resolve, dirname, isAbsolute } from 'node:path'
 import { homedir, loadavg, cpus } from 'node:os'
 import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import { runningOf } from './running.mjs'
 import { validateManifest, expand, expandRun, supportedHere } from './toolkit.mjs'
 import { developerOn, setDeveloper, configFile } from './devmode.mjs'
 import { unhandled, entries as unhandledEntries, summarize as unhandledSummary, clear as unhandledClear, logFile as unhandledFile } from './unhandled.mjs'
 import { watchdogCode, helperCode, readJson, heldReportsOf, addHeldReport, takeHeldReports, isRoutineReport, REPORT_HOLD_MS, requestsOf, addRequest, closeRequest, usage, addHold, holdsOf, updateHold, addFyi, takeFyis, fyiBlock, addQuestion, questionsOf, updateQuestion, boardOf, addTask, changeTask, nextTaskFor, byRank, orderTasks, STATUSES, proposeRules, appliedRules, setRules, settingsPathOf } from './teamkit.mjs'
-import { ask, jevOn, readChoice, readScore, EFFORT_RUBRIC, MODEL_CRITERIA } from './jev.mjs'
+import { runStats } from './stats.mjs'
+import { ghUserFor, ghEnv } from './ghcred.mjs'
+import { sweepQuestions } from './teamkit.mjs'
+import { runCheck, recordCheck, readChecks, checksFile, tailOf, redact, lineOf, gitTop, treeFingerprint, headOf, buildEvidence, evidenceLines, verifyEvidence, verifyText } from './evidence.mjs'
+import { checkRules, allowedKinds } from './gaterules.mjs'
+import { installDev, installText } from './installdev.mjs'
+import { readPolicies, policyFile, addPolicy, revokePolicy, covers as policyCovers, logUse as policyUse, usesOf, listText as policyText, proposal as policyProposal, parseWhen, CONDITIONS } from './policy.mjs'
+import { release as runRelease, releaseText, KINDS_NEEDED } from './release.mjs'
+import { ask, jevOn, readChoice, statsOf, readScore, largeContext, taskOverlap, EFFORT_RUBRIC, MODEL_CRITERIA, byRole, reworkWarnings, UNSURE_RULE } from './jev.mjs'
 
 const HOME = process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app')
 const ROOT = join(HOME, 'chatdeck-data', 'teams')
 const argv = process.argv.slice(2)
-const flag = (k) => { const i = argv.indexOf(k); if (i < 0) return undefined; const v = argv[i + 1]; argv.splice(i, 2); return v }
-const has = (k) => { const i = argv.indexOf(k); if (i < 0) return false; argv.splice(i, 1); return true }
+// team check <command...>: the words after the command are the checked command's own, so team's flags are read only before them
+// (up to a "--" when there is one, else up to the word "check"): "team check node t.mjs --team x" keeps its --team.
+const reach = () => { const c = argv.findIndex((a, k) => a === 'check' && (k === 0 || argv[k - 2] === '--team' || argv[k - 1] === '--team')); if (c < 0) return argv.length; const d = argv.indexOf('--', c); return d < 0 ? c : d }
+const flag = (k) => { const i = argv.indexOf(k); if (i < 0 || i >= reach()) return undefined; const v = argv[i + 1]; argv.splice(i, 2); return v }
+const has = (k) => { const i = argv.indexOf(k); if (i < 0 || i >= reach()) return false; argv.splice(i, 1); return true }
 const out = (x) => process.stdout.write((typeof x === 'string' ? x : JSON.stringify(x, null, 2)) + '\n')
 // A refusal goes back to whoever ran the command, agent or person, with the exact error, the command as they ran it,
 // the right form, and the fact that nothing was sent or changed, so they can fix it and run it again.
@@ -93,7 +113,8 @@ const myTerm = me ? hcJson(['get', me]) : null
 const labelsOf = (t) => (t && (t.labels || (t.terminal && t.terminal.labels))) || {}
 
 const explicitTeam = flag('--team')
-const cmd = argv.shift()
+let cmd = argv.shift()
+let scoutFile = null // team scout: where its helper writes the shared context file
 // team selftest: no team needed; it makes and removes its own.
 if (cmd === 'selftest') { const r = spawnSync('node', [join(HOME, 'mods', 'chatdeck', 'bin', 'selftest.mjs'), ...argv], { stdio: 'inherit' }); process.exit(r.status ?? 1) }
 const teamId = explicitTeam || process.env.CHATDECK_TEAM || labelsOf(myTerm).team
@@ -119,7 +140,7 @@ function membersDetailed(id) {
   for (const t of ls.terminals || []) {
     const full = hcJson(['get', t.address]) || t
     const L = labelsOf(full)
-    if (L.team === id) outl.push({ address: t.address, name: full.name || t.name || t.address, status: t.status, labels: L })
+    if (L.team === id) outl.push({ address: t.address, name: full.name || t.name || t.address, status: t.status, state: t.state || (full.terminal || full).state, labels: L })
   }
   return outl
 }
@@ -127,25 +148,22 @@ const nameOf = (m) => m.labels['chatdeck.name'] || m.name
 
 // Jev: model and starting effort for a task. Jev off, unsure or unreachable: a default by role.
 // "by" says who picked (jev, default or you); it becomes the member's chatdeck.picked label.
-const FALLBACK = { lead: 'opus', implementer: 'sonnet', tester: 'haiku', writer: 'haiku', reviewer: 'sonnet', helper: 'haiku' }
-const DEF_EFFORT = { lead: 'high', reviewer: 'high' }
-const byRole = (role, why) => ({ model: FALLBACK[role] || 'sonnet', effort: DEF_EFFORT[role] || 'medium', why, p: null, by: 'default' })
 async function pickModel(task, role) {
-  if (!jevOn()) return byRole(role, 'default for ' + role + ' (Jev off)')
+  if (!jevOn()) return byRole(role, 'default for ' + role + ' (Jev off)', task)
   const r = await ask({ role, task: task.slice(0, 6000) }, {
-    model: { type: 'choice', instructions: 'A coding agent will work on this task as one member of a team. Which model should run it? Pick the cheapest that will still do it well.', criteria: MODEL_CRITERIA },
+    model: { type: 'choice', instructions: 'A coding agent will work on this task as one member of a team. Which model should run it? Pick the cheapest that will still do it well. ' + UNSURE_RULE, criteria: MODEL_CRITERIA },
     effort: { type: 'score', instructions: 'How much reasoning effort should the agent spend on this task? Rate the lowest level that will still get it right.', criteria: EFFORT_RUBRIC },
   })
-  if ('fail' in r) return byRole(role, 'Jev ' + r.fail + ': default for ' + role)
-  const m = readChoice(r.answers.model, MODEL_CRITERIA)
+  if ('fail' in r) return byRole(role, 'Jev ' + r.fail + ': default for ' + role, task)
+  const m = readChoice(r.answers.model, MODEL_CRITERIA, { soft: true })
   const e = readScore(r.answers.effort)
   return {
-    model: 'fail' in m ? (FALLBACK[role] || 'sonnet') : m.choice,
-    effort: 'fail' in e ? (DEF_EFFORT[role] || 'medium') : e.effort,
+    model: 'fail' in m ? byRole(role, '', task).model : m.choice,
+    effort: 'fail' in e ? byRole(role, '', task).effort : e.effort,
     by: 'fail' in m && 'fail' in e ? 'default' : 'jev',
-    p: 'fail' in m ? null : Number(m.p.toFixed(2)),
+    p: 'fail' in m ? null : Number(m.p.toFixed(2)), soft: !('fail' in m) && m.soft ? true : undefined,
     score: 'fail' in e ? null : Number(e.score.toFixed(2)), conf: 'fail' in e ? null : Number(e.confidence.toFixed(2)),
-    why: 'fail' in m ? 'Jev ' + m.fail + ': fallback for ' + role : MODEL_CRITERIA[m.choice],
+    why: 'fail' in m ? 'Jev ' + m.fail + ': fallback for ' + role : (m.soft ? 'Jev leaned this way (' + m.p.toFixed(2) + '): ' : '') + MODEL_CRITERIA[m.choice],
   }
 }
 
@@ -154,12 +172,13 @@ const shortTitle = (s, n = 80) => { s = String(s || ''); if (s.length <= n) retu
 // What every member keeps in mind on every turn: short on purpose. The details are in "team help <topic>", and the
 // commands themselves say what to do next (refusals, "next", tips), so they teach at the moment they are needed.
 const TEAM_CMD = join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs').replace(/\\/g, '/')
-const HELP_LINE = 'The "team" command talks to the team (also: node ' + TEAM_CMD + '). "team help <topic>" has the details: ' + 'board, requests, messages, worktrees, kits, usage, context, helpers.'
+const HELP_LINE = 'The "team" command talks to the team (also: node ' + TEAM_CMD + '). "team help <topic>" has the details: ' + 'board, requests, scout, verify, messages, worktrees, kits, usage, context, helpers, evidence, install.'
 const LONG_NOTE = 'Run builds, test suites and installs that take over a minute in the background, with a summary or failures-only reporter; messages reach you only after your current command ends.'
 const MEMBER_RULES = [
   'How the team works:',
   '- Messages tagged <team-message from="..."> are from teammates, not the person; <team-fyi> needs no reply; from="watchdog" is the team\'s watchdog. What the person types in your own chat is work you do right away, without asking the lead (the board records it).',
   '- Other work needs a board task in your Doing: "team task take <id>" or "team task next". None? End your turn: a task added for you arrives as a message. Follow-up work you find in your own task: team task add "<title>" (it is yours; the lead is told). Work for others goes through the lead.',
+  '- Evidence, not claims: when a claim can be checked (a test, a command, a render, a grep), check it with team check <command...> (it records the command, exit code and output tail; task done attaches them with the git head and diffstat) and say what you did not check as "not verified". Never assert behaviour you did not run.',
   '- Finished: team task done <id> "<result in 1-3 lines, plus the file with the details>". That is your report; then take your next task.',
   '- Questions and blockers: team report "..." to the lead, never to the person (no AskUserQuestion).',
   '- Need something back: team send <name> "..." --expect. A message with request="R7" is answered with --re R7. No reply needed: --fyi. A decision the person makes in your chat: team decided "...".',
@@ -184,11 +203,20 @@ function leadPrompt(id, info) {
       '- A member\'s "task done" is its report. Routine reports arrive together in batches: handle a batch in one turn. Members may add follow-up tasks for themselves (you get an FYI); move or remove ones that do not fit.',
       '- A short helper (--helper short) finishes into Review: team accept <T id> takes the result and ends the helper; team reject <T id> "<what to fix>" sends it back to the same helper, which keeps its context.',
       '- When nothing needs you, end your turn: reports start your next one. No waiting loops ("hc wait", checking team log).',
-      '- Need an answer: --expect. Answering, or passing on an answer for someone: --re R7. Pass a message on unchanged: team forward <to> --from <member>. No reply needed: --fyi. Stop a member\'s turn (--now) only when its current work would be wasted.',
-      '- Questions only the person can answer: team ask "<question>" --options "a|b", then carry on; the answer comes back as a message. Never AskUserQuestion.',
+      '- Need an answer: --expect. Answering, or passing on an answer for someone: --re R7. Pass a message on unchanged: team forward <to> --from <member>. No reply needed: --fyi. A message with work to a member that has nothing on the board also becomes a task for it (--no-task for "thanks", "hold off" and other plain information). Stop a member\'s turn (--now) only when its current work would be wasted.',
+      '- Questions only the person can answer: team ask "<question>" --options "a|b" --default a --reversible yes|no --deadline 2h (all four are required: the choices, what you recommend, whether it can be undone cheaply, by when), then carry on; the answer comes back as a message. A reversible question takes its default after the deadline: you are told to go ahead, and you say so in your next report to the person. An irreversible one blocks until they answer. Never AskUserQuestion.',
+      '- Standing authorizations (team policy list|add|revoke|propose): narrow, expiring permissions for install and rm only (never push, pr, merge or release). Add one only after the person said yes to a team ask; team policy propose prints the first one to put to them.',
       '- Before big work, team usage; if it says hold, add --after-reset.',
       '- Decisions the person made in a member\'s chat reach you as FYIs: fold them into the spec in batches.',
       '- Give tasks as what to do plus --context files, in a few lines.',
+      'Habits that save tokens and time:',
+      '- Pick the model by the work: mechanical work (running a named script or command, re-running tests, changelog or version edits, install or verify, renames, formatting) goes to haiku at --effort low, or to no member at all when a command does it (team check, team install-dev, team release). Ambiguous work (unclear cause, design, a spec to interpret) goes to the larger model. When unsure: the smaller model for mechanical work, the larger for ambiguous. team jev stats warns when a model\'s picks are sent back too often.',
+      '- No --new by default: an idle member whose last task is related keeps its context and takes the work. Use --new only when you have a reason (parallel work, a clean slate).',
+      '- Batch related tasks onto one member (team task add ... --for <member>, several at once) instead of one member per task.',
+      '- Say exactly where to look: --context file:line-range for every file that matters. When two or more members will work in the same unfamiliar area, team scout "<topic>" first (one read-only haiku pass writes a shared context file) and pass it with --context.',
+      '- Trust a member\'s report: its diffstat and test result are the evidence. Spot-check (read the diff, run the tests) only on a risk signal: tests failing or not run, files changed that the task did not name, security, data or migration work, an unusually large diff, a member that sounds unsure. Do not re-read every diff or re-run every suite.',
+      '- Read-only work (finding, listing, summarising code) goes to a haiku member; save sonnet and opus for changes and hard reasoning.',
+      '- The gate refuses git push, gh pr create/merge, gh release and writes to the installed Chatdeck unless the person said so in the conversation: then record it with team decided "allow push" (pr, release, install, rm, or all; "forbid <kind>" takes it back).',
     ].join('\n'),
   ].join('\n\n')
 }
@@ -206,14 +234,18 @@ function workerPrompt(id, info, name, role, task, lead, extra = {}) {
 const HELP = {
   board: 'Task board. team board | team task add "<title>" [--for <name>] [--after <id>] [--notes ".."] [--context files] | team task next | take <id> | done <id> "<result>" [--now] [--context files] | move <id> todo|doing|review|blocked|done | assign <id> <name> | order <id> <id> ... | remove <id>.\nMembers work only on a task in their Doing (the board enforces it; without one: read and team/hc commands only). A member adds tasks only for itself (straight into its Doing, FYI to the lead). "task done" reports to the lead (held with other routine reports while the lead is idle; --now sends at once) and names your next task. Work the person types in your chat is recorded as "From you: …" by itself.',
   requests: 'Requests. team send <name> "<question>" --expect opens R<n>; the receiver answers with team send <asker> "<answer>" --re R<n> (or team report ... --re R<n> to the lead); answers go straight to the asker. Passing on someone else\'s answer: add its --re. team requests [--all] lists them; team requests --close R<n> ["why"] closes one nobody needs. Stopping a member closes the requests it asked or owed. team ls shows waitingOn and owes. The watchdog reminds a member sitting on a request.',
-  messages: 'Messages. team send <name> "<message>" (Jev may route it through the lead; --direct for a plain fact). --fyi: no reply needed, goes with the next real message (at once to a member at rest with a task in Doing: it may be waiting for it). --now (lead): stop the member\'s turn and deliver at once. team report "<message>": to the lead; one that asks nothing is held with other routine reports while the lead is idle (questions, blockers and --now go at once). team forward <to> --from <member> ["note"]: pass a message on unchanged (keeps its request number). team decided "<decision>": record the person\'s decision; the lead gets an FYI; team decisions lists them. Keep messages to the result in 1-3 lines plus a file path.',
+  messages: 'Messages. team send <name> "<message>" (Jev may route it through the lead; --direct for a plain fact). To a member with nothing on the board the message also becomes a task for it, so it can act; add --no-task for plain information (thanks, hold off, FYI-like) that is not work. --fyi: no reply needed, goes with the next real message (at once to a member at rest with a task in Doing: it may be waiting for it). --now (lead): stop the member\'s turn and deliver at once. team report "<message>": to the lead; one that asks nothing is held with other routine reports while the lead is idle (questions, blockers and --now go at once). team forward <to> --from <member> ["note"]: pass a message on unchanged (keeps its request number). team decided "<decision>": record the person\'s decision; the lead gets an FYI; team decisions lists them. Keep messages to the result in 1-3 lines plus a file path.',
   worktrees: 'Worktrees. team start <name> ... --worktree gives a member its own git worktree, <repo>/.claude/worktrees/<name>, detached at origin\'s main line. Make branches there (git switch -c <branch> origin/main), commit and push from there; never check out branches in the main folder or another member\'s worktree (a branch can be checked out in only one). The first time, Claude Code asks the person to trust the folder. team worktrees [--remove <name>] lists them or removes a stopped member\'s (git refuses one with uncommitted changes).',
   kits: 'Tool kits. Members start lean: shell, files, search, web; no subagents, skills or MCP servers (each tool definition is sent with every request). team start ... --with agents|artifacts|skills or --all-tools; later team tools <name> +artifacts (restarts it in its own conversation); team tools lists kits. MCP servers: give only the ones the work needs, one by one: team mcp lists them (team mcp --refresh reads them again), then --with mcp:Fireflies,mcp:serena or team tools <name> +mcp:Fireflies (-mcp:<id> takes one away). +mcp gives every server (rarely needed). Claude in Chrome is mcp:claude-in-chrome.',
   usage: 'Usage limits. team usage gives ok, careful or hold. Near the limit, add --after-reset to team send or team start and it goes out when the 5-hour limit resets; team holds [--cancel <id>] lists what is held.',
   context: 'Sources. --context <file[:lines],...> on team send, team report, team task add and task done attaches files for the receiver to read itself; a line hint (src/pace.ts:120-180) says where to start. team context <member> [--since <task id>] [--last 40] shows what a member actually did, from its own conversation. Read only what you need; the board refuses a second whole read of a large file once. The watchdog compacts a member with a large conversation between tasks: keep what must survive in files or on the board.',
   helpers: 'Helpers. team start <name> "<task>" --helper short (its task done goes to Review: team accept <T id> takes the result and ends it, team reject <T id> "<what to fix>" sends it back; the watchdog reminds you after 10 minutes and accepts it 30 minutes later) or --helper long (stays). team stop <name> ends a member; team resume [<name>...] brings ended members back into their own conversations.',
-  start: 'Starting members (lead). team start <name> "<what it is for>" --role implementer|tester|reviewer|writer --task "<board title>"|<T id> [--model haiku|sonnet|opus] [--effort low..max] [--worktree] [--with ...] [--new] [--cwd <dir>] [--after-reset]. Without --task it waits for a task from you. With Jev on it may give the work to an idle member that fits (the output says so); --new starts the new member anyway.',
-  questions: 'Questions for the person (lead). team ask "<question>" [--options "a|b|c"]: shown in Coordination; the answer comes back as a message. team questions [--all]; team answer <id> "<answer>"; team drop-question <id>. Never AskUserQuestion: it stops you until the person is back.',
+  start: 'Starting members (lead). team start <name> "<what it is for>" [--context files[:lines]] --role implementer|tester|reviewer|writer --task "<board title>"|<T id> [--model haiku|sonnet|opus] [--effort low..max] [--worktree] [--with ...] [--new] [--cwd <dir>] [--after-reset]. Without --task it waits for a task from you. With Jev on it may give the work to an idle member that fits (the output says so); --new starts the new member anyway. Efficient starts: no --new by default (an idle related member keeps its context and takes the work), batch related tasks onto one member, give exact files and line ranges with --context (or a team scout file), and read-only exploration goes to --model haiku. Pick by the work: mechanical (running a named script or command, re-running tests, changelog or version edits, install or verify, renames, formatting) = haiku at --effort low, or no member when a command does it (team check, team install-dev, team release); ambiguous (unclear cause, design, a spec to interpret) = the larger model; when unsure, the smaller for mechanical and the larger for ambiguous. team jev stats warns when a model\'s picks are reworked too often.',
+  verify: 'Verify with evidence, beyond tests. (1) team smoke [--part rail,chat] [--mod <folder>]: runs `herdr-app check` on a scratch copy of the mod and renders EVERY part (header, rail, top, chat, status, coord, search, pop, digest, rowmenu, tools, toolpop, hub, dev) in its empty first frame, and prints elements, depth and text per part; non-zero when a part throws. Run it after any lib/*.js change, and paste its output in your report. team smoke --json for data. (2) Structure: `herdr-app check <mod> --print-spec` prints the element tree of the default view, smoke.mjs reads it for every part (readSpec: elements, depth, texts); scripts/test-smoke.mjs shows how to assert on texts and counts. (3) Pixels: herdr-app shot <file.png> saves the RUNNING window frame (then Read the png). That window shows the INSTALLED Chatdeck, not your worktree, so it proves nothing about unreleased code until the person installs it; never drive the real display with clicks or keys. (4) Terminals: hc read <t> --lines 0 shows a terminal screen as text. NOT possible: pixels of a worktree build, clicks, timers, live data (a check starts with empty agents, spaces and shared state), geometry or overlap of elements. Say so in your report: "rendered in check, not seen on screen".',
+  scout: 'Scout (lead, opt-in). team scout "<topic>" [--files "<where to look>"] [--name <member>]: a read-only haiku helper (Edit tools denied, told to change nothing else) writes ONE file under the team folder (scout/<topic>.md) with the files, line ranges, symbols, entry points and gotchas for the topic, and finishes into Review (team accept its task). Pass the file to the members that follow with --context <file> on team start, team task add or team send, so each starts from it instead of exploring the same code. Use it when two or more members will work in the same unfamiliar area; skip it for a one-file task or code you have just read. team scout list shows the files.',
+  install: 'Installing and releasing (members, lead). team install-dev <branch>: tests in a copy of the branch, each changed file against the install (new, clean, same, differs: a differs is refused unless --force; --base <ref> names the branch the install came from), a dry run in a scratch app home with herdr-app check, a backup under chatdeck-data/backups, the copy, herdr-app check on the install, and an automatic rollback from the backup if anything fails. --dry-run stops after the dry run and needs no permission. Otherwise it needs the person\'s "allow install", recorded with team decided; the ban comes back afterwards. team release <version> [--as <gh user>]: bump mod.json and the CHANGELOG heading, commit, push, PR, wait for checks, squash-merge, tag + release; each step stops on failure and says where. It needs allow push, allow pr and allow release. --as uses that gh account for this command only (the global login is not switched).',
+  evidence: 'Evidence (members, lead). team check [--] <command...> runs a command (a test, a build, a grep) where you are, passes its output and exit code through and records command + exit + the last lines of output + the state of the files. team task done attaches, on its own: the git head, the diffstat since the task began, the files changed outside the task\'s --context and every check you ran since you took it; a report with a failing or missing check, a security/data path or a big diff is flagged. Say "not verified" for what you did not check. The lead runs team verify <T id>: it re-runs the recorded checks in your folder (only ones recorded with team check, and not ones the gate would ask about) and prints pass/fail per check and the flags; --no-rerun prints the flags only.',
+  questions: 'Questions for the person (lead). team ask "<question>" --options "a|b|c" --default <a> --reversible yes|no --deadline <30m|4h|date> (all four required): shown in Coordination; a reversible question takes its default after the deadline (you are told, and say so to the person), an irreversible one waits; the answer comes back as a message. team questions [--all]; team answer <id> "<answer>"; team drop-question <id>. Never AskUserQuestion: it stops you until the person is back.',
 }
 // The Claude conversation a member's terminal last ran: the status-line bridge saves it per terminal
 // (it follows /clear), and members started since this version also carry it as a label.
@@ -432,7 +464,41 @@ function makeWorktree(id, name, cwd) {
   writeFileSync(worktreesFile(id), JSON.stringify(all, null, 2))
   return { path: all[name].path, root: all[name].root, created }
 }
+// What an idle member would carry into a new task, for Jev's reuse question (counts and sizes only: no paths or code leave the machine).
+// Context: its conversation's size and turns. Files: what its worktree has changed, and how many the new task names.
+function contextOf(address, labels) {
+  try {
+    const sid = sessionOf(address, labels); if (!sid) return null
+    const projects = join(homedir(), '.claude', 'projects')
+    for (const d of readdirSync(projects)) {
+      const p = join(projects, d, sid + '.jsonl'); if (!existsSync(p)) continue
+      const size = statSync(p).size
+      const turns = size > 30e6 ? null : (readFileSync(p, 'utf8').match(/"type":"user"/g) || []).length
+      return { kb: Math.round(size / 1024), turns }
+    }
+  } catch {}
+  return null
+}
+function worktreeFiles(w) { // files changed in a member's worktree against the line it branched from, plus uncommitted ones; null: not a usable worktree
+  if (!w || !existsSync(w.path)) return null
+  const base = ['origin/HEAD', 'origin/main', 'origin/master'].find((b) => git(w.path, ['rev-parse', '--verify', '--quiet', b]).code === 0)
+  const st = git(w.path, ['status', '--porcelain']); if (st.code !== 0) return null
+  const files = new Set(st.out.split('\n').filter(Boolean).map((l) => l.slice(3).trim().replace(/^.* -> /, '')))
+  if (base) for (const f of git(w.path, ['diff', '--name-only', base + '...HEAD']).out.split('\n').filter(Boolean)) files.add(f)
+  return { files: [...files].slice(0, 300), clean: st.out === '' }
+}
 const worktreeNote = (w) => 'You work in your own git worktree, ' + w.path + ' (your current folder), not in the main folder ' + w.root + '. Make your branches here (git switch -c <branch> origin/main, or from the branch you build on), and commit and push from here. Never check out branches in the main folder or in another member\'s worktree. A branch can be checked out in only one worktree at a time: to build on another member\'s branch, have it pushed and branch from origin/<branch>.'
+// A member's git reaches the private repository as the repository's configured gh account (config.json gh_user), through a credential helper in git's own
+// environment config: `env GIT_CONFIG_...=... claude ...`. The global gh login is never switched and no token is put anywhere.
+function ghPrefix(cwd, role) {
+  if (role === 'lead' || !cwd) return []
+  try {
+    const cfg = readJson(configFile(), {}), tops = new Set(), g = (a) => spawnSync('git', ['-C', cwd, ...a], { encoding: 'utf8' })
+    const top = g(['rev-parse', '--show-toplevel']).stdout.trim(), common = g(['rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.trim()
+    if (top) tops.add(top); if (common) tops.add(dirname(common))
+    const user = ghUserFor(cfg, [...tops]); return user ? ['env', ...ghEnv(user, fileURLToPath(new URL('./ghcred.mjs', import.meta.url)))] : []
+  } catch { return [] }
+}
 function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive, parent, picked, resume, task, kit, deny, noParent }) {
   const session = resume || randomUUID()
   // Its tool kit: as asked, else as recorded for it, else lean for a new member and every tool for one started before kits.
@@ -464,7 +530,7 @@ function spawnClaude({ id, name, role, life, model, effort, prompt, cwd, outlive
   // A known session id: "team resume" can always find this member's conversation again.
   // The self-test starts members without a model: a plain process in the same terminal setup.
   if (process.env.CHATDECK_SELFTEST === '1' && process.env.CHATDECK_FAKE_MEMBER === '1') args.push('--json', '--', 'node', '-e', 'setInterval(()=>{},1e9)')
-  else args.push('--json', '--', 'claude', resume ? '--resume' : '--session-id', session, '--model', model, '--effort', effort, ...plan.args, ...(gate ? ['--settings', gate] : []), ...(deny ? ['--disallowedTools', deny] : []), prompt)
+  else args.push('--json', '--', ...ghPrefix(cwd, role), 'claude', resume ? '--resume' : '--session-id', session, '--model', model, '--effort', effort, ...plan.args, ...(gate ? ['--settings', gate] : []), ...(deny ? ['--disallowedTools', deny] : []), prompt)
   const r = hc(args)
   let j = null
   try { j = JSON.parse(r.stdout) } catch {}
@@ -618,14 +684,27 @@ function teamTranscripts(id) {
 // --context a,b: files the receiver should read in full, so it works from the source instead of the sender's summary.
 // A file may carry a line hint, "file:120-180" or "file:42", pointing at the part that matters most. It's where to
 // start, not a limit: the receiver reads as much of the file as it needs.
+// Where the work begins: the git head of the folder the member works in, kept on the task so "done" can show what changed since (evidence.mjs).
+// A task the board took for the member has no such mark: its "taken" entry in the history serves, and without either no diff is claimed.
+function startMark() { try { const top = gitTop(process.cwd()); return top ? { base: headOf(top), takenAt: now() } : { takenAt: now() } } catch { return {} } }
+function evidenceFor(t, member) {
+  try {
+    const takenAt = t.takenAt || [...(t.history || [])].reverse().find((h) => /taken/.test(h.what || '') && h.by !== 'lead')?.t || null
+    const checks = readChecks(checksFile(dirOf(teamId), member)).filter((c) => !takenAt || c.at >= takenAt).filter((c) => !c.task || c.task === t.id)
+    const mine = checks.filter((c) => c.top).pop(), where = mine ? mine.top : process.cwd() // the folder the checks ran in, else here
+    return buildEvidence(where, { notes: t.notes, base: t.base, takenAt, checks, home: HOME })
+  } catch (e) { return null }
+}
 function contextFiles(spec) {
   if (!spec) return []
   return spec.split(',').map((s) => s.trim()).filter(Boolean).map((p) => {
     const m = /^(.*?):(\d+)(?:-(\d+))?$/.exec(p)
     const file = m && !/^[A-Za-z]$/.test(m[1]) ? m[1] : p
     const from = m && file !== p ? Number(m[2]) : null, to = m && file !== p ? Number(m[3] || m[2]) : null
-    const abs = resolve(file)
-    if (!existsSync(abs)) fail('no such file for --context: ' + file)
+    // Relative paths are looked for here first, then from the team's own folder (a member's shell may be in a worktree or anywhere else).
+    const tc = (teamInfo(teamId) || {}).cwd, tried = [resolve(file), ...(tc && !isAbsolute(file) ? [resolve(tc, file)] : [])]
+    const abs = tried.find((x) => existsSync(x)) || tried[0]
+    if (!existsSync(abs)) fail('no such file for --context: ' + file + (tried.length > 1 ? ' (looked in ' + tried.join(' and ') + ')' : '') + '. Give the full path, or a path relative to here or to the team folder' + (tc ? ' ' + tc : ''))
     let what = '', n = 0
     try { if (statSync(abs).isDirectory()) what = 'folder'; else { n = readFileSync(abs, 'utf8').split('\n').length; what = n + ' lines' } } catch {}
     if (from != null && (what === 'folder' || from < 1 || to < from || (n && from > n))) fail('line hint ' + from + (to !== from ? '-' + to : '') + ' does not fit ' + file + (n ? ' (' + n + ' lines)' : ''))
@@ -723,6 +802,8 @@ async function main() {
   }
   // team heal ...: bin/heal.mjs does the work (the daemon is a micro tool, tools/heal).
   if (cmd === 'heal') {
+    // Turning on auto-install of LOW-tier fixes is the person's call: the lead after the person said yes, or the person. A convention like team policy add (the calling terminal's label).
+    if (argv[0] === 'set' && /^tier_install=(on|true|yes|1)\b/i.test(String(argv[1] || '')) && myTerm && labelsOf(myTerm).team && labelsOf(myTerm).role !== 'lead') fail('tier_install=on is for the person to turn on (or the lead, after they said yes): ask your lead with team report "..."')
     const r = spawnSync(process.execPath, [join(MOD_DIR, 'bin', 'heal.mjs'), ...(argv.length ? argv : ['status'])], { encoding: 'utf8', timeout: 120000 })
     out((r.stdout || '') + (r.stderr || '')); if (r.status) process.exitCode = r.status; return
   }
@@ -788,7 +869,7 @@ async function main() {
     if (!s.ok) fail('could not start the lead: ' + s.raw.stderr.trim())
     info.lead = s.address
     writeFileSync(join(dirOf(id), 'team.json'), JSON.stringify(info, null, 2))
-    log(id, { kind: 'start', from: 'you', to: 'lead', address: s.address, role: 'lead', model: pick.model, effort: pick.effort, route: { choice: 'model', p: pick.p, why: pick.why, score: pick.score, conf: pick.conf } })
+    log(id, { kind: 'start', from: 'you', to: 'lead', address: s.address, role: 'lead', model: pick.model, effort: pick.effort, route: { choice: 'model', p: pick.p, why: pick.why, score: pick.score, conf: pick.conf, by: pick.by, ...(pick.soft ? { soft: true } : {}) } })
     ensureWatchdog(id)
     out({ team: id, lead: s.address, model: pick.model, effort: pick.effort })
     return
@@ -811,6 +892,27 @@ async function main() {
     return
   }
 
+  // team stats: cost and time per completed task over weekly windows and between markers (bin/stats.mjs).
+  if (cmd === 'stats') {
+    const flags = { json: has('--json'), by: has('--day') ? 'day' : has('--marker') ? 'marker' : 'week', git: has('--no-git') ? false : undefined }
+    has('--week'); flags.since = flag('--since')
+    flags.all = has('--all'); flags.team = flag('--team'); flags.days = flag('--days')
+    try { const r = runStats(teamId, argv, flags); out(r) } catch (e) { fail(String(e.message || e)) }
+    return
+  }
+  // team jev stats: how Jev's picks turned out (counts by model and effort, how often it fell back, and how the tasks ended).
+  if (cmd === 'jev') {
+    if ((argv[0] || 'stats') !== 'stats') fail('team jev stats [--json]')
+    const S = statsOf(readLog(teamId), boardOf(teamId).tasks)
+    if (has('--json')) { out({ ...S, warnings: reworkWarnings(S) }); return }
+    const pct = (n, d) => d ? Math.round(100 * n / d) + '%' : '-'
+    const kv = (o) => Object.entries(o).map(([k, v]) => k + ' ' + v).join(', ') || 'none'
+    const lines = [S.picks + ' picks: ' + S.started + ' started, ' + S.reused + ' reused', 'model: ' + kv(S.by_model), 'effort: ' + kv(S.by_effort),
+      'picked by Jev (not by you): ' + S.jev_picks + ', fell back to the role default ' + S.fallbacks + ' (' + pct(S.fallbacks, S.jev_picks) + '), of those low confidence ' + S.low_confidence + '; used a near-miss favourite ' + S.soft + ' times']
+    for (const [k, o] of Object.entries(S.outcomes)) { const n = o.done + o.rejected + o.blocked + o.open + o.unknown; lines.push('  ' + k.padEnd(8) + n + ' tasks: done first time ' + pct(o.done, n) + ', rejected ' + pct(o.rejected, n) + ', blocked ' + pct(o.blocked, n) + ', still open ' + o.open + (o.unknown ? ', no task ' + o.unknown : '')) }
+    const warn = reworkWarnings(S); for (const w of warn) lines.push('WARNING ' + w.text)
+    out(lines.join('\n')); return
+  }
   // team cost: where a team's tokens and estimated money go, member by member (bin/costreport.mjs does the counting).
   // --session <id|path>: the same report for any one Claude Code conversation, team or not.
   if (cmd === 'cost') {
@@ -869,10 +971,37 @@ async function main() {
   }
   const HELD_NOTE = 'Held for the lead: it is idle, and a report that asks nothing goes out with the next ones, within about ' + Math.round(REPORT_HOLD_MS / 60000) + ' minutes. Something it must see at once: add --now. If you have another task on the board, take it now instead of waiting.'
 
+  if (cmd === 'smoke') { // team smoke: render every part of the mod in a scratch copy (bin/smoke.mjs); `team help verify` says what it can and cannot show
+    const { smoke, report } = await import('./smoke.mjs'), pi = argv.indexOf('--part'), mi = argv.indexOf('--mod'), r = smoke({ parts: pi >= 0 ? String(argv[pi + 1] || '').split(',') : null, mod: mi >= 0 ? resolve(argv[mi + 1]) : undefined })
+    out(argv.includes('--json') ? r : report(r)); if (!r.ok) process.exitCode = 1; return
+  }
+  // team scout <topic>: one read-only haiku helper maps the files, symbols and line references a topic needs into a shared context file;
+  // later members of the round get it with --context <file> instead of each exploring the same code. Opt-in: use it when two or more
+  // members will touch the same unfamiliar area, not for a one-file task.
+  if (cmd === 'scout') {
+    const dirS = join(dirOf(teamId), 'scout')
+    if (argv[0] === 'list') {
+      let fs = []; try { fs = readdirSync(dirS).filter((f) => f.endsWith('.md')).map((f) => ({ file: join(dirS, f).replace(/\\/g, '/'), kb: Math.round(statSync(join(dirS, f)).size / 102.4) / 10, at: statSync(join(dirS, f)).mtime.toISOString() })) } catch {}
+      out(fs.length ? fs : 'No scout files yet. team scout "<topic>" makes one.'); return
+    }
+    const nameS = flag('--name'), hint = flag('--files')
+    const topic = argv.join(' ').trim()
+    if (!topic) fail('scout needs a topic: team scout "<what the next members need to know about>" [--files "<where to look>"] [--name <member>]')
+    const slugS = topic.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'topic'
+    scoutFile = join(dirS, slugS + '.md').replace(/\\/g, '/'); mkdirSync(dirS, { recursive: true })
+    const task = 'Scout (read-only): ' + topic + '. Write ONE file, ' + scoutFile + ', with the Write tool, and change nothing else: do not edit repository files, run builds or tests, install or push. '
+      + 'Search the code' + (hint ? ' (start at ' + hint + ')' : '') + ' and record what members who will work on this topic need: the files that matter with exact line ranges and the symbols (functions, constants) in them, one line each on why; the entry points and who calls them; gotchas that would cost a later member time; related tests. '
+      + 'Facts only, no code beyond a line or two, no advice, at most 120 lines. Finish with team task done <id> "<the file path and one line of what it covers>".'
+    argv.length = 0
+    argv.push(nameS || 'scout-' + slugS.slice(0, 14), task, '--role', 'reviewer', '--helper', 'short', '--model', 'haiku', '--effort', 'low', '--deny', 'Edit,MultiEdit,NotebookEdit', '--task', 'Scout: ' + topic.slice(0, 100))
+    cmd = 'start'
+  }
+
   if (cmd === 'start') {
     const roleFlag = flag('--role')
     const helper = flag('--helper')
     const taskFlag = flag('--task')
+    const startCtx = contextFiles(flag('--context')) // files (and line hints) the member starts from; the same as for team send and team task add
     const wantWorktree = has('--worktree')
     const forceNew = has('--new')
     let cwd = flag('--cwd') || info.cwd
@@ -902,19 +1031,40 @@ async function main() {
     // Reuse an idle worker when Jev thinks one fits. Only one with nothing else on the board, the role and model asked
     // for, and never with --new: a lead that names a new member usually has plans for the idle ones.
     const openOn = (n) => boardOf(teamId).tasks.some((t) => t.owner === n && t.status !== 'done')
+    const myWorktrees = worktreesOf(teamId)
+    const repoRoot = wantWorktree ? (() => { const t = git(cwd, ['rev-parse', '--show-toplevel']); return t.code === 0 ? resolve(t.out).replace(/\\/g, '/') : null })() : null
+    // With --worktree only an idle member that has its own worktree on the same repository, with nothing uncommitted in it, can take over (it moves to a new branch there).
+    const wtOf = (m) => { const w = myWorktrees[nameOf(m)]; return w && repoRoot && w.root === repoRoot ? w : null }
     const idle = rosterOf().filter((m) => m.labels.role !== 'lead' && m.labels.life !== 'short' && (m.status === 'idle' || m.status === 'done') && !openOn(nameOf(m))
-      && (!roleFlag || m.labels.role === roleFlag) && (!wantModel || m.labels['chatdeck.model'] === wantModel))
-    if (!helper && !byYou && !forceNew && !wantWorktree && idle.length && jevOn()) {
+      && (!roleFlag || m.labels.role === roleFlag) && (!wantModel || m.labels['chatdeck.model'] === wantModel)
+      && (!wantWorktree || (wtOf(m) && (worktreeFiles(wtOf(m)) || {}).clean)))
+    if (!helper && !byYou && !forceNew && idle.length && jevOn()) {
       const criteria = { new: 'Nobody idle fits this task well: start a new worker for it.' }
-      for (const m of idle) criteria[nameOf(m)] = 'Idle ' + (m.labels.role || 'worker') + '. Last task: ' + (m.labels['chatdeck.task'] || 'unknown')
-      const r = await ask({ task: task.slice(0, 4000) }, { pick: { type: 'choice', instructions: 'A team lead has a new task. Give it to an idle worker whose last task makes it a good fit (it keeps that context), or start a new worker.', criteria } })
+      const taskText = task + ' ' + startCtx.map((f) => f.path.replace(/^.*\/mods\//, 'mods/')).join(' ')
+      const facts = {}
+      for (const m of idle) {
+        const c = contextOf(m.address, m.labels), wf = worktreeFiles(myWorktrees[nameOf(m)]), ov = wf ? taskOverlap(wf.files, taskText) : null
+        facts[nameOf(m)] = { c, ov, files: wf ? wf.files.length : null }
+        criteria[nameOf(m)] = 'Idle ' + (m.labels.role || 'worker') + '. Last task: ' + (m.labels['chatdeck.task'] || 'unknown')
+          + (c ? '. Context: ' + c.kb + ' KB' + (c.turns != null ? ', ' + c.turns + ' turns' : '') + (largeContext(c) ? ' (large and stale: prefer a new worker unless the overlap is high)' : '') : '')
+          + (ov != null ? '. Files it changed: ' + facts[nameOf(m)].files + ', of which the new task names ' + ov : '')
+      }
+      const r = await ask({ task: task.slice(0, 4000) }, { pick: { type: 'choice', instructions: 'A team lead has a new task. Give it to an idle worker whose last task makes it a good fit (it keeps that context), or start a new worker. A worker with a large, stale context is slower and costlier to keep: reuse it only when the task clearly builds on its files. Files that overlap with the new task favour reuse.', criteria } })
       const c = 'fail' in r ? r : readChoice(r.answers.pick, criteria)
       if (!('fail' in c) && c.choice !== 'new') {
         const m = findMember(c.choice)
+        // A worktree member takes the task on a new branch in its own worktree (it was checked clean above); the branch it leaves keeps its commits.
+        let moved = ''
+        if (wantWorktree) {
+          const w = wtOf(m), base = ['origin/HEAD', 'origin/main', 'origin/master'].find((b) => git(w.path, ['rev-parse', '--verify', '--quiet', b]).code === 0) || 'HEAD'
+          const br = 'work/' + (name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'task') + '-' + now().slice(5, 10).replace('-', '')
+          const sw = git(w.path, ['switch', '-c', br, base]); if (sw.code === 0) moved = '\nYour worktree ' + w.path + ' is now on a new branch ' + br + ' (from ' + base + '); your earlier branch keeps its commits. Commit and push from here as before.'
+          else { const sw2 = git(w.path, ['switch', '--detach', base]); if (sw2.code === 0) moved = '\nYour worktree ' + w.path + ' is now detached at ' + base + '; make a new branch for this task (git switch -c <branch>). Your earlier branch keeps its commits.' }
+        }
         const bt = giveTask(nameOf(m))
-        hc(['send', m.address, 'Next task from ' + myName + ': ' + task + (bt ? '\nIt is on the board as ' + bt.id + ', already in your Doing: finish it with team task done ' + bt.id + ' "<result>".' : '')])
+        hc(['send', m.address, 'Next task from ' + myName + ': ' + task + contextBlock(startCtx) + moved + (bt ? '\nIt is on the board as ' + bt.id + ', already in your Doing: finish it with team task done ' + bt.id + ' "<result>".' : '')])
         hc(['label', m.address, 'chatdeck.task=' + task.slice(0, 200)])
-        log(teamId, { kind: 'reuse', from: myName, to: nameOf(m), text: task, ...(bt ? { task: bt.id } : {}), route: { choice: 'reuse', p: Number(c.p.toFixed(2)), why: 'Last task: ' + (m.labels['chatdeck.task'] || '?') } })
+        log(teamId, { kind: 'reuse', from: myName, to: nameOf(m), text: task, ...(bt ? { task: bt.id } : {}), route: { choice: 'reuse', p: Number(c.p.toFixed(2)), why: 'Last task: ' + (m.labels['chatdeck.task'] || '?'), ...(facts[nameOf(m)] ? { kb: (facts[nameOf(m)].c || {}).kb, turns: (facts[nameOf(m)].c || {}).turns, overlap: facts[nameOf(m)].ov } : {}) } })
         out({ reused: nameOf(m), address: m.address, ...(bt ? { task: bt.id } : {}), note: name + ' was not started: Jev gave this to the idle ' + nameOf(m) + ', whose last task fits. If ' + nameOf(m) + ' should stay free for other work, start ' + name + ' anyway with --new.' })
         return
       }
@@ -930,7 +1080,7 @@ async function main() {
     const leadLive = info.lead && (() => { const g = hcJson(['get', info.lead]); const x = g && (g.terminal || g); return x && x.state === 'live' })()
     const before = existingTask ? { owner: existingTask.owner, status: existingTask.status } : null
     const boardTask = giveTask(name)
-    const s = spawnClaude({ id: teamId, name, role, life: helper || 'worker', model: pick.model, effort: pick.effort, prompt: workerPrompt(teamId, info, name, role, task, lead, { boardTask, worktree, short: helper === 'short' }), cwd, outlive: true, parent: byYou && leadLive ? info.lead : undefined, picked: pick.by, kit, deny, noParent: has('--no-parent') })
+    const s = spawnClaude({ id: teamId, name, role, life: helper || 'worker', model: pick.model, effort: pick.effort, prompt: workerPrompt(teamId, info, name, role, task + contextBlock(startCtx), lead, { boardTask, worktree, short: helper === 'short' }), cwd, outlive: true, parent: byYou && leadLive ? info.lead : undefined, picked: pick.by, kit, deny, noParent: has('--no-parent') })
     if (!s.ok) {
       // Leave the board as it was: a new task goes, an existing one goes back to its owner and column.
       if (boardTask && before) changeTask(teamId, boardTask.id, before, myName, name + ' could not start')
@@ -943,7 +1093,7 @@ async function main() {
     if (byYou && leadLive) hc(['send', info.lead, 'The person added "' + name + '" (' + role + ', ' + pick.model + ' · ' + pick.effort + ') to the team. Its responsibility: ' + task + (boardTask ? '\nIt started on ' + boardTask.id + '.' : '') + '\nIt reports to you; give it work with "team task add \"<title>\" --for ' + name + '" and include it in your plan.'])
     log(teamId, { kind: 'start', from: myName, to: name, address: s.address, role, life: helper || 'worker', model: pick.model, effort: pick.effort, text: task, ...(boardTask ? { task: boardTask.id } : {}), ...(worktree ? { worktree: worktree.path.replace(/\\/g, '/') } : {}), route: { choice: 'model', p: pick.p, why: pick.why, score: pick.score, conf: pick.conf } })
     if (boardTask) log(teamId, { kind: 'task', from: myName, to: name, text: boardTask.id + (existingTask ? ' given to ' + name + ' as it started: ' : ' added and started: ') + shortTitle(boardTask.title), task: boardTask.id })
-    out({ started: name, address: s.address, model: pick.model, effort: pick.effort, kit, ...(boardTask ? { task: boardTask.id + ' (in its Doing)' } : { tip: 'Next time add --task "<board title>" so it starts with its task instead of asking you for one.' }), ...(worktree ? { worktree: worktree.path.replace(/\\/g, '/') } : {}), ...(worktree && worktree.created ? { warning: 'A new folder: Claude Code asks once whether to trust it, and ' + name + ' waits at that prompt until the person answers it in ' + name + '\'s terminal (Coordination shows it as stuck on a prompt). Tell the person.' } : {}) })
+    out({ started: name, address: s.address, model: pick.model, effort: pick.effort, kit, ...(scoutFile ? { scout: scoutFile, next: 'When it is done (team accept its task), pass the file to the members that follow: team start/send/task add ... --context ' + scoutFile } : {}), ...(boardTask ? { task: boardTask.id + ' (in its Doing)' } : { tip: 'Next time add --task "<board title>" so it starts with its task instead of asking you for one.' }), ...(worktree ? { worktree: worktree.path.replace(/\\/g, '/') } : {}), ...(worktree && worktree.created ? { warning: 'A new folder: Claude Code asks once whether to trust it, and ' + name + ' waits at that prompt until the person answers it in ' + name + '\'s terminal (Coordination shows it as stuck on a prompt). Tell the person.' } : {}) })
     return
   }
   const isLead = () => labelsOf(myTerm).role === 'lead'
@@ -964,15 +1114,90 @@ async function main() {
     out(holdsOf(teamId).filter((h) => has('--all') || h.status === 'held')); return
   }
   // Questions only the person can answer: members send theirs to the lead; the lead collects them here.
+  // team check: run a command as a check and record it. The gate reads the inner command as if it were run directly (bin/gaterules.mjs).
+  if (cmd === 'check') {
+    const argvCheck = argv[0] === '--' ? argv.slice(1) : argv.slice() // global flags (--team, --name) were read before the command; what is left is the command
+    if (!argvCheck.length) fail('team check needs a command: team check node scripts/test-x.mjs')
+    const cwd = (() => { try { return realpathSync(process.cwd()) } catch { return process.cwd() } })(), top = gitTop(cwd)
+    const mine = teamId ? boardOf(teamId).tasks.filter((t) => t.owner === myName && t.status === 'doing') : []
+    const before = top ? treeFingerprint(top) : null
+    const r = runCheck(argvCheck, cwd)
+    process.stdout.write(r.output)
+    const line = lineOf(argvCheck)
+    const rec = { at: now(), member: myName, task: mine[0] ? mine[0].id : null, cmd: redact(line).slice(0, 300), exit: r.exit, tail: tailOf(r.output).split('\n').map(redact).join('\n'), cwd, top, head: top ? headOf(top) : null, tree: top ? treeFingerprint(top) : null, treeBefore: before, ms: r.ms, ...(argvCheck.length === 1 ? { line: argvCheck[0] } : { argv: argvCheck }) }
+    let id = null; if (teamId) { try { id = recordCheck(checksFile(dirOf(teamId), myName), rec) } catch {} }
+    process.stderr.write('\nteam check: exit ' + r.exit + (r.signal ? ' (' + r.signal + ')' : '') + ', ' + Math.round(r.ms / 100) / 10 + ' s' + (id ? ', recorded as ' + id + (rec.task ? ' for ' + rec.task : '') : ', not recorded (no team)') + '\n')
+    process.exit(r.exit)
+  }
+  // team policy: standing authorizations (bin/policy.mjs). Added by the lead after the person said yes, or by the person; never for push, pr, merge or release.
+  if (cmd === 'policy') {
+    const sub = argv.shift() || 'list', pf = policyFile(HOME)
+    if (sub === 'list') { const all = has('--all'), json = has('--json'); const ps = readPolicies(pf); out(json ? { policies: ps, uses: usesOf(HOME) } : policyText(ps, usesOf(HOME), { all })); return }
+    if (sub === 'propose') { out(policyProposal().text); return }
+    if (sub === 'add') {
+      if (!isLead() && !byPersonCall) fail('a standing authorization is added by the lead (after the person said yes to a team ask) or by the person; this is a convention like team decided, checked by the label of the calling terminal. Ask your lead: team report "..."')
+      const path = flag('--path'), branch = flag('--branch'), expires = flag('--expires'), note = flag('--note'), cond = flag('--if'), anyTeam = has('--any-team')
+      const kind = argv.shift(); if (!kind) fail('team policy add <install|rm> [--path <folder>] [--branch <pattern>] [--if tests-green,backup-made] [--expires 7d] [--note "..."] [--any-team]')
+      let p; try { p = addPolicy(pf, { kind, team: anyTeam ? null : teamId, anyTeam, path, branch, conditions: cond ? cond.split(',') : [], expires, by: myName, note, home: homedir(), appHome: HOME }) } catch (e) { fail(String(e.message)) }
+      log(teamId, { kind: 'policy', from: myName, to: 'board', text: 'standing authorization ' + p.id + ' added: ' + policyText([p], []) })
+      out({ added: p.id, policy: p, note: 'Used by the gate (install, rm under its path) and team install-dev (branch scope). Revoke any time: team policy revoke ' + p.id }); return
+    }
+    if (sub === 'revoke') { const id = argv.shift(); if (!id) fail('team policy revoke <id>'); try { const p = revokePolicy(pf, id, myName); log(teamId, { kind: 'policy', from: myName, to: 'board', text: 'standing authorization ' + p.id + ' revoked' }); out({ revoked: p.id }) } catch (e) { fail(String(e.message)) } return }
+    fail('team policy list [--all] | propose | add <install|rm> ... | revoke <id>')
+  }
+  // team install-dev / team release: outward steps as commands. The permission is read here, from the person's decisions, as the gate reads it.
+  if (cmd === 'install-dev' || cmd === 'release') {
+    const kinds = allowedKinds(readJson(join(dirOf(teamId), 'decisions.json'), []))
+    const needed = cmd === 'release' ? KINDS_NEEDED : ['install'], dry = cmd === 'install-dev' && has('--dry-run')
+    let missing = dry ? [] : needed.filter((k) => !kinds.has(k)), usedPolicy = null
+    const as = flag('--as'), baseRef = flag('--base'), waitMin = Number(flag('--wait')) || undefined, force = has('--force'), skipTests = has('--skip-tests')
+    const arg = argv.find((a) => !a.startsWith('--')) // the branch or the version: after the flags, so a flag's value is not taken for it
+    if (!arg) fail(cmd === 'release' ? 'team release needs a version: team release 0.1.21 [--as <gh user>]' : 'team install-dev needs a branch: team install-dev feat/x [--dry-run]')
+    // A standing authorization for install (a branch pattern, with its conditions) stands in for the person's say-so; it guarantees tests and a backup, so --skip-tests is not covered. Never for release.
+    if (missing.length && cmd === 'install-dev' && !skipTests && !force) { // --skip-tests and --force skip what the policy relies on: the person says so instead
+      usedPolicy = policyCovers(readPolicies(policyFile(HOME)), { kind: 'install', branch: arg, team: teamId }); if (usedPolicy) { missing = []; policyUse(HOME, { policy: usedPolicy.id, kind: 'install', branch: arg, team: teamId, member: myName, via: 'install-dev' }); log(teamId, { kind: 'policy', from: myName, to: 'board', text: 'standing authorization ' + usedPolicy.id + ' let install-dev ' + arg + ' go ahead' }) } }
+    if (missing.length) fail('Not run: ' + cmd + ' needs the person\'s permission for ' + missing.join(', ') + ', which they have not given. Ask them in your chat (or put a question to the lead with team report), then record it with: team decided "allow ' + missing.join(', ') + '"' + (cmd === 'install-dev' ? '. team install-dev ' + arg + ' --dry-run needs none: it runs the tests and a scratch install and touches nothing.' : ''))
+    const repo = gitTop(process.cwd()); if (!repo) fail('run it from the repository (your worktree)')
+    const r = cmd === 'release'
+      ? runRelease(repo, arg, { as, waitMin })
+      : installDev(repo, arg, HOME, { base: baseRef, force, dryOnly: dry, skipTests })
+    log(teamId, { kind: 'task', from: myName, to: 'board', text: cmd + ' ' + arg + ': ' + (r.ok ? 'ok' : 'stopped: ' + String(r.stopped || '').slice(0, 160)) })
+    // The ban comes back once it is done, so each install or release is the person's own decision (a standing policy may cover it later).
+    if (!dry && !usedPolicy) { // whatever happened: an early stop must not leave the permission open for the gate
+      const f = join(dirOf(teamId), 'decisions.json'), all = readJson(f, []), text = 'forbid ' + needed.join(', ') + ' -- after ' + cmd + ' ' + arg
+      all.push({ id: 'D' + (all.length + 1), by: 'team', in: myName, text, at: now() }); const tmp = f + '.tmp'; writeFileSync(tmp, JSON.stringify(all, null, 2)); renameSync(tmp, f)
+    }
+    out(cmd === 'release' ? releaseText(arg, r) : installText(arg, r)); process.exitCode = r.ok ? 0 : 1; return
+  }
+  // team verify <T>: re-run what a task recorded, and read the evidence again.
+  if (cmd === 'verify') {
+    const tid = (argv.shift() || '').toUpperCase(); if (!tid) fail('team verify needs a task id: team verify T29')
+    const t = boardOf(teamId).tasks.find((x) => x.id === tid); if (!t) fail('no task ' + tid)
+    if (!t.evidence) fail(tid + ' carries no evidence: it was finished before evidence was collected, or by someone with no git folder. Read its result, or ask ' + (t.owner || 'its owner') + ' to run team check and report again.')
+    const noRerun = has('--no-rerun'), asJson = has('--json')
+    const raw = readChecks(checksFile(dirOf(teamId), t.owner || ''))
+    const gate = (line, cwd) => { const r = checkRules('Bash', { command: line }, { cwd, worktree: cwd, home: homedir(), env: process.env, allowed: new Set() }); return r ? r.message.split('.')[0] : null }
+    const v = verifyEvidence(t.evidence, raw, { rerun: !noRerun, gate, notes: t.notes || '', home: HOME })
+    changeTask(teamId, tid, { verified: { at: now(), by: myName, pass: v.pass, flags: v.flags.map((f) => f.id), rerun: !noRerun } }, myName, 'verified: ' + (v.pass ? 'pass' : 'fail or flagged'))
+    log(teamId, { kind: 'task', from: myName, to: 'board', text: tid + ' verified: ' + (v.pass ? 'pass' : 'fail or flagged') + (v.flags.length ? ' (' + v.flags.map((f) => f.id).join(', ') + ')' : ''), task: tid })
+    out(asJson ? v : verifyText(tid, t.title, v)); process.exitCode = v.pass ? 0 : 1; return
+  }
   if (cmd === 'ask') {
     if (!isLead() && !byPersonCall) fail('send questions to your lead with team report "..." : the lead collects the ones for the person')
-    const options = flag('--options'), from = flag('--from')
+    const options = flag('--options'), from = flag('--from'), dflt = flag('--default'), rev = flag('--reversible'), dl = flag('--deadline')
     const q = argv.join(' ').trim()
     if (!q) fail('ask needs the question')
-    const rec = addQuestion(teamId, { q, options: options ? options.split('|').map((s) => s.trim()).filter(Boolean) : [], from: from || myName, by: myName })
+    // A question the person can answer in one tap: the choices, what you recommend, whether it can be undone, and by when. Without that it is not ready to ask.
+    const opts = options ? options.split('|').map((s) => s.trim()).filter(Boolean) : [], deadline = dl ? parseWhen(dl) : null
+    const def = dflt == null ? null : (opts.find((o) => o.toLowerCase() === String(dflt).toLowerCase()) || (/^\d+$/.test(dflt) ? opts[Number(dflt) - 1] : null) || null)
+    const revOk = /^(yes|no|true|false)$/i.test(rev || ''), reversible = /^(yes|true)$/i.test(rev || '')
+    const lacking = [opts.length < 2 && '--options "a|b" (at least two choices)', !def && '--default <one of the options> (what you recommend' + (dflt ? '; "' + dflt + '" is not one of them' : '') + ')', !revOk && '--reversible yes|no (can the choice be undone cheaply?)', !deadline && '--deadline 30m|4h|<date> (when you need the answer)'].filter(Boolean)
+    if (deadline && Date.parse(deadline) <= Date.now()) lacking.push('--deadline is already past')
+    if (lacking.length) fail('the question is not ready to ask. Missing: ' + lacking.join('; ') + '. Example: team ask "Install feat/x into the local install?" --options "Yes|No" --default Yes --reversible yes --deadline 2h. A reversible question takes its default after the deadline (you are told, and tell the person); an irreversible one waits for the person.')
+    const rec = addQuestion(teamId, { q, options: opts, default: def, reversible, deadline, from: from || myName, by: myName })
     log(teamId, { kind: 'ask', from: myName, to: 'you', text: q, question: rec.id })
     ensureWatchdog(teamId)
-    out({ asked: rec.id, note: 'It shows in Coordination under "Questions for you". The answer comes back to you as a message. Carry on with other work, or end your turn.' })
+    out({ asked: rec.id, default: def, reversible, deadline, note: 'It shows in Coordination under "Questions for you". The answer comes back to you as a message. ' + (reversible ? 'If nobody answers by the deadline you are told to go ahead with "' + def + '"; say so to the person. ' : 'It is irreversible: it waits for the person, however long. ') + 'Carry on with other work, or end your turn.' })
     return
   }
   if (cmd === 'requests') {
@@ -1027,7 +1252,7 @@ async function main() {
     out(Object.entries(all).map(([n, w]) => { const st = existsSync(w.path) ? git(w.path, ['status', '--porcelain', '--branch']) : null; const lines = st ? st.out.split('\n') : []; return { name: n, path: w.path, branch: st ? (lines[0] || '').replace(/^## /, '') : 'missing', changed: st ? lines.slice(1).filter(Boolean).length : undefined, running: !!findMember(n) } }))
     return
   }
-  if (cmd === 'questions') { out(questionsOf(teamId).filter((q) => has('--all') || q.status === 'open')); return }
+  if (cmd === 'questions') { const swept = sweepQuestions(teamId).map((q) => q.id), all = has('--all'); out(questionsOf(teamId).filter((q) => all || q.status === 'open').map((q) => ({ ...q, ...(q.status === 'open' && q.deadline && Date.parse(q.deadline) <= Date.now() ? { overdue: true } : {}), ...(swept.includes(q.id) ? { note: 'deadline passed: took the default, go ahead and tell the person' } : {}) }))); return }
   if (cmd === 'answer') {
     const qid = argv.shift(); const text = argv.join(' ').trim()
     if (!qid || !text) fail('answer needs a question id and the answer')
@@ -1053,6 +1278,7 @@ async function main() {
       const forName = flag('--for'), after = flag('--after')
       const notes = ((flag('--notes') || '') + contextBlock(contextFiles(flag('--context')))).trim() || undefined
       const title = argv.join(' ').trim(); if (!title) fail('task add needs a title')
+      const stray = argv.filter((x) => /^--[a-z]/i.test(x)); if (stray.length) fail('task add does not know ' + stray.join(', ') + ' (it would have become part of the title). Flags: --for <member>, --after <task>, --notes <text>, --context <file[:lines]>; put the title first or quote it')
       // A member (not the lead, not the person) adds tasks only for itself: follow-up or split-off work it found. The task
       // goes straight into its Doing, so the board lets it work, and the lead hears about it by FYI (no turn of its own).
       const isMember = myName !== 'lead' && myName !== 'you' && labelsOf(myTerm).role !== 'lead'
@@ -1070,7 +1296,8 @@ async function main() {
       const t = addTask(teamId, { title, notes, owner: forName ? forName.toLowerCase() : null, after: after ? after.toUpperCase() : null }, myName)
       log(teamId, { kind: 'task', from: myName, to: t.owner || 'board', text: t.id + ' added: ' + title, task: t.id })
       // A task for a named member is also a message to it, so an idle member starts on it.
-      if (t.owner && !after) { const m = findMember(t.owner); const fy = takeFyis(teamId, t.owner); hc(['send', m.address, (fy.length ? fyiBlock(fy) + '\n\n' : '') + '<team-message from="' + myName + '">New task ' + t.id + ' on the board for you: ' + title + (notes ? '\n' + notes : '') + '\nMark it with "team task take ' + t.id + '" when you start and "team task done ' + t.id + ' \"<what you did>\"" when it is finished.</team-message>']) }
+      if (t.owner && !after) { const m = findMember(t.owner); const fy = takeFyis(teamId, t.owner); const sent = hc(['send', m.address, (fy.length ? fyiBlock(fy) + '\n\n' : '') + '<team-message from="' + myName + '">New task ' + t.id + ' on the board for you: ' + title + (notes ? '\n' + notes : '') + '\nMark it with "team task take ' + t.id + '" when you start and "team task done ' + t.id + ' \"<what you did>\"" when it is finished.</team-message>'])
+        if (sent.code !== 0) { for (const x of fy) addFyi(teamId, x); process.stderr.write('team: ' + t.id + ' is on the board for ' + t.owner + ', but ' + t.owner + ' was NOT told: hc send failed (' + (sent.stderr || sent.stdout || 'no output').trim().split('\n').pop().slice(0, 200) + '). The task waits on the board; the watchdog nudges it, or tell it yourself: team send ' + t.owner + ' "' + t.id + ' is yours" --direct\n'); process.exit(3) } }
       ensureWatchdog(teamId)
       out(t); return
     }
@@ -1086,11 +1313,11 @@ async function main() {
     if (sub === 'next') {
       const t = nextTaskFor(teamId, myName)
       if (!t) { out({ none: true, note: 'Nothing open for you on the board: report to the lead that you are free.' }); return }
-      out(changeTask(teamId, t.id, { owner: myName, status: 'doing' }, myName, 'taken')); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' taken: ' + shortTitle(t.title), task: t.id }); return
+      out(changeTask(teamId, t.id, { owner: myName, status: 'doing', ...startMark() }, myName, 'taken')); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' taken: ' + shortTitle(t.title), task: t.id }); return
     }
     if (!tid) fail('task ' + sub + ' needs a task id')
     if (sub === 'take') {
-      const t = changeTask(teamId, tid, { owner: myName, status: 'doing' }, myName, 'taken'); if (!t) fail('no task ' + tid)
+      const t = changeTask(teamId, tid, { owner: myName, status: 'doing', ...startMark() }, myName, 'taken'); if (!t) fail('no task ' + tid)
       log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' taken: ' + shortTitle(t.title), task: t.id })
       // One task at a time: a second one in Doing is the one that gets forgotten.
       const also = boardOf(teamId).tasks.filter((x) => x.owner === myName && x.status === 'doing' && x.id !== t.id).map((x) => x.id)
@@ -1103,7 +1330,11 @@ async function main() {
       // A short helper's result goes to Review: the lead accepts it (team accept, which ends the helper) or sends it
       // back (team reject). It needs the lead's decision, so it is never held with the routine reports.
       const isShort = labelsOf(myTerm).life === 'short' && myName !== 'lead' && myName !== 'you'
-      const t = changeTask(teamId, tid, { status: isShort ? 'review' : 'done', result: note || undefined, ...(isShort ? { reviewAt: now() } : {}) }, myName, (isShort ? 'done, in Review' : 'done') + (note ? ': ' + note.slice(0, 200) : ''))
+      const before = boardOf(teamId).tasks.find((x) => x.id.toLowerCase() === tid.toLowerCase())
+      const evidence = before ? evidenceFor(before, myName) : null // kept on the task, apart from its result: test output can hold code
+      const evLines = evidence ? evidenceLines(evidence).map((l) => l.replace('<T>', tid)) : []
+      const flagged = Boolean(evidence && evidence.flags && evidence.flags.some((f) => f.level !== 'info'))
+      const t = changeTask(teamId, tid, { status: isShort ? 'review' : 'done', result: note || undefined, ...(evidence ? { evidence } : {}), ...(isShort ? { reviewAt: now() } : {}) }, myName, (isShort ? 'done, in Review' : 'done') + (note ? ': ' + note.slice(0, 200) : ''))
       if (!t) fail('no task ' + tid)
       // A member's "task done" is its report: the lead gets the result as a message, so there is no separate team report.
       let reported = false
@@ -1112,8 +1343,8 @@ async function main() {
         if (leadM) {
           const open = requestsOf(teamId).filter((x) => x.status === 'open' && x.to === myName && x.from === 'lead')
           const answered = open.length === 1 ? closeRequest(teamId, open[0].id, { by: myName, matched: true }) : null
-          const body = t.id + ' done: ' + shortTitle(t.title) + (note ? '\n' + note : '') + contextBlock(ctxDone) + (isShort ? '\n(Short helper, in Review: team accept ' + t.id + ' takes it and ends ' + myName + '; team reject ' + t.id + ' "<what to fix>" sends it back.)' : '')
-          const how = deliverToLead(leadM, '<team-message from="' + myName + '"' + (answered ? ' re="' + answered.id + '"' : '') + '>' + body + '</team-message>', !isShort && !nowFlag && !answered && isRoutineReport(note))
+          const body = t.id + ' done: ' + shortTitle(t.title) + (note ? '\n' + note : '') + (evLines.length ? '\n' + evLines.join('\n') : '') + contextBlock(ctxDone) + (isShort ? '\n(Short helper, in Review: team accept ' + t.id + ' takes it and ends ' + myName + '; team reject ' + t.id + ' "<what to fix>" sends it back.)' : '')
+          const how = deliverToLead(leadM, '<team-message from="' + myName + '"' + (answered ? ' re="' + answered.id + '"' : '') + '>' + body + '</team-message>', !isShort && !nowFlag && !answered && !flagged && isRoutineReport(note))
           if (how !== 'failed') { reported = how; log(teamId, { kind: 'msg', from: myName, to: 'lead', text: body, route: { choice: 'direct', why: 'task done' }, task: t.id, ...(how === 'held' ? { held: true } : {}), ...(answered ? { re: answered.id } : {}) }) }
         }
       }
@@ -1125,7 +1356,7 @@ async function main() {
       const nextT = isShort || stillDoing ? null : nextTaskFor(teamId, myName) || [...boardOf(teamId).tasks].sort(byRank).find((x) => x.owner === myName && x.status === 'todo')
       // Requests this member is still waiting on: worth closing when the task they were for is done.
       const stillWaiting = requestsOf(teamId).filter((x) => x.status === 'open' && x.from === myName).map((x) => x.id + ' (to ' + x.to + ')')
-      out({ ...t, history: undefined, reported: reported === 'held' ? HELD_NOTE.replace('Held for the lead', 'Your result is held for the lead') : reported ? 'The lead has your result as a message; no separate team report needed.' : undefined, next: stillDoing ? 'You still have ' + stillDoing.id + ' "' + shortTitle(stillDoing.title, 60) + '" in Doing: start on it now, in this turn.' : nextT ? nextT.id + ' "' + shortTitle(nextT.title, 60) + '": take it with team task take ' + nextT.id + ' and start on it now, in this turn.' : undefined, ...(stillWaiting.length ? { stillWaiting: 'You still have open requests: ' + stillWaiting.join(', ') + '. If you no longer need an answer: team requests --close <id>.' } : {}), tip , ...(isShort ? { review: 'Your result is with the lead for review: it accepts it (you end) or sends it back with what to fix. End your turn now.' } : {}) })
+      out({ ...t, history: undefined, evidence: evidence ? { summary: evLines, flags: evidence.flags.filter((f) => f.level !== 'info').map((f) => f.text) } : undefined, reported: reported === 'held' ? HELD_NOTE.replace('Held for the lead', 'Your result is held for the lead') : reported ? 'The lead has your result as a message; no separate team report needed.' : undefined, next: stillDoing ? 'You still have ' + stillDoing.id + ' "' + shortTitle(stillDoing.title, 60) + '" in Doing: start on it now, in this turn.' : nextT ? nextT.id + ' "' + shortTitle(nextT.title, 60) + '": take it with team task take ' + nextT.id + ' and start on it now, in this turn.' : undefined, ...(stillWaiting.length ? { stillWaiting: 'You still have open requests: ' + stillWaiting.join(', ') + '. If you no longer need an answer: team requests --close <id>.' } : {}), tip , ...(isShort ? { review: 'Your result is with the lead for review: it accepts it (you end) or sends it back with what to fix. End your turn now.' } : {}) })
       return
     }
     if (sub === 'move') { const st = (argv.shift() || '').toLowerCase(); if (!STATUSES.includes(st)) fail('status is one of ' + STATUSES.join(', ')); const note = argv.join(' '); const t = changeTask(teamId, tid, { status: st }, myName, 'moved to ' + st + (note ? ': ' + note.slice(0, 200) : '')); if (!t) fail('no task ' + tid); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' → ' + st + (note ? ' (' + note.slice(0, 200) + ')' : ''), task: t.id }); out(t); return }
@@ -1221,6 +1452,7 @@ async function main() {
     if (!to || !text) fail(cmd + ' needs a recipient and a message')
     const target = findMember(to)
     if (!target) fail('no member named ' + to + '. The team has: ' + (rosterOf().map(nameOf).join(', ') || 'nobody running'))
+    if (target.state && target.state !== 'live') fail(nameOf(target) + ' is not running (its terminal is ' + target.state + '), so it cannot read this. Bring it back first: team resume ' + nameOf(target))
     // An FYI needs no reply: it waits and goes out with the recipient's next real message (or while it is busy anyway).
     // Except to a member at rest with a task in Doing: it is likely waiting for exactly this (a stack that is up, a
     // check that passed), and an FYI starts no turn, so it would sit there. That one goes now, as a plain message.
@@ -1259,14 +1491,27 @@ async function main() {
       route = 'fail' in c ? { choice: 'unsure', p: c.p ? Number(c.p.toFixed(2)) : null, why: c.fail === 'off' ? 'Jev off: through the lead (--direct for a plain fact)' : 'Jev ' + c.fail + ', so through the lead' } : { choice: c.choice, p: Number(c.p.toFixed(2)), why: criteria[c.choice] }
     }
     const viaLead = (route.choice === 'lead' || route.choice === 'unsure') && leadM
-    let held = false
+    let held = false, autoTask = null
     if (viaLead) deliverToLead(leadM, ('<team-message from="' + myName + '" to="' + to + '"' + reqAttr + reAttr + '>' + text + reqNote + '</team-message> Pass it on unchanged with "team forward ' + to + ' --from ' + myName + '" (add a short note if needed), change it, or answer it yourself.'), false)
     else if (target.labels.role === 'lead' && myName !== 'lead' && myName !== 'you') held = deliverToLead(target, '<team-message from="' + myName + '"' + reqAttr + reAttr + '>' + text + reqNote + '</team-message>', !reportNow && !request && !answered && !FWD && isRoutineReport(text)) === 'held'
-    else hc(['send', target.address, withFyis(target, '<team-message from="' + myName + '"' + reqAttr + reAttr + '>' + text + reqNote + '</team-message>')])
+    else {
+      // Work for a member at rest with nothing on the board: the board's gate would stop it from doing anything, so the message alone woke it to no effect.
+      // The message becomes a task for it (todo; the gate hands it over at its first step, and the message names it). --no-task: just information.
+      if (!fyi && !answered && !has('--no-task') && target.labels['chatdeck.gate'] && !boardOf(teamId).tasks.some((t) => t.owner === nameOf(target) && t.status !== 'done')) {
+        const one = text.replace(/\s+/g, ' ').trim(), title = 'From ' + myName + ': ' + one.slice(0, 90) + (one.length > 90 ? '…' : '')
+        autoTask = addTask(teamId, { title, notes: text.length > 90 ? text.slice(0, 1500) : '', owner: nameOf(target) }, myName)
+        log(teamId, { kind: 'task', from: myName, to: nameOf(target), text: autoTask.id + ' added from a message to a member with nothing on the board: ' + title, task: autoTask.id })
+      }
+      const sent = hc(['send', target.address, withFyis(target, '<team-message from="' + myName + '"' + reqAttr + reAttr + '>' + text + (autoTask ? '\n\n(' + autoTask.id + ' is on the board for you: take it with team task take ' + autoTask.id + '.)' : '') + reqNote + '</team-message>')])
+      if (sent.code !== 0) { // not fail(): by now a request may be open, an answered one closed, and a task added; say exactly that
+        const left = [autoTask ? autoTask.id + ' is on ' + nameOf(target) + "'s board" : '', request ? request.id + ' is open for it' : '', answered ? answered.id + ' was closed by this answer' : ''].filter(Boolean)
+        process.stderr.write('team: refused: the message did NOT reach ' + nameOf(target) + ' (hc send failed: ' + (sent.stderr || sent.stdout || 'no output').trim().split('\n').pop().slice(0, 200) + ').' + (left.length ? ' What was already recorded: ' + left.join('; ') + '.' : '') + ' Send it again (check the member with team status).\n'); process.exit(1)
+      }
+    }
     log(teamId, { kind: 'msg', from: myName, to, text, route, ...(fyiNow ? { fyiNow: fyiNow.id } : {}), ...(held ? { held: true } : {}), ...(FWD ? { forwarded: FWD.from } : {}), ...(request ? { request: request.id } : {}), ...(answered ? { re: answered.id } : {}) })
     // Members can only work on a board task they have taken: say so when the recipient has none.
     let warn
-    if (!viaLead && target.labels.role !== 'lead' && target.labels['chatdeck.gate']) {
+    if (!viaLead && target.labels.role !== 'lead' && target.labels['chatdeck.gate'] && !autoTask) {
       const open = boardOf(teamId).tasks.filter((t) => t.owner === nameOf(target) && t.status !== 'done')
       if (!open.length) warn = nameOf(target) + ' has no task on the board, so it cannot act on this beyond reading. If this is work, add it: team task add "<title>" --for ' + nameOf(target)
     }
@@ -1276,7 +1521,7 @@ async function main() {
     // Taught where it's needed: a message that names an open request without --re leaves it open.
     const named = !re && !answered && !request ? requestsOf(teamId).find((x) => x.status === 'open' && new RegExp('\\b' + x.id + '\\b', 'i').test(text)) : null
     const reTip = named ? 'If this answers ' + named.id + ' (' + named.from + ' asked ' + named.to + '), send it with --re ' + named.id + ' so the request closes: team requests --close ' + named.id + ' closes it now.' : undefined
-    out({ sent: held ? 'held' : viaLead ? 'through lead' : 'direct', ...(held ? { note: HELD_NOTE } : {}), ...(fyiNow ? { note: 'Sent now, not held as an FYI: ' + nameOf(target) + ' is at rest with ' + fyiNow.id + ' in Doing, so it may be waiting for this.' } : {}), route, ...(FWD ? { forwarded: FWD.from } : {}), ...(tip ? { tip } : {}), ...(request ? { request: request.id, note: nameOf(target) + ' is asked to answer with --re ' + request.id } : {}), ...(answered ? { answered: answered.id } : {}), ...(warn ? { warning: warn } : {}), ...(reTip ? { reTip } : {}) })
+    out({ sent: held ? 'held' : viaLead ? 'through lead' : 'direct', ...(held ? { note: HELD_NOTE } : {}), ...(fyiNow ? { note: 'Sent now, not held as an FYI: ' + nameOf(target) + ' is at rest with ' + fyiNow.id + ' in Doing, so it may be waiting for this.' } : {}), route, ...(FWD ? { forwarded: FWD.from } : {}), ...(tip ? { tip } : {}), ...(request ? { request: request.id, note: nameOf(target) + ' is asked to answer with --re ' + request.id } : {}), ...(answered ? { answered: answered.id } : {}), ...(warn ? { warning: warn } : {}), ...(autoTask ? { task: autoTask.id, taskNote: nameOf(target) + ' had nothing on the board, so the message is also ' + autoTask.id + ' for it (todo; the board hands it over at its first step). Use --no-task for information that is not work.' } : {}), ...(reTip ? { reTip } : {}) })
     return
   }
   // Bring ended members back, each into its own conversation, attached to the (live or resumed) lead.

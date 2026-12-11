@@ -12,6 +12,7 @@
 // prints { same: true } when nothing was added.
 import { openSync, readSync, closeSync, fstatSync, readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, statSync, unlinkSync, realpathSync } from 'node:fs'
 import { unhandled } from './unhandled.mjs'
+import { KNOWN_RECORDS, KNOWN_BLOCKS } from './known.mjs'
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -115,8 +116,6 @@ const m = st.meta
 // u: the change number of an item's latest version (added, or later given its result or summary).
 const add = (it) => { it.u = ++st.ver; st.items.push(it); st.total++ }
 // api-request: Claude Code's own request diagnostics (params, shape hash); nothing to show in the chat.
-const KNOWN_RECORDS = new Set(['ai-title', 'system', 'file-history-snapshot', 'attachment', 'user', 'assistant', 'api-request', 'tools-used', 'artifact-autoreact-ledger', 'permission-mode', 'pr-link', 'session-owner', 'atis-latch', 'api-request-route', 'last-prompt', 'mode', 'queue-operation', 'api-request-blob', 'isolation-latch', 'api-request-shape', 'file-history-delta'])
-const KNOWN_BLOCKS = new Set(['text', 'tool_use', 'tool_result', 'thinking', 'redacted_thinking', 'image', 'server_tool_use', 'advisor_tool_result'])
 function feed(o) {
   if (o.type && !KNOWN_RECORDS.has(o.type)) unhandled('transcript-record', o.type, { subtype: o.subtype, keys: Object.keys(o).slice(0, 10) })
   if (o.sessionId) m.session = o.sessionId

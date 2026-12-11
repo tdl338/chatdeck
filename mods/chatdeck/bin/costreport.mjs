@@ -8,18 +8,7 @@
 import { createReadStream, readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
-// $ per million tokens: input, output, cache read. Cache writes: 1.25x input (5-minute cache), 2x input (1-hour).
-const PRICES = {
-  'opus-5-5': [4, 20, 0.2], 'opus-5': [5, 25, 0.5], 'opus-4': [5, 25, 0.5],
-  'sonnet-5-5': [2, 10, 0.1], 'sonnet-5': [2, 10, 0.2], 'sonnet-4': [3, 15, 0.3],
-  'haiku-5-5': [0.1, 0.5, 0.01], 'haiku-4': [1, 5, 0.1],
-  'fable-5-2': [8, 40, 0.2], 'fable-5': [10, 50, 1],
-}
-const priceOf = (model) => {
-  const m = String(model || '').replace(/^claude-/, '')
-  const key = Object.keys(PRICES).sort((a, b) => b.length - a.length).find((k) => m.startsWith(k))
-  return key ? PRICES[key] : null
-}
+import { priceOf } from './prices.mjs'
 const T = (s) => (s ? String(s).length : 0) / 3.5
 function userKind(t) {
   t = String(t).replace(/<\/?pasted_content[^>]*>/g, '').trim()

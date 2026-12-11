@@ -20,7 +20,7 @@ export function codeStamp(files) {
 }
 export const watchdogCode = () => codeStamp(['watchdog.mjs', 'teamkit.mjs'])
 // Everything the helper (helper.mjs) loads: when any of it changes, the helper starts again on the new code.
-export const HELPER_FILES = ['helper.mjs', 'helperjobs.mjs', 'helperworker.mjs', 'helperhooks.mjs', 'teamkit.mjs', 'transcript.mjs', 'unhandled.mjs', 'history.mjs', 'running.mjs', 'taskgate.mjs', 'statusline.mjs']
+export const HELPER_FILES = ['helper.mjs', 'helperjobs.mjs', 'helperworker.mjs', 'helperhooks.mjs', 'teamkit.mjs', 'transcript.mjs', 'unhandled.mjs', 'history.mjs', 'running.mjs', 'taskgate.mjs', 'gaterules.mjs', 'statusline.mjs']
 export const helperCode = () => codeStamp(HELPER_FILES)
 
 export function hc(args) {
@@ -97,6 +97,18 @@ export const REPORT_HOLD_MS = (Number(process.env.CHATDECK_REPORT_HOLD_MIN) || 5
 export const questionsOf = (id) => readJson(teamFile(id, 'questions.json'), [])
 export function addQuestion(id, q) { const all = questionsOf(id); const n = all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1; const rec = { id: 'Q' + n, status: 'open', at: now(), ...q }; all.push(rec); writeJson(teamFile(id, 'questions.json'), all); return rec }
 export function updateQuestion(id, qid, patch) { const all = questionsOf(id); const i = all.findIndex((x) => x.id.toLowerCase() === String(qid).toLowerCase()); if (i < 0) return null; all[i] = { ...all[i], ...patch }; writeJson(teamFile(id, 'questions.json'), all); return all[i] }
+/** Reversible questions whose deadline passed unanswered take their default: marked 'defaulted' with the default as the answer. Returns them. Irreversible ones stay open (see overdueQuestions). */
+export function sweepQuestions(id, t = Date.now()) {
+  const done = []
+  for (const q of questionsOf(id)) if (q.status === 'open' && q.reversible === true && q.deadline && Date.parse(q.deadline) <= t && q.default) {
+    done.push(updateQuestion(id, q.id, { status: 'defaulted', answer: q.default, answeredAt: now(), defaulted: true, told: false }))
+    appendLog(id, { kind: 'answer', from: 'default', to: 'lead', text: q.id + ': no answer by the deadline, default "' + q.default + '" (reversible)', question: q.id, defaulted: true })
+  }
+  return done
+}
+/** Defaulted questions the lead has not been told about yet (told is set once the message went out), so a failed send is tried again. */
+export const untoldDefaults = (id) => questionsOf(id).filter((q) => q.status === 'defaulted' && q.told === false)
+export const overdueQuestions = (id, t = Date.now()) => questionsOf(id).filter((q) => q.status === 'open' && q.deadline && Date.parse(q.deadline) <= t && q.reversible !== true)
 
 // ---- Requests: a message that expects an answer back, numbered R1, R2... -------------------------
 // The sender adds --expect; the answer comes with --re <id> (or is matched when it is the only open one).

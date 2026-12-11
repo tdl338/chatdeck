@@ -10,6 +10,7 @@
 //   heal.mjs set key=value   change a setting in config.json, e.g. max_per_day=2 or auto=false
 //   heal.mjs lead            make the Chatdeck team if needed and start its lead if it is not running (the System + button)
 //   heal.mjs retest [text]   run a branch's tests again and record the result
+//   heal.mjs doctor         close what is already handled: items the code now handles, landed (also squash-merged) branches with their session, worktree and local branch; every cycle does this too
 //   heal.mjs clean           remove the worktrees of branches that are merged or gone
 //   heal.mjs verify <id>     (internal) run the tests for a fix and record the result
 //
@@ -34,6 +35,9 @@ import { homedir, tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { developerOn } from './devmode.mjs'
+import { handledNow } from './known.mjs'
+import { classifyBranch, mergeIntoAuto, AUTO_BRANCH } from './healtier.mjs'
+import { addPolicy, policyFile } from './policy.mjs'
 import { entries as logEntries, summarize, clip } from './unhandled.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -64,6 +68,8 @@ export const DEFAULTS = {
   git_email: '16455825+tdl338@users.noreply.github.com',
   coauthor: 'Claude <noreply@anthropic.com>',
   notify: true,
+  tier_merge: true,                 // a LOW-tier branch (only adds names to known.mjs, with a test and a changelog line) whose tests pass is merged into the LOCAL branch heal/auto: never main, never a remote
+  tier_install: false,              // OFF: also install such a branch with team install-dev (tested, backed up, rolls back by itself). Turn on with: team heal set tier_install=on
 }
 
 // ---- files
@@ -84,6 +90,7 @@ function setConfig(k, raw) {
   if (!(k in DEFAULTS)) throw new Error('no such setting: ' + k + ' (' + Object.keys(DEFAULTS).join(', ') + ')')
   let v = raw
   try { v = JSON.parse(raw) } catch {}
+  if (typeof DEFAULTS[k] === 'boolean' && typeof v === 'string') { const w = v.trim().toLowerCase(); if (['on', 'yes', 'true'].includes(w)) v = true; else if (['off', 'no', 'false'].includes(w)) v = false }
   if (!(typeof v === typeof DEFAULTS[k] || (DEFAULTS[k] === null && typeof v === 'string'))) throw new Error(k + ' needs a ' + (DEFAULTS[k] === null ? 'text' : typeof DEFAULTS[k]))
   const c = readJson(join(dir(), 'config.json'), {})
   c[k] = v
@@ -121,14 +128,25 @@ export function repoInfo(cfg) {
   const has = (f) => git(repo, ['cat-file', '-e', base + ':mods/chatdeck/bin/' + f]).status === 0
   return { repo, base, baseOk: has('heal.mjs') && has('unhandled.mjs') }
 }
+const tierCache = new Map() // branch tip -> tier (a tip never changes its diff)
+function tierOf(repo, base, name) {
+  const tip = git(repo, ['rev-parse', name]).stdout.trim(), key = base + '|' + tip
+  if (!tierCache.has(key)) { if (tierCache.size > 200) tierCache.clear(); tierCache.set(key, classifyBranch((a, o) => git(repo, a, o), base, name)) }
+  return tierCache.get(key)
+}
 function listBranches(repo, base) {
   const r = git(repo, ['for-each-ref', '--format=%(refname:short)%09%(committerdate:unix)%09%(subject)', 'refs/heads/heal/'])
   if (r.status !== 0) return []
-  return r.stdout.split('\n').filter(Boolean).map((l) => {
+  return r.stdout.split('\n').filter(Boolean).filter((l) => l.split('\t')[0] !== AUTO_BRANCH).map((l) => {
     const [name, t, ...s] = l.split('\t')
     const ahead = Number(git(repo, ['rev-list', '--count', base + '..' + name]).stdout.trim()) || 0
-    const merged = git(repo, ['merge-base', '--is-ancestor', name, base]).status === 0
-    return { name, t: Number(t) || 0, subject: s.join('\t'), ahead, merged }
+    // landed: a real merge (ancestor), or a squash/rebase merge, where the base already holds every change of the branch (merging it into base would change nothing)
+    let merged = git(repo, ['merge-base', '--is-ancestor', name, base]).status === 0
+    if (!merged && ahead > 0) {
+      const mt = git(repo, ['merge-tree', '--write-tree', base, name]), tree = mt.status === 0 ? mt.stdout.split('\n')[0].trim() : '', bt = git(repo, ['rev-parse', base + '^{tree}']).stdout.trim()
+      merged = Boolean(tree) && tree === bt
+    }
+    return { name, t: Number(t) || 0, subject: s.join('\t'), ahead, merged, tier: !merged && ahead > 0 ? tierOf(repo, base, name) : null }
   })
 }
 // Inside the repository folder (like team members' worktrees): Claude Code's trust in the repository covers them, so a fix session starts
@@ -139,13 +157,24 @@ const worktreePath = (repo, branch) => join(repo, '.claude', 'worktrees', branch
 // items: [{id, kind, key, count, last, status, attempts}]; runs: run records; ctx: {auto, running, free, baseOk, repoOk, now (ms)}.
 // Returns { pick, batch, why }: the item to fix now (or null), the items of its kind that go in the same session (pick first; one session
 // handles a batch, so a backlog of the same kind is one branch to review rather than a fix a day), and when none, a short reason for the card.
+// The items a run already covers: one it is fixing now, or one whose branch is still waiting for review (not landed, not gone).
+// A second session for the same thing would duplicate the work (the log was cleared and the item came back, or it was sighted again).
+export function coveredBy(runs, branches) {
+  const m = new Map(), bs = new Map((branches || []).map((b) => [b.name, b]))
+  for (const r of runs) {
+    const live = r.state === 'running' || (r.state === 'done' && bs.has(r.branch) && !bs.get(r.branch).merged)
+    if (live) for (const id of r.items || [r.item]) if (id) m.set(id, r)
+  }
+  return m
+}
 export function decide(cfg, items, runs, ctx, force = false) {
   const t = ctx.now
   if (!ctx.repoOk) return { pick: null, why: 'No Chatdeck repository found. Set "repo" in ' + 'heal/config.json.' }
   if (!ctx.baseOk) return { pick: null, why: 'Branch "' + ctx.base + '" does not have self-heal yet. Commit it there first.' }
   if (ctx.running) return { pick: null, why: 'Fixing ' + ctx.running.name + '.' }
   if (typeof ctx.live === 'number' && ctx.live >= cfg.max_live) return { pick: null, why: ctx.live + ' fix session' + (ctx.live === 1 ? ' is' : 's are') + ' open. Close one under System first.' }
-  const open = items.filter((i) => i.status === 'open')
+  const covered = ctx.covered || coveredBy(runs, ctx.branches)
+  const open = items.filter((i) => i.status === 'open' && !covered.has(i.id))
   const rank = (a, b) => (cfg.eager_kinds.includes(b.kind) - cfg.eager_kinds.includes(a.kind)) || b.count - a.count || b.last - a.last
   const group = (c, pool) => [c, ...pool.filter((i) => i !== c && i.kind === c.kind).sort(rank)].slice(0, Math.max(1, cfg.batch_size))
   if (force) { const c = open.slice().sort(rank)[0]; return c ? { pick: c, batch: group(c, open), why: '' } : { pick: null, why: 'Nothing open.' } }
@@ -353,8 +382,8 @@ function memFree() {
 }
 const SHORT = { 'transcript-record': 'record', 'transcript-block': 'block', 'tool-unknown': 'tool', 'agent-status': 'state', 'dialog-unreadable': 'prompt', 'toast-dialog-unreadable': 'prompt' }
 let gitCache = { t: 0, key: '', branches: [], info: null }
-export function cycle({ act = true, now = Date.now(), refresh = false } = {}) {
-  const cfg = loadConfig(), st = loadState()
+export function cycle({ act = true, now = Date.now(), refresh = false, start = act } = {}) {
+  const cfg = loadConfig(), st = loadState(), closed = [] // closed: what this pass cleaned up (heal.mjs doctor prints it)
   if (!gitCache.info || refresh || now - gitCache.t > 30000) { const info = repoInfo(cfg); gitCache = { t: now, info, branches: info.repo ? listBranches(info.repo, info.base) : [] } }
   const info = gitCache.info
   // runs: follow each fix session (a member of the system team) through its first turn and on while it stays open for review
@@ -379,7 +408,21 @@ export function cycle({ act = true, now = Date.now(), refresh = false } = {}) {
   const openRun = (r) => !r.closed && (r.state === 'running' || r.state === 'done')
   const running = runs.find((r) => r.state === 'running')
   // items from the log
-  const rows = summarize(logEntries()), fresh = syncItems(st, rows, cfg)
+  const rows = summarize(logEntries()), fresh0 = syncItems(st, rows, cfg)
+  // an open item whose thing the code now handles is closed ("handled in <version>"); seen again after that, it stays open (the code does not handle it after all)
+  const ver = readJson(join(HERE, '..', 'mod.json'), {}).version || '?'
+  for (const [id, it] of Object.entries(st.items)) {
+    if ((it.status !== 'open' && it.status !== 'gave-up') || !handledNow(it.kind, it.key) || (it.autoAt && it.last > it.autoAt)) continue
+    if (act) { it.status = 'merged'; it.note = 'handled in ' + ver; it.autoAt = nowS(); it.since = nowS(); closed.push('item ' + id + ': handled in ' + ver) }
+  }
+  const fresh = fresh0.filter((row) => !handledNow(row.kind, row.key))
+  // an open item that a running or waiting run already covers belongs to that run (it is not fixed twice)
+  const covered = coveredBy(runs, gitCache.branches)
+  for (const [id, r] of covered) {
+    const it = st.items[id]; if (!it || it.status !== 'open') continue
+    it.status = r.state === 'running' ? 'healing' : 'review'; it.run = r.id; it.branch = r.branch; it.since = nowS()
+    if (act) closed.push('item ' + it.kind + ' ' + it.key + ': already covered by ' + r.branch)
+  }
   // runs finishing move their item
   for (const r of runs) {
     if (r.state === 'running') continue
@@ -401,20 +444,49 @@ export function cycle({ act = true, now = Date.now(), refresh = false } = {}) {
   }
   // branches: one that is gone or merged means its item is handled
   const names = new Set(gitCache.branches.map((b) => b.name))
-  for (const it of Object.values(st.items)) if (it.status === 'review' && it.branch && info.repo && (!names.has(it.branch) || gitCache.branches.find((b) => b.name === it.branch && b.merged && b.ahead === 0 && runs.some((r) => r.branch === it.branch && r.commits > 0)))) { it.status = 'merged'; it.since = nowS() }
+  for (const it of Object.values(st.items)) if (it.status === 'review' && it.branch && info.repo && (!names.has(it.branch) || gitCache.branches.find((b) => b.name === it.branch && b.merged && runs.some((r) => r.branch === it.branch && r.commits > 0)))) { it.status = 'merged'; it.since = nowS(); if (act) closed.push('item ' + it.kind + ' ' + it.key + ': its branch ' + it.branch + (names.has(it.branch) ? ' landed' : ' is gone')) }
   if (act) for (const r of runs) { // the branch was merged or deleted (or its item dismissed): its session and worktree are no longer needed
     if (r.state !== 'done' || !openRun(r) && !existsSync(r.wt || '')) continue
     const its = (r.items || [r.item]).map((id) => st.items[id]).filter(Boolean)
-    if (its.length && its.every((it) => it.status === 'merged' || it.status === 'dismissed')) { if (r.address && !r.closed) drv.stop(r.address); r.closed = true; writeRun(r); if (existsSync(r.wt || '')) { git(r.repo, ['worktree', 'remove', '--force', r.wt]); gitCache.t = 0 } }
+    if (its.length && its.every((it) => it.status === 'merged' || it.status === 'dismissed')) { if (r.address && !r.closed) drv.stop(r.address); r.closed = true; writeRun(r); closed.push('session of ' + r.branch + ' stopped'); if (existsSync(r.wt || '')) { git(r.repo, ['worktree', 'remove', '--force', r.wt]); gitCache.t = 0; closed.push('worktree of ' + r.branch + ' removed') } }
+  }
+  // Tiers: a LOW branch whose tests pass goes into the local heal/auto and its items are handled; with tier_install on it is also installed (team install-dev).
+  if (act && info.repo && cfg.tier_merge) for (const b of gitCache.branches) {
+    if (b.merged || !b.tier || b.tier.tier !== 'LOW' || b.tier.empty) continue
+    const r = runs.filter((x) => x.branch === b.name && x.state === 'done').pop()
+    if (!r || r.tests !== 'pass' || r.auto_merged || r.dirty) continue
+    const m = mergeIntoAuto((a, o) => git(info.repo, a, o), info.base, b.name, { name: cfg.git_name, email: cfg.git_email })
+    if (!m.ok) { r.auto_merge_failed = m.why; writeRun(r); continue }
+    r.auto_merged = m.sha; r.auto_merged_at = nowS(); writeRun(r)
+    for (const id of r.items || [r.item]) { const it = st.items[id]; if (it && it.status === 'review') { it.status = 'merged'; it.via = AUTO_BRANCH; it.since = nowS() } }
+    closed.push('branch ' + b.name + ' (LOW) merged into ' + AUTO_BRANCH)
+    if (cfg.tier_install && !r.install_tried) {
+      r.install_tried = nowS()
+      try {
+        const home = appHome()
+        addPolicy(policyFile(home), { kind: 'install', branch: b.name, team: SYSTEM_TEAM, by: 'heal (tier_install=on)', conditions: ['tests-green', 'backup-made'], expires: '1h', note: 'LOW tier auto-install', home: homedir(), appHome: home })
+        const x = spawnSync(process.execPath, [join(dirname(SELF), 'team.mjs'), 'install-dev', b.name, '--team', SYSTEM_TEAM], { cwd: info.repo, encoding: 'utf8', timeout: 600000, env: { ...process.env, CHATDECK_TEAM: SYSTEM_TEAM, HC_TERMINAL_ID: '' } })
+        r.install = x.status === 0 ? 'installed' : 'failed: ' + clip((x.stdout + x.stderr).trim().split('\n').pop() || '', 160)
+      } catch (e) { r.install = 'failed: ' + clip(String(e.message || e), 160) }
+      writeRun(r); closed.push('install of ' + b.name + ': ' + r.install)
+    }
+  }
+  // a landed branch whose items are all handled is deleted too (a squash-merged one is not "fully merged" to git, hence -D; the content is in base)
+  if (act && info.repo) for (const b of gitCache.branches) {
+    if (!b.merged) continue
+    const rs = runs.filter((r) => r.branch === b.name && r.state === 'done'); if (!rs.length) continue
+    const its = rs.flatMap((r) => (r.items || [r.item]).map((id) => st.items[id]).filter(Boolean))
+    if (!its.length || !its.every((it) => it.status === 'merged' || it.status === 'dismissed') || rs.some((r) => !r.closed || existsSync(r.wt || ''))) continue
+    if (git(info.repo, ['branch', '-D', b.name]).status === 0) { gitCache.t = 0; closed.push('branch ' + b.name + ' deleted (landed)') } // never a remote, never forced: a branch checked out somewhere is kept
   }
   const itemsArr = Object.entries(st.items).map(([id, it]) => ({ id, ...it }))
   const blockedRun = runs.find((r) => openRun(r) && r.blocked)
   const runsNow = running ? { name: running.key, branch: running.branch, started: running.started, blocked: Boolean(running.blocked) } : null
   const liveN = runs.filter(openRun).length
   const free = memFree()
-  const dec = decide(cfg, itemsArr, runs, { auto: cfg.auto, running: runsNow, live: liveN, free, baseOk: info.baseOk, repoOk: Boolean(info.repo), base: info.base, now }, false)
+  const dec = decide(cfg, itemsArr, runs, { covered, auto: cfg.auto, running: runsNow, live: liveN, free, baseOk: info.baseOk, repoOk: Boolean(info.repo), base: info.base, now }, false)
   let started = null, why = dec.why
-  if (act && dec.pick) {
+  if (act && start && dec.pick) {
     try {
       started = startRun(cfg, info, dec.batch, true)
       for (const b of dec.batch) bindRun(st, b.id, started)
@@ -429,8 +501,8 @@ export function cycle({ act = true, now = Date.now(), refresh = false } = {}) {
   // ---- what the card shows
   const bs = gitCache.branches.map((b) => {
     const r = runs.filter((x) => x.branch === b.name).pop()
-    const state = r && r.state === 'running' ? 'fixing' : b.ahead > 0 && !b.merged ? (r && r.tests === 'fail' ? 'tests failing' : 'review') : b.ahead === 0 && r && r.commits > 0 ? 'merged' : 'empty'
-    return { name: b.name, t: b.t, ahead: b.ahead, state, detail: (b.ahead ? b.ahead + ' commit' + (b.ahead > 1 ? 's' : '') + ' · ' : '') + (r && r.tests && r.tests !== 'n/a' ? 'tests ' + r.tests + ' · ' : '') + clip(b.subject, 60) }
+    const state = r && r.state === 'running' ? 'fixing' : !b.merged && b.ahead > 0 ? (r && r.tests === 'fail' ? 'tests failing' : r && r.auto_merged ? 'auto-merged' : 'review') : b.merged && r && r.commits > 0 ? 'merged' : 'empty'
+    return { name: b.name, t: b.t, ahead: b.ahead, state, tier: b.tier ? b.tier.tier : null, tier_why: b.tier ? b.tier.why : '', detail: (b.tier ? b.tier.tier + ' · ' : '') + (r && r.install ? r.install + ' · ' : '') + (b.ahead ? b.ahead + ' commit' + (b.ahead > 1 ? 's' : '') + ' · ' : '') + (r && r.tests && r.tests !== 'n/a' ? 'tests ' + r.tests + ' · ' : '') + clip(b.subject, 60) }
   }).filter((b) => b.state !== 'merged' && b.state !== 'empty').sort((a, b) => a.t - b.t)
   const awaiting = bs.filter((b) => b.state === 'review' || b.state === 'tests failing').length
   const openN = itemsArr.filter((i) => i.status === 'open').length
@@ -455,17 +527,17 @@ export function cycle({ act = true, now = Date.now(), refresh = false } = {}) {
     handled: itemsArr.filter((i) => ['merged', 'no-fix'].includes(i.status)).length, caught: rows.length, occurrences: total, caught_24h: ents.length, open: openN, review: awaiting, todo: openN + awaiting,
     failed_recent: Boolean(lastFailed && lastFailed.state === 'failed' && nowS(now) - (lastFailed.finished || lastFailed.started) < 86400),
     tests_failing: bs.filter((b) => b.state === 'tests failing').length,
-    chip: blockedRun ? 'needs you' : runsNow ? 'fixing now' : (openN + awaiting) + ' to review', last_line: lastLine, has_last: lastLine.length > 0,
+    chip: blockedRun ? 'needs you' : runsNow ? 'fixing now' : openN + awaiting === 0 ? 'all clear' : [openN ? openN + ' open' : '', awaiting ? awaiting + ' branch' + (awaiting === 1 ? '' : 'es') + ' to review' : ''].filter(Boolean).join(', '), last_line: lastLine, has_last: lastLine.length > 0,
     running: runsNow, busy: Boolean(runsNow), blocked: Boolean(blockedRun), live_sessions: liveN, has_note: note.length > 0, note,
     runs_24h: runs.filter((r) => now - r.started * 1000 < 86400e3 && r.auto !== false).length, max_per_day: cfg.max_per_day,
     base: info.base || 'none', repo: info.repo ? info.repo.replace(homedir(), '~') : 'not found',
     peak, hours: hours.map((n) => Math.round((100 * n) / scale)),
     kinds: [...kinds.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([name, n]) => ({ name, n, total })),
-    items: shown.slice(-8).map((i) => ({ title: (SHORT[i.kind] || i.kind) + ' ' + clip(i.key, 36), detail: '', tone: { open: 'warn', healing: 'ok', review: 'ok', 'no-fix': 'muted', 'gave-up': 'bad' }[i.status] || 'muted', value: (i.count > 1 ? i.count + 'x ' : '') + (i.status === 'review' ? 'branch ready' : i.status === 'healing' ? 'fixing' : i.status === 'no-fix' ? 'no change needed' : i.status === 'gave-up' ? 'needs you' : cfg.ignore_kinds.includes(i.kind) ? 'ignored' : 'open'), t: i.last })),
-    branches: bs.slice(-6).map((b) => ({ name: b.name.replace(/^heal\//, ''), detail: b.detail, value: b.state, tone: { review: 'warn', fixing: 'ok', 'tests failing': 'bad' }[b.state] || 'muted', t: b.t })),
+    items: (shown.length > 8 ? [{ title: '+' + (shown.length - 8) + ' more', detail: '', tone: 'muted', value: 'team heal status', t: shown[shown.length - 9].last }] : []).concat(shown.slice(-8).map((i) => ({ title: (SHORT[i.kind] || i.kind) + ' ' + clip(i.key, 36), detail: '', tone: { open: 'warn', healing: 'ok', review: 'ok', 'no-fix': 'muted', 'gave-up': 'bad' }[i.status] || 'muted', value: (i.count > 1 ? i.count + 'x ' : '') + (i.status === 'review' ? 'branch ready' : i.status === 'healing' ? 'fixing' : i.status === 'no-fix' ? 'no change needed' : i.status === 'gave-up' ? 'needs you' : cfg.ignore_kinds.includes(i.kind) ? 'ignored' : 'open'), t: i.last }))),
+    branches: bs.slice(-6).map((b) => ({ name: b.name.replace(/^heal\//, ''), tier: b.tier, why: b.tier_why, detail: b.detail, value: b.state, tone: { review: 'warn', fixing: 'ok', 'auto-merged': 'ok', 'tests failing': 'bad' }[b.state] || 'muted', t: b.t })),
   }
   if (act) writeJson(join(dir(), 'status.json'), out)
-  return { out, started, cfg, info, items: itemsArr, runs }
+  return { out, started, cfg, info, items: itemsArr, runs, closed }
 }
 
 // ---- commands
@@ -473,7 +545,7 @@ function say(x) { process.stdout.write((typeof x === 'string' ? x : JSON.stringi
 function human(r) {
   const o = r.out
   const lines = [
-    o.caught + ' caught (' + o.occurrences + ' sightings, ' + o.caught_24h + ' in 24 h) · ' + o.open + ' open · ' + o.review + ' branch' + (o.review === 1 ? '' : 'es') + ' to review · ' + o.mode,
+    o.caught + ' caught (' + o.occurrences + ' sightings, ' + o.caught_24h + ' in 24 h) · ' + o.open + ' open items · ' + o.review + ' branch' + (o.review === 1 ? '' : 'es') + ' to review · ' + o.mode,
     o.note ? o.note : '',
     'Repository ' + o.repo + ', fixes start from ' + o.base,
   ]
@@ -521,7 +593,7 @@ async function main(argv) {
   if (cmd === 'now') {
     const c = cycle({ act: false, refresh: true }), st = loadState(); syncItems(st, summarize(logEntries()), c.cfg)
     const text = rest.join(' '), items = c.items.filter((i) => !text || i.id.toLowerCase().includes(text.toLowerCase()))
-    const d = decide(c.cfg, items, c.runs, { auto: true, running: c.out.running, live: c.out.live_sessions, free: null, baseOk: c.info.baseOk, repoOk: Boolean(c.info.repo), base: c.info.base, now: Date.now() }, true)
+    const d = decide(c.cfg, items, c.runs, { branches: gitCache.branches, auto: true, running: c.out.running, live: c.out.live_sessions, free: null, baseOk: c.info.baseOk, repoOk: Boolean(c.info.repo), base: c.info.base, now: Date.now() }, true)
     if (!d.pick) { say(d.why); process.exitCode = 1; return }
     try {
       const run = startRun(c.cfg, c.info, d.batch, false)
@@ -535,6 +607,9 @@ async function main(argv) {
     if (!r || !existsSync(r.wt || '')) { say('No finished fix with a worktree' + (text ? ' matches ' + text : '') + '.'); process.exitCode = 1; return }
     Object.assign(r, runTests(r.wt)); writeRun(r); say(r.branch + ': tests ' + r.tests + (r.failed.length ? ' (' + r.failed.join(', ') + ')' : '') + '.'); return
   }
+  if (cmd === 'doctor' || cmd === 'reconcile') { // what every cycle does, now, without starting a fix: close handled items and landed branches
+    const c = cycle({ act: true, start: false, refresh: true }); say(c.closed.length ? 'Closed:\n' + c.closed.map((x) => '  ' + x).join('\n') : 'Nothing to close.'); return
+  }
   if (cmd === 'clean') {
     const c = cycle({ act: false, refresh: true }); let n = 0
     for (const r of c.runs) {
@@ -544,6 +619,6 @@ async function main(argv) {
     }
     say('Removed ' + n + ' worktree' + (n === 1 ? '' : 's') + '.'); return
   }
-  say('heal.mjs daemon | status [--json] | now [text] | pause | resume | dismiss <text>|--all | reopen <text> | set key=value | clean'); process.exitCode = 1
+  say('heal.mjs daemon | status [--json] | now [text] | pause | resume | dismiss <text>|--all | reopen <text> | set key=value | doctor | clean'); process.exitCode = 1
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2))

@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync, rmSync
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const sandbox = mkdtempSync(join(tmpdir(), 'chatdeck-heal-test-'))
@@ -141,8 +141,9 @@ await t('a change asked for during review is tested again when the session goes 
 await t('closing the session keeps the branch; merging or deleting the branch stops the session and removes the worktree', () => {
   const r = lastRun(); setSt(r, { live: false, status: null }); cyc(); assert.equal(lastRun().closed, true); assert.ok(existsSync(r.wt)); assert.deepEqual(fake.stopped, [])
   setSt(r, { live: true, status: 'idle' }); const run = lastRun(); run.closed = false; writeFileSync(join(process.env.CHATDECK_HEAL_DIR, 'runs', run.id + '.json'), JSON.stringify(run)) // reopened by hand
-  spawnSync('git', ['-C', repo, 'worktree', 'remove', '--force', r.wt]); sh(repo, 'git', 'branch', '-D', r.branch)
+  sh(repo, 'git', 'merge', '--squash', r.branch); sh(repo, 'git', ...G, 'commit', '-qm', 'Squash merge (#1)') // landed as a squash: not an ancestor of base, but base holds all of its changes
   cyc(); assert.equal(stateOf()['tool-unknown|NewTool'].status, 'merged'); assert.deepEqual(fake.stopped, [r.address]); assert.equal(lastRun().closed, true)
+  cyc(); assert.ok(!existsSync(r.wt), 'worktree removed'); assert.equal(spawnSync('git', ['-C', repo, 'rev-parse', '-q', '--verify', 'refs/heads/' + r.branch]).status, 1, 'landed branch deleted')
 })
 await t('a second item waits behind the daily limit, with the reason on the card', () => {
   putCfg({ max_per_day: 1 }); catchOne('tool-unknown', 'Second'); const c = cyc(); assert.equal(c.started, null); assert.match(c.out.note, /Daily limit/); assert.equal(c.out.runs_24h, 1) // (the limit stays at 1 for the next test)
@@ -165,6 +166,7 @@ await t('a turn that ends with no commit and no summary is a failed attempt, not
 })
 await t('a batch is one session, one branch and one prompt for every item; its outcome applies to all of them', async () => {
   reset(); putCfg(); for (const k of ['RecA', 'RecB', 'RecC']) catchOne('transcript-record', k); catchOne('tool-unknown', 'OtherKind')
+  { const f = U.logFile(); writeFileSync(f, readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => { const e = JSON.parse(l); if (e.kind === 'tool-unknown') e.t = new Date(Date.now() - 3600e3).toISOString(); return JSON.stringify(e) }).join('\n') + '\n') } // items tie on the second and rank by recency: the other kind is an hour older, so the three records are always the pick
   const c = cyc(); assert.ok(c.started); assert.equal(fake.started.length, 1, 'one session, not one per item')
   const r = lastRun(), m = fake.started[0]
   assert.equal(r.items.length, 3); assert.equal(r.kind, 'transcript-record'); assert.equal(r.key, '3 transcript-record items'); assert.match(r.branch, /^heal\/transcript-record-x3-/)
@@ -246,13 +248,88 @@ await t('the manifest is valid and the card shows the numbers, items and branche
   assert.equal(K.validateManifest(m).ok, true, JSON.stringify(K.validateManifest(m).errors))
   reset(); putCfg(); catchOne(); catchOne('agent-status', 'weird'); cyc(); const r = lastRun(); cyc(); commit(r, 'h.txt'); setSt(r, { live: true, status: 'idle' }); cyc(); await waitFor(() => lastRun().verified)
   const c = cyc(), v = K.view(m, c.out, c.out.at)
-  assert.equal(v.state, 'warn'); assert.match(v.chip.value, /^\d+ to review$/); assert.equal(v.chip.label, 'Self-heal')
+  assert.equal(v.state, 'warn'); assert.match(v.chip.value, /^(\d+ open, )?\d+ branch(es)? to review$|^\d+ open$/); assert.equal(v.chip.label, 'Self-heal')
   const ev = v.sections.filter((s) => s.type === 'events'); assert.ok(ev[0].rows.length >= 1); assert.equal(ev[1].rows[0].value, 'review')
   assert.match(v.sections[0].caption, /caught, \d+ open/); assert.ok(v.actions.some((a) => a.label === 'Pause auto-heal'))
+})
+await t('items the code already handles close by themselves; seen again afterwards they stay open; the shared lists match the code', async () => {
+  const src = readFileSync(join(process.cwd(), 'mods/chatdeck/bin/transcript.mjs'), 'utf8'), K2 = await import(pathToFileURL(join(process.cwd(), 'mods/chatdeck/bin/known.mjs')).href)
+  const body = src.slice(src.indexOf('function describe'), src.indexOf('function describe') + 6000)
+  for (const m of body.matchAll(/case '([^']+)':/g)) assert.ok(K2.KNOWN_TOOLS.has(m[1]), 'known tool ' + m[1])
+  reset(); putCfg({ auto: false }); catchOne('transcript-record', 'pr-link'); catchOne('transcript-record', 'brand-new-thing'); catchOne('tool-unknown', 'Read')
+  const c = cyc(); const s = stateOf()
+  assert.equal(s['transcript-record|pr-link'].status, 'merged'); assert.match(s['transcript-record|pr-link'].note, /^handled in \d/); assert.equal(s['transcript-record|brand-new-thing'].status, 'open')
+  assert.ok(c.closed.some((x) => /pr-link: handled in/.test(x)))
+  assert.equal(cyc().closed.length, 0, 'nothing to close the second time')
+  { const file = join(process.env.CHATDECK_HEAL_DIR, 'state.json'), st = JSON.parse(readFileSync(file, 'utf8')), it = st.items['transcript-record|pr-link']; it.since = 1; it.autoAt = 1; writeFileSync(file, JSON.stringify(st)) } // as if it was handled long ago and the log shows a sighting since
+  cyc(); assert.equal(stateOf()['transcript-record|pr-link'].status, 'open', 'a later sighting reopens it')
+  cyc(); assert.equal(stateOf()['transcript-record|pr-link'].status, 'open', 'and it stays open')
+})
+await t('the card says open items and branches apart, and shows +N more instead of cutting the list', () => {
+  reset(); putCfg({ auto: false }); for (let i = 0; i < 11; i++) catchOne('agent-status', 'w' + i)
+  const c = cyc(); assert.equal(c.out.chip, '11 open'); assert.equal(c.out.items.length, 9); assert.equal(c.out.items[0].title, '+3 more')
+  const d = spawnSync(process.execPath, [join(process.cwd(), 'mods/chatdeck/bin/heal.mjs'), 'doctor'], { encoding: 'utf8', env: process.env }); assert.match(d.stdout, /Nothing to close/)
+})
+await t('an item that a running or waiting run already covers is not fixed twice', async () => {
+  reset(); putCfg({ max_per_day: 5, max_live: 5 }); catchOne('transcript-record', 'dup-thing'); cyc(); assert.equal(fake.started.length, 1)
+  const r = lastRun(), wipe = () => rmSync(join(process.env.CHATDECK_HEAL_DIR, 'state.json'), { force: true }) // the item is forgotten (state lost) and comes back as open
+  wipe(); let c = cyc(); assert.equal(fake.started.length, 1, 'no second session while the first is fixing it'); assert.equal(stateOf()['transcript-record|dup-thing'].status, 'healing'); assert.equal(stateOf()['transcript-record|dup-thing'].branch, r.branch)
+  cyc(); commit(r, 'dup.txt'); setSt(r, { live: true, status: 'idle' }); cyc(); await waitFor(() => lastRun().verified); cyc()
+  wipe(); c = cyc(); assert.equal(fake.started.length, 1, 'nor while its branch waits for review'); assert.equal(stateOf()['transcript-record|dup-thing'].status, 'review')
+  assert.ok(c.closed.some((x) => /already covered by/.test(x)))
+  const d = H.decide(c.cfg, [{ id: 'transcript-record|dup-thing', kind: 'transcript-record', key: 'dup-thing', count: 1, last: 1, status: 'open', attempts: 0 }], c.runs, { branches: [{ name: r.branch, merged: false }], auto: true, running: null, free: null, baseOk: true, repoOk: true, base: 'x', now: Date.now() }, true)
+  assert.equal(d.pick, null, 'heal now skips it as well'); wipe(); cyc()
 })
 await t('status.json is owner-only and the heartbeat is current', () => {
   const f = join(process.env.CHATDECK_HEAL_DIR, 'status.json'), s = JSON.parse(readFileSync(f, 'utf8'))
   assert.ok(Math.abs(s.at - Date.now() / 1000) < 60)
+})
+
+// ---- risk tiers: a LOW branch (only names added to known.mjs, with a test and a changelog line) whose tests pass goes into the local heal/auto
+const grow = (r, f, text) => writeFileSync(join(r.wt, f), readFileSync(join(r.wt, f), 'utf8') + text)
+const lowFix = async (names, extra = () => {}) => {
+  reset(); putCfg(); catchOne(); const r = cyc().started; cyc()
+  writeFileSync(join(r.wt, 'mods', 'chatdeck', 'bin', 'known.mjs'), "export const KNOWN_TOOLS = new Set([" + names.map((x) => "'" + x + "'").join(', ') + "])\n")
+  grow(r, 'scripts/test-ok.mjs', '// covers it\n'); grow(r, 'CHANGELOG.md', '- handled\n'); extra(r)
+  sh(r.wt, 'git', 'add', '-A'); sh(r.wt, 'git', ...G, 'commit', '-qm', 'Handle it'); setSt(r, { live: true, status: 'idle' }); cyc(); await waitFor(() => lastRun().verified)
+  return r
+}
+writeFileSync(join(repo, 'mods', 'chatdeck', 'bin', 'known.mjs'), "export const KNOWN_TOOLS = new Set(['Read'])\n"); sh(repo, 'git', 'add', '.'); sh(repo, 'git', ...G, 'commit', '-qm', 'known')
+await t('LOW tier: tests pass, the branch goes into the local heal/auto, its item is handled, nothing else moves (not the checkout, not main)', async () => {
+  const headBefore = sh(repo, 'git', 'rev-parse', 'HEAD'), branchBefore = sh(repo, 'git', 'rev-parse', '--abbrev-ref', 'HEAD')
+  const r = await lowFix(['Read', 'NewTool']); const c = cyc()
+  assert.equal(lastRun().tests, 'pass'); assert.ok(lastRun().auto_merged, 'merged: ' + JSON.stringify(c.out.branches))
+  assert.match(sh(repo, 'git', 'show', 'heal/auto:mods/chatdeck/bin/known.mjs'), /NewTool/)
+  assert.equal(sh(repo, 'git', 'rev-parse', 'HEAD'), headBefore); assert.equal(sh(repo, 'git', 'rev-parse', '--abbrev-ref', 'HEAD'), branchBefore); assert.equal(sh(repo, 'git', 'remote'), '')
+  assert.equal(stateOf()['tool-unknown|NewTool'].status, 'merged'); assert.equal(stateOf()['tool-unknown|NewTool'].via, 'heal/auto')
+  const b = c.out.branches.find((x) => x.name === r.branch.replace(/^heal\//, '')); assert.equal(b.tier, 'LOW'); assert.equal(b.value, 'auto-merged'); assert.match(b.detail, /^LOW/)
+  assert.equal(c.out.review, 0, 'nothing waits for review'); assert.ok(!c.out.branches.some((x) => x.name === 'auto'), 'heal/auto is not a fix branch')
+  assert.equal(lastRun().install, undefined, 'tier_install is off by default: nothing was installed')
+  const n = fake.started.length; catchOne(); cyc(); cyc(); assert.equal(fake.started.length, n, 'the same thing met again before heal/auto lands does not start a second fix'); assert.notEqual(stateOf()['tool-unknown|NewTool'].status, 'healing')
+})
+await t('a MEDIUM branch (names removed, or other code changed) stays for review and is not merged', async () => {
+  const r = await lowFix(['NewTool']); const c = cyc()
+  assert.equal(lastRun().auto_merged, undefined); assert.equal(stateOf()['tool-unknown|NewTool'].status, 'review')
+  const b = c.out.branches.find((x) => x.name === r.branch.replace(/^heal\//, '')); assert.equal(b.tier, 'MEDIUM'); assert.equal(b.value, 'review')
+  const r2 = await lowFix(['Read', 'NewTool'], (x) => writeFileSync(join(x.wt, 'mods', 'chatdeck', 'bin', 'other.mjs'), 'export const o = 1\n')); const c2 = cyc()
+  assert.equal(lastRun().auto_merged, undefined); assert.equal(c2.out.branches.find((x) => x.name === r2.branch.replace(/^heal\//, '')).tier, 'MEDIUM')
+})
+await t('tier_merge off keeps a LOW branch for review; a failing test is never merged', async () => {
+  reset(); putCfg({ tier_merge: false }); catchOne(); let r = cyc().started; cyc()
+  writeFileSync(join(r.wt, 'mods', 'chatdeck', 'bin', 'known.mjs'), "export const KNOWN_TOOLS = new Set(['Read', 'NewTool'])\n"); grow(r, 'scripts/test-ok.mjs', '// c\n'); grow(r, 'CHANGELOG.md', '- h\n')
+  sh(r.wt, 'git', 'add', '-A'); sh(r.wt, 'git', ...G, 'commit', '-qm', 'x'); setSt(r, { live: true, status: 'idle' }); cyc(); await waitFor(() => lastRun().verified); cyc()
+  assert.equal(lastRun().auto_merged, undefined); assert.equal(stateOf()['tool-unknown|NewTool'].status, 'review')
+  reset(); putCfg(); catchOne(); r = cyc().started; cyc()
+  writeFileSync(join(r.wt, 'mods', 'chatdeck', 'bin', 'known.mjs'), "export const KNOWN_TOOLS = new Set(['Read', 'NewTool'])\n"); grow(r, 'scripts/test-ok.mjs', '// c\n'); writeFileSync(join(r.wt, 'scripts', 'test-bad.mjs'), 'process.exit(1)\n'); grow(r, 'CHANGELOG.md', '- h\n')
+  sh(r.wt, 'git', 'add', '-A'); sh(r.wt, 'git', ...G, 'commit', '-qm', 'x'); setSt(r, { live: true, status: 'idle' }); cyc(); await waitFor(() => lastRun().verified); cyc()
+  assert.equal(lastRun().tests, 'fail'); assert.equal(lastRun().auto_merged, undefined)
+})
+await t('tier_install on: a merged LOW branch is also put through team install-dev (here in the sandbox app home, never the real one)', async () => {
+  reset(); putCfg({ tier_install: true }); catchOne(); const r = cyc().started; cyc()
+  writeFileSync(join(r.wt, 'mods', 'chatdeck', 'bin', 'known.mjs'), "export const KNOWN_TOOLS = new Set(['Read', 'NewTool'])\n"); grow(r, 'scripts/test-ok.mjs', '// c\n'); grow(r, 'CHANGELOG.md', '- h\n')
+  sh(r.wt, 'git', 'add', '-A'); sh(r.wt, 'git', ...G, 'commit', '-qm', 'x'); setSt(r, { live: true, status: 'idle' }); cyc(); await waitFor(() => lastRun().verified); cyc()
+  assert.ok(lastRun().auto_merged); assert.ok(lastRun().install_tried, 'it tried'); assert.match(String(lastRun().install), /^(installed|failed)/); assert.doesNotMatch(String(lastRun().install), /permission/i, 'the policy covers the install-dev it spawns: ' + lastRun().install)
+  const pol = JSON.parse(readFileSync(join(home, 'chatdeck-data', 'policy.json'), 'utf8')); assert.ok(pol.some((p) => p.kind === 'install' && p.scope.branch === r.branch && p.scope.team === 'chatdeck'), 'a narrow, expiring policy for just this branch')
 })
 
 rmSync(sandbox, { recursive: true, force: true })

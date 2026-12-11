@@ -296,6 +296,8 @@ export class Coord extends View {
       for (const q of this.questions) box.child(v_flex().gap(8).p(12).rounded(10).border(1).border_color(t.border).bg(t.background)
         .child(h_flex().gap(8).items_center().child(div().font_family(mono).text_size(11).text_color(t.accent).child(q.id)).child(div().text_size(11).text_color(t.dim).child("from " + (q.from || "lead") + (q.at ? " · " + hhmm(q.at) : ""))))
         .child(div().text_size(13.5).line_height(1.5).text_color(t.foreground).child(q.q))
+        // What silence means: a reversible question goes ahead with the recommended choice at its deadline; an irreversible one waits.
+        .when(Boolean(q.default || q.deadline), (e) => e.child(div().text_size(11.5).line_height(1.4).text_color(t.dim).child((q.default ? "Recommended: " + q.default + " · " : "") + (q.reversible === true ? "can be undone · if you do not answer, " + q.default + " goes ahead" + (q.deadline ? " at " + hhmm(q.deadline) : "") : "cannot be undone · nothing happens until you answer" + (q.deadline ? " (needed by " + hhmm(q.deadline) + ")" : "")))))
         .when((q.options || []).length > 0, (e) => e.child(h_flex().flex_wrap().gap(6).children(q.options.map((o, i) => btn(t, "qo-" + q.id + "-" + i, o, (_e, cx) => this.answerQ(q.id, o, cx))))))
         // One answer box, shared: it opens under the question you're writing to.
         .child(this.answering === q.id

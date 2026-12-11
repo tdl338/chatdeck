@@ -4,46 +4,9 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { props, closeOverlay, run, theme, agents, hc, checking, setShared, exec, appHome } from "herdr";
-import { rawDialog } from "./dialog.mjs"; // a copy of chatdeck/bin/dialog.mjs (a mod cannot import from another): what the terminal shows, when the prompt below can't be read
+import { rawDialog, parseDialog } from "./dialog.mjs"; // a copy of chatdeck/bin/dialog.mjs (a mod cannot import from another): what the terminal shows, when the prompt below can't be read
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
-
-function parseDialog(text) {
-  const lines = (text || "").split("\n").map((l) => l.replace(/[│╭╮╰╯]/g, " ").replace(/\s+$/, ""));
-  const isSep = (l) => /^\s*[─━]{3,}\s*$/.test(l);
-  const num = (l) => /^\s*(?:[❯›]\s*)?(\d)\.\s+(.+?)\s*$/.exec(l);
-  // Only the menu with the selector (❯) counts, read from the bottom of the screen: numbered text in the
-  // agent's reply above it is never taken for choices.
-  let sel = -1;
-  for (let i = lines.length - 1; i >= 0; i--) if (/^\s*[❯›]\s*\S/.test(lines[i]) && !/^\s*[❯›]\s*$/.test(lines[i])) { sel = i; break; }
-  if (sel < 0) return null;
-  const opts = [];
-  let first = sel;
-  const m0 = num(lines[sel]);
-  if (m0) {
-    // The numbered block around the selector: consecutive numbers, allowing descriptions and separators between them.
-    const found = new Map([[sel, m0]]);
-    let want = Number(m0[1]) - 1, gap = 0;
-    for (let i = sel - 1; i >= 0 && want >= 1 && gap <= 3; i--) { const m = num(lines[i]); if (m && Number(m[1]) === want) { found.set(i, m); want--; gap = 0; first = i; } else if (m) break; else gap++; }
-    want = Number(m0[1]) + 1; gap = 0;
-    for (let i = sel + 1; i < lines.length && gap <= 3; i++) { const m = num(lines[i]); if (m && Number(m[1]) === want) { found.set(i, m); want++; gap = 0; } else if (m) break; else if (/^(Enter to|Esc to)/.test(lines[i].trim())) break; else gap++; }
-    [...found.keys()].sort((a, b) => a - b).forEach((i) => { const m = found.get(i); opts.push({ key: m[1], label: m[2].trim(), selected: i === sel }); });
-  } else {
-    // A plain list (one line marked ❯, its neighbours indented the same): answer by moving the marker.
-    const indent = lines[sel].search(/[❯›]/);
-    const same = (l) => l.trim() && !isSep(l) && l.search(/\S/) >= indent && l.search(/\S/) <= indent + 2;
-    let a = sel, b = sel;
-    while (a > 0 && same(lines[a - 1])) a--;
-    while (b < lines.length - 1 && same(lines[b + 1])) b++;
-    first = a;
-    for (let i = a; i <= b; i++) opts.push({ key: null, steps: i - sel, label: lines[i].replace(/^\s*[❯›]?\s*/, "").trim(), selected: i === sel });
-  }
-  if (opts.length < 2) return null;
-  const before = lines.slice(Math.max(0, first - 12), first).map((l) => l.trim().replace(/^[☐☒✔✓□■●◯○•·]\s*/, ""))
-    .filter((l) => l && !isSep(l) && !/^(Enter to|Esc to|Tab to|←|→)/.test(l) && !/^[✻✽✶✳✢*·⏺◐◓◑◒]?\s*(Working|Thinking|Brewing|Churning|Crunching|Pondering)\b/i.test(l) && !/\(\d+s\b|· \d+s/.test(l));
-  const q = [...before].reverse().find((l) => /\?\s*$/.test(l));
-  return { question: q ?? before.slice(-2).join(" "), options: opts.slice(0, 6) };
-}
 
 export default class ChatdeckToast extends View {
   init(_p, cx) {

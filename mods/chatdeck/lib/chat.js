@@ -3,8 +3,10 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, TextareaState, Textarea, ScrollHandle, TextView } from "gpui-base";
 import { theme, props, agents, spaces, terminals, hc, run, checking, pickFiles, window, notify, settings, closeOverlay, watchFolder } from "herdr";
-import { sendMessage, sendingOf, isPast, pastOf, resumePast, parseSuggestion, parseActivity, parseRelay } from "./common.js";
-import { S, setS, patchS, currentAddress, convos, isCoord, viewOf, transcriptPath, transcript, bridge, verdicts, send, keysTo, interrupt, screen, parseDialog, rawDialog, recordDialogMiss, noteStatus, answerDialog, setView, openConvo,
+import { loadCmds, cmdMenu, cmdRows, cmdModalView } from "./cmds.js";
+import { filterCmds, merge as mergeCmds } from "../bin/commands.mjs";
+import { sendMessage, sendingOf, lastSentOf, overlaps, isPast, pastOf, resumePast, parseSuggestion, parseActivity, parseRelay } from "./common.js";
+import { S, setS, patchS, currentAddress, convos, isCoord, viewOf, transcriptPath, transcript, bridge, verdicts, send, keysTo, interrupt, screen, parseDialog, rawDialog, recordDialogMiss, noteStatus, answerDialog, noteDialog, resolvedElsewhere, setView, openConvo,
   statusColor, statusWord, btn, iconBtn, ICON, effortName, mono, hhmm, isClaudeTerm, nameOf, digestFloats, dot, onScreen } from "./common.js";
 
 // Markdown drops anything shaped like an HTML tag, so placeholders such as "<answer>" or "<title>" in agents' and team
@@ -54,6 +56,8 @@ export class Chat extends View {
     this.rewindFor = null;
     this.rewindMode = "both";
     this.notice = null;
+    this.cmds = null; this.cmdMenu = false; this.cmdModal = null; // chat commands (lib/cmds.js), read once here
+    if (!checking() && this.p.part !== "digest") loadCmds(this, cx);
     this.chips = [];
     this.hover = null;
     this.scroll = ScrollHandle.new();
@@ -193,9 +197,10 @@ export class Chat extends View {
         // A prompt the parser can't read still shows the terminal's text (never just "waiting for you"), and is saved once for fixing the parser.
         if (!d) { d = rawDialog(text); const k = addr + ":" + (d ? d.question : ""); if (d && this.missKey !== k) { this.missKey = k; recordDialogMiss(addr, text, d.question); } }
         this.readingScreen = false;
+        noteDialog(addr, d);
         if (addr === this.addr && JSON.stringify(d) !== JSON.stringify(this.dialog)) { this.dialog = d; cx.notify(); }
       });
-    } else if (st !== "blocked" && this.dialog) { this.dialog = null; cx.notify(); }
+    } else if (st !== "blocked") { resolvedElsewhere(addr); if (this.dialog) { this.dialog = null; cx.notify(); } }
   }
 
   load(cx, addr) {
@@ -309,7 +314,7 @@ export class Chat extends View {
     if (op === "now") {
       const [item] = q.splice(i, 1);
       const st = this.status();
-      sendMessage(this.addr, item.text, { id: item.id, force: true, interrupt: st === "working" });
+      sendMessage(this.addr, item.text, { id: item.id, force: true, interrupt: st === "working", typed: item.typed, retry: item.typed }); // typed: already in the terminal, only Enter is needed
     }
     patchS("queue", this.addr, q.length ? q : undefined);
     cx.notify();
@@ -539,20 +544,31 @@ export class Chat extends View {
       .child(h_flex().gap(8).justify_end().child(btn(t, "rw-cancel", "Cancel", (_e, cx) => { this.rewindFor = null; cx.notify(); })).child(btn(t, "rw-go", "Rewind", (_e, cx) => this.rewind(r.item, this.rewindMode, null, cx), "primary")));
   }
 
+  // An answer button of the approval card: as wide as the card and its label wraps (a long "Yes, and don't ask again for ..." never runs past the edge).
+  dialogOpt(t, id, label, onClick, amber) {
+    return div().id(id).w_full().min_w_0().min_h(30).px(11).py(6).rounded(7).flex().items_center().text_size(12.5).line_height(1.35).cursor_pointer()
+      .when(amber, (e) => e.bg(t.blocked).text_color("#1a1205").font_semibold())
+      .when(!amber, (e) => e.border(1).border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover)))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); })
+      .child(div().min_w_0().child(label));
+  }
   dialogCard(t) {
     const d = this.dialog;
-    return v_flex().p(14).gap(10).rounded(12).border(1).border_color(t.blocked).bg(t.blocked + "14")
+    return v_flex().w_full().min_w_0().p(14).gap(10).rounded(12).border(1).border_color(t.blocked).bg(t.blocked + "14")
       .child(h_flex().gap(8).items_center().child(div().size(9).rounded_full().bg(t.blocked)).child(div().text_size(13.5).font_semibold().text_color(t.blocked).child("The agent needs you")))
-      .when(Boolean(d.question), (e) => e.child(div().text_size(13).line_height(1.5).text_color(t.foreground).child(d.question)))
+      .when(Boolean(d.question), (e) => e.child(div().min_w_0().text_size(13).line_height(1.5).text_color(t.foreground).child(d.question)))
       // What it asks about: the command, file or tool, as the terminal shows it above the question.
-      .when(Boolean(d.context), (e) => e.child(v_flex().id("dlg-ctx").max_h(260).overflow_y_scroll().py(8).px(10).rounded(8).border(1).border_color(t.border).bg(t.background)
+      .when(Boolean(d.context), (e) => e.child(v_flex().id("dlg-ctx").w_full().min_w_0().max_h(260).overflow_y_scroll().py(8).px(10).rounded(8).border(1).border_color(t.border).bg(t.background)
         .font_family(mono).text_size(12).line_height(1.5).text_color(t.muted)
-        .children(String(d.context).split("\n").map((l) => div().min_h(18).child(l || " ")))))
+        .children(String(d.context).split("\n").map((l) => div().flex_none().min_h(18).child(l || " ")))))
       .when(Boolean(d.raw), (e) => e.child(div().text_size(11.5).text_color(t.dim).child("Chatdeck couldn't read this prompt, so this is the terminal's text.")))
-      .child(h_flex().flex_wrap().gap(8).children(d.raw ? [
-        btn(t, "dlg-term", "Open terminal", () => setView(this.addr, "terminal"), "amber"),
-        btn(t, "dlg-enter", "Enter", () => keysTo(this.addr, "enter")),
-        btn(t, "dlg-esc", "Esc", () => keysTo(this.addr, "esc"))] : d.options.map((o, i) => btn(t, "dlg-" + (o.key ?? "s" + o.steps), o.label, (_e, cx) => { answerDialog(this.addr, o); this.dialog = null; cx.notify(); }, i === 0 ? "amber" : "plain"))));
+      .child(d.raw
+        ? h_flex().flex_wrap().gap(8).children([
+          btn(t, "dlg-term", "Open terminal", () => setView(this.addr, "terminal"), "amber"),
+          btn(t, "dlg-enter", "Enter", () => keysTo(this.addr, "enter")),
+          btn(t, "dlg-esc", "Esc", () => keysTo(this.addr, "esc"))])
+        : v_flex().w_full().min_w_0().gap(6).children(d.options.map((o, i) => this.dialogOpt(t, "dlg-" + (o.key ?? "s" + o.steps), o.label, (_e, cx) => { answerDialog(this.addr, o); this.dialog = null; cx.notify(); }, i === 0))));
   }
 
   digestCard(t) {
@@ -590,7 +606,7 @@ export class Chat extends View {
           .when(needs.length > 0, (x) => x.child(btn(t, "dg-next", "Answer it", (_e, cx) => { if (fl) { setS("digest", { ...dg, mode: "big" }); return; } this.stick = true; this.toBottom = 3; cx.notify(); })))))
       .when(big, (e) => e
         .when(needs.length > 0, (x) => x.child(div().text_size(11).text_color(t.blocked).child("NEEDS YOU")).children(needs.map((n) => div().text_size(13).text_color(t.foreground).child(n.text)))
-          .when(Boolean(this.dialog), (y) => y.child(h_flex().flex_wrap().gap(6).children(this.dialog.options.slice(0, 3).map((o, i) => btn(t, "dgo-" + (o.key ?? "s" + o.steps), o.label, () => answerDialog(this.addr, o), i === 0 ? "amber" : "plain"))))))
+          .when(Boolean(this.dialog), (y) => y.child(v_flex().w_full().min_w_0().gap(6).children(this.dialog.options.slice(0, 3).map((o, i) => this.dialogOpt(t, "dgo-" + (o.key ?? "s" + o.steps), o.label, () => answerDialog(this.addr, o), i === 0))))))
         .when(done.length > 0, (x) => x.child(div().text_size(11).text_color(t.done).child("FINISHED")).children(done.map((s) => div().text_size(13).text_color(t.foreground).child(s))))
         .when(prog.length > 0, (x) => x.child(div().text_size(11).text_color(t.working).child("IN PROGRESS")).children(prog.map((s) => div().text_size(13).text_color(t.foreground).child(s))))
         .child(div().text_size(11).text_color(t.dim).child("LAST REPLY")).child(div().text_size(12.5).line_height(1.45).text_color(t.muted).child(last)));
@@ -605,9 +621,12 @@ export class Chat extends View {
     const val = this.input.value();
     const sug = !val && this.suggest && this.suggest.length < 400 ? this.suggest : null;
     const slash = val.startsWith("/") && !val.includes(" ") ? SLASH.filter(([c]) => c.startsWith(val)) : [];
+    const ours = val.startsWith("/cd") && !val.includes(" ") ? filterCmds(this.cmds || mergeCmds([]), val) : []; // our own: /cd-<id>, never Claude Code's
     const st = this.status();
     const busy = st === "working" || st === "blocked";
     return v_flex().relative().w_full()
+      .when(ours.length > 0, (e) => e.child(v_flex().id("cd-slash").absolute().left(0).bottom(64).w(420).max_h(300).overflow_y_scroll().p(6).rounded(12).border(1).border_color(t.border).bg(t.popover ?? t.surface).shadow_lg().children(cmdRows(t, this, ours))))
+      .when(this.cmdMenu, (e) => e.child(cmdMenu(t, this)))
       .when(slash.length > 0, (e) => e.child(v_flex().absolute().left(0).bottom(64).w(380).p(6).rounded(12).border(1).border_color(t.border).bg(t.popover ?? t.surface).shadow_lg()
         .children(slash.map(([c, d]) => h_flex().id("sl-" + c).py(8).px(10).gap(12).rounded(8).cursor_pointer().hover((h) => h.bg(t.hover))
           .on_click((_e, cx) => { this.input.set_value(c + " "); this.input.focus(); cx.notify(); })
@@ -616,7 +635,8 @@ export class Chat extends View {
       .when(Boolean(sug), (e) => e.child(h_flex().w_full().pb(8).gap(6).items_center()
         .child(h_flex().id("sug").flex_shrink_1().min_w(0).h(28).pl(10).pr(4).gap(8).items_center().rounded(14).border(1).border_color(t.border).bg(t.surface).cursor_pointer()
           .hover((h) => h.bg(t.hover)).tooltip("Claude Code's suggestion: click to send it (Tab in the empty box puts it there to edit)")
-          .on_click((_e, cx) => { this.suggest = null; sendMessage(this.addr, sug); this.stick = true; this.toBottom = 3; cx.notify(); })
+          .on_click((_e, cx) => { this.suggest = null; const ls = lastSentOf(this.addr); if (ls && Date.now() - ls.at < 600000 && overlaps(sug, ls.text)) sendMessage(this.addr, ls.text, { force: true, typed: true, retry: true }); else sendMessage(this.addr, sug); // what we sent is still typed there: Enter only, never the text again
+           this.stick = true; this.toBottom = 3; cx.notify(); })
           .child(div().flex_none().text_size(11).text_color(t.dim).child("Suggested"))
           .child(div().flex_shrink_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(sug))
           .child(div().flex_none().size(22).flex().items_center().justify_center().text_color(t.muted).child(svg(ICON("send")).size(12))))))
@@ -626,6 +646,7 @@ export class Chat extends View {
         .when(this.chips.length > 0, (e) => e.child(h_flex().flex_wrap().gap(6).children(this.chips.map((c) => h_flex().id("chip-" + c).h(24).px(8).gap(6).items_center().rounded(6).bg(t.raised).font_family(mono).text_size(12).text_color(t.muted)
           .child(c.replace(/\\/g, "/").split("/").pop()).child(div().id("chipx-" + c).text_color(t.dim).cursor_pointer().on_click((_e, cx) => { this.chips = this.chips.filter((x) => x !== c); cx.notify(); }).child("✕"))))))
         .child(h_flex().gap(8).items_end()
+          .child(iconBtn(t, "cmds", ICON("terminal"), "Commands", (_e, cx) => { this.cmdMenu = !this.cmdMenu; if (this.cmdMenu && !this.cmds) loadCmds(this, cx); cx.notify(); }))
           .child(iconBtn(t, "attach", ICON("attach"), "Attach files", (_e, cx) => cx.spawn(async (cx) => { const f = await pickFiles({ multiple: true }).catch(() => null); if (f) this.chips.push(...f.filter((x) => !this.chips.includes(x))); cx.notify(); })))
           // One line sits centered beside the buttons; more lines grow upward and the buttons stay at the bottom.
           .child(v_flex().flex_1().min_w(0).min_h(28).justify_center().text_size(14).child(Textarea.new(this.input)))
@@ -760,6 +781,7 @@ export class Chat extends View {
             .on_click((_e, cx) => { this.stick = true; this.wheelAt = 0; this.toBottom = 3; this.atEnd = true; this.showJump = false; cx.notify(); })
             .child(svg(ICON("chevron-down")).size(13)).child(st === "working" ? "Jump to latest" : "Jump to bottom"))))
         .child(this.composer(t)))
-      .when(Boolean(dg), (e) => e.child(dg));
+      .when(Boolean(dg), (e) => e.child(dg))
+      .when(Boolean(this.cmdModal), (e) => e.child(cmdModalView(t, this)));
   }
 }

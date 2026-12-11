@@ -19,7 +19,7 @@ import { readFileSync, openSync, readSync, fstatSync, closeSync, existsSync, rea
 import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { watchdogCode, byRank, heldReportsOf, takeHeldReports, addHeldReport, REPORT_HOLD_MS, requestsOf, HOME, SESSIONS, hc, hcJson, labelsOf, readJson, writeJson, teamFile, appendLog, readLog, usage, holdsOf, updateHold, fyisOf, takeFyis, addFyi, fyiBlock, boardOf, questionsOf, now } from './teamkit.mjs'
+import { watchdogCode, byRank, heldReportsOf, takeHeldReports, addHeldReport, REPORT_HOLD_MS, requestsOf, HOME, SESSIONS, hc, hcJson, labelsOf, readJson, writeJson, teamFile, appendLog, readLog, usage, holdsOf, updateHold, fyisOf, takeFyis, addFyi, fyiBlock, boardOf, questionsOf, sweepQuestions, untoldDefaults, updateQuestion, now } from './teamkit.mjs'
 
 const argv = process.argv.slice(2)
 // --all: one watchdog for every team (Chatdeck starts this one); --team <id>: just that team (one look with --once,
@@ -212,6 +212,14 @@ function tick() {
     if (tell('req:' + r.id, r.to, m.address, '<team-message from="watchdog">' + r.from + ' is still waiting for your answer to ' + r.id + ': "' + String(r.text || '').slice(0, 200) + '". Answer with: team send ' + r.from + ' "<answer>" --re ' + r.id + '</team-message>', 'reminded it of ' + r.id + ' from ' + r.from)) S.reminded[r.id] = true
   }
   // everyone idle for a while
+  // A reversible question whose deadline passed takes its default (team ask --reversible yes --default ... --deadline ...); the lead is told to go ahead and to say so. Irreversible ones keep waiting.
+  // (Never let this stop the other nudges. The lead is told until a message went out: a failed send, or no lead running, is tried again next tick.)
+  if (!DRY) try {
+    sweepQuestions(id, t)
+    if (lead) for (const q of untoldDefaults(id)) {
+      if (tell('qdefault:' + q.id, 'lead', lead.address, '<team-message from="watchdog">Question ' + q.id + ' ("' + String(q.q).slice(0, 160) + '") passed its deadline unanswered. It is reversible, so go ahead with the default: "' + q.default + '". Say so in your next report to the person (team report "...": the choice, that it was the default, how to undo it).</team-message>', q.id + ' defaulted: lead told')) updateQuestion(id, q.id, { told: true })
+    }
+  } catch (e) { try { appendLog(id, { kind: 'watch', from: 'watchdog', to: 'team', text: 'question defaults failed: ' + String(e.message).slice(0, 120) }) } catch {} }
   const anyBusy = ms.some((m) => m.state === 'working' || m.state === 'blocked')
   if (anyBusy) { S.idleSince = null; S.idleNudged = false }
   else {

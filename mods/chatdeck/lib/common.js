@@ -3,7 +3,10 @@ import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, spaces, terminals, panes, shared, setShared, exec, hc, home, appHome, run, layout, theme, readTextFile, window, checking } from "herdr";
 import * as fs from "fs/promises";
-import { rawDialog } from "../bin/dialog.mjs";
+import { rawDialog, parseDialog } from "../bin/dialog.mjs";
+import { tracker } from "../bin/approvals.mjs";
+import { deliver, isDuplicate, overlaps } from "./sendguard.js";
+export { overlaps };
 import net from "net";
 
 export const MOD = "mods/chatdeck";
@@ -428,19 +431,25 @@ export async function send(addr, text) {
 // goes back to the front of the queue, marked, so it's never lost silently. One at a time per conversation.
 const SEND_STALE = 180000;
 export const sendingOf = (addr) => { const s = S("sending", {})[addr]; return s && Date.now() - s.at < SEND_STALE ? s : null; };
+const lastSent = {}; // addr -> { text, at }: the last message handed to the terminal (a double send is refused, a click on what is already typed there only presses Enter)
+export const lastSentOf = (addr) => lastSent[addr] || null;
 export function sendMessage(addr, text, opts = {}) {
   if (!addr || !text) return;
+  if (!opts.retry && isDuplicate(lastSent[addr], text)) return;
+  lastSent[addr] = { text, at: Date.now() };
   if (sendingOf(addr) && !opts.force) { patchS("queue", addr, [...(S("queue", {})[addr] || []), { id: String(Date.now()), text }]); return; }
   const id = opts.id ?? String(Date.now());
   patchS("sending", addr, { id, text, at: Date.now() });
   (async () => {
     // Stop the turn first, then let it settle (hc wait returns once it stops working).
     if (opts.interrupt) { try { await interrupt(addr); await exec("hc", ["wait", addr, "--timeout", "5"], { timeout: 10000 }); } catch {} }
-    const r = await send(addr, text);
+    // "Sending" lasts until the terminal has taken it: the input box is read back and Enter pressed again if the text is still there.
+    const r = opts.typed ? await deliver({ send: async () => { await keysTo(addr, "enter"); return { ok: true }; }, box: async (a) => parseSuggestion(await screen(a)), keys: keysTo, sleep: (ms) => new Promise((x) => setTimeout(x, ms)) }, addr, text)
+      : await deliver({ send, box: async (a) => parseSuggestion(await screen(a)), keys: keysTo, sleep: (ms) => new Promise((x) => setTimeout(x, ms)) }, addr, text);
     if (S("sending", {})[addr]?.id === id) patchS("sending", addr, undefined);
     if (!r.ok) {
       const q = S("queue", {})[addr] || [];
-      patchS("queue", addr, [{ id, text, failed: r.blocked ? "the agent is waiting on a question" : r.why }, ...q.filter((x) => x.id !== id)]);
+      patchS("queue", addr, [{ id, text, typed: r.typed || undefined, failed: r.blocked ? "the agent is waiting on a question" : r.why }, ...q.filter((x) => x.id !== id)]);
     }
   })();
 }
@@ -533,61 +542,23 @@ export async function recordDialogMiss(addr, text, question) {
     for (const n of all.slice(0, Math.max(0, all.length - 10))) await fs.unlink(dir + "/" + n);
   } catch {}
 }
-// A Claude Code question or permission dialog on screen: its question and numbered options.
-export function parseDialog(text) {
-  const lines = (text || "").split("\n").map((l) => l.replace(/[│╭╮╰╯]/g, " ").replace(/\s+$/, ""));
-  const isSep = (l) => /^\s*[─━]{3,}\s*$/.test(l);
-  const num = (l) => /^\s*(?:[❯›]\s*)?(\d)\.\s+(.+?)\s*$/.exec(l);
-  // Only the menu with the selector (❯) counts, read from the bottom of the screen: numbered text in the
-  // agent's reply above it is never taken for choices.
-  let sel = -1;
-  for (let i = lines.length - 1; i >= 0; i--) if (/^\s*[❯›]\s*\S/.test(lines[i]) && !/^\s*[❯›]\s*$/.test(lines[i])) { sel = i; break; }
-  if (sel < 0) return null;
-  const opts = [];
-  let first = sel;
-  const m0 = num(lines[sel]);
-  if (m0) {
-    // The numbered block around the selector: consecutive numbers, allowing descriptions and separators between them.
-    const found = new Map([[sel, m0]]);
-    let want = Number(m0[1]) - 1, gap = 0;
-    for (let i = sel - 1; i >= 0 && want >= 1 && gap <= 3; i--) { const m = num(lines[i]); if (m && Number(m[1]) === want) { found.set(i, m); want--; gap = 0; first = i; } else if (m) break; else gap++; }
-    want = Number(m0[1]) + 1; gap = 0;
-    for (let i = sel + 1; i < lines.length && gap <= 3; i++) { const m = num(lines[i]); if (m && Number(m[1]) === want) { found.set(i, m); want++; gap = 0; } else if (m) break; else if (/^(Enter to|Esc to)/.test(lines[i].trim())) break; else gap++; }
-    [...found.keys()].sort((a, b) => a - b).forEach((i) => { const m = found.get(i); opts.push({ key: m[1], label: m[2].trim(), selected: i === sel }); });
-  } else {
-    // A plain list (one line marked ❯, its neighbours indented the same): answer by moving the marker.
-    const indent = lines[sel].search(/[❯›]/);
-    const same = (l) => l.trim() && !isSep(l) && l.search(/\S/) >= indent && l.search(/\S/) <= indent + 2;
-    let a = sel, b = sel;
-    while (a > 0 && same(lines[a - 1])) a--;
-    while (b < lines.length - 1 && same(lines[b + 1])) b++;
-    first = a;
-    for (let i = a; i <= b; i++) opts.push({ key: null, steps: i - sel, label: lines[i].replace(/^\s*[❯›]?\s*/, "").trim(), selected: i === sel });
-  }
-  if (opts.length < 2) return null;
-  const before = lines.slice(Math.max(0, first - 12), first).map((l) => l.trim().replace(/^[☐☒✔✓□■●◯○•·]\s*/, ""))
-    .filter((l) => l && !isSep(l) && !/^(Enter to|Esc to|Tab to|←|→)/.test(l) && !/^[✻✽✶✳✢*·⏺◐◓◑◒]?\s*(Working|Thinking|Brewing|Churning|Crunching|Pondering)\b/i.test(l) && !/\(\d+s\b|· \d+s/.test(l));
-  const q = [...before].reverse().find((l) => /\?\s*$/.test(l));
-  // What the dialog is about: everything between its top rule and its question (the tool, the command or file and its
-  // description). Without it a permission prompt read only "Do you want to proceed?".
-  let context = null;
-  let top = first - 1;
-  while (top >= 0 && first - top <= 60 && !isSep(lines[top])) top--;
-  if (top >= 0 && isSep(lines[top])) {
-    const block = lines.slice(top + 1, first);
-    let qi = -1;
-    for (let i = block.length - 1; i >= 0; i--) if (/\?\s*$/.test(block[i])) { qi = i; break; }
-    const body = qi >= 0 ? block.slice(0, qi) : block;
-    while (body.length && !body[0].trim()) body.shift();
-    while (body.length && !body[body.length - 1].trim()) body.pop();
-    const ind = Math.min(...body.filter((l) => l.trim()).map((l) => l.search(/\S/)));
-    const out = body.map((l) => l.slice(Number.isFinite(ind) ? ind : 0));
-    if (out.length) context = (out.length > 14 ? [...out.slice(0, 13), "… " + (out.length - 13) + " more lines in the terminal"] : out).join("\n");
-  }
-  return { question: q ?? before.slice(-2).join(" "), context, options: opts.slice(0, 6) };
-}
+// A Claude Code question or permission dialog on screen: its question and numbered options (bin/dialog.mjs).
+export { parseDialog };
 // Picks an option from parseDialog: its number, or arrow keys then Enter.
+// Permission prompts are tracked (bin/approvals.mjs): when one is first seen, and how it ended (which option the person picked, or that it was resolved
+// elsewhere) with the class of what it asked about (never the command itself, a path or contents) and how long it waited. Logged to chatdeck-data/approvals.jsonl.
+function approvalWho(addr) {
+  const tm = terminals().find((x) => x.address === addr);
+  return { team: tm?.labels?.team || null, member: tm?.labels?.["chatdeck.name"] || tm?.name || null };
+}
+export function recordApproval(entry) {
+  fs.mkdir(DATA(), { recursive: true }).then(() => fs.appendFile(DATA() + "/approvals.jsonl", JSON.stringify({ t: new Date().toISOString(), ...entry }) + "\n")).catch(() => {});
+}
+const approvals = tracker((addr, e) => recordApproval({ ...e, ...approvalWho(addr) }));
+export const noteDialog = (addr, d) => approvals.note(addr, d);          // a dialog is on screen for this terminal
+export const resolvedElsewhere = (addr) => approvals.gone(addr);         // it went away without one of our buttons: answered in the terminal, or by auto mode
 export async function answerDialog(addr, o) {
+  approvals.answered(addr, o);
   if (o.key) return keysTo(addr, o.key);
   const n = Math.abs(o.steps || 0);
   const k = (o.steps || 0) < 0 ? "up" : "down";

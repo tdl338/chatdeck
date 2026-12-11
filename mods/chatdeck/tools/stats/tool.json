@@ -1,0 +1,46 @@
+{
+ "id": "stats",
+ "title": "Efficiency",
+ "status": "stats-tool/status.json",
+ "stale_after_s": 40,
+ "run": ["node", "{mod}/bin/statstool.mjs", "daemon"],
+ "terminal": "chatdeck-stats",
+ "code_file": "{mod}/bin/statstool.mjs",
+ "chip": {"label": "Per task", "value": "chip", "format": "{value}"},
+ "state": [{"when": "thin", "is": "dry-run"}, {"when": "worse", "is": "warn"}],
+ "sections": [
+  {"type": "text", "text": "{head_line}"},
+  {"type": "rows", "title": "Last 7 days (the 7 days before)", "rows": [
+   {"k": "Cost per task", "v": "{r_cost}"},
+   {"k": "Your time", "v": "{r_person}"},
+   {"k": "Agent time", "v": "{r_agent}"},
+   {"k": "Saves vs lead's model", "v": "{r_saving}"},
+   {"k": "Saves vs all on Opus", "v": "{r_opus}"}
+  ] },
+  {"type": "rows", "title": "Details", "when": "more", "rows": [
+   {"k": "Median cost", "v": "{r_median}"},
+   {"k": "Waiting for you", "v": "{r_wait}"},
+   {"k": "Questions to you", "v": "{r_questions}"},
+   {"k": "Jev fell back", "v": "{r_fallback}"},
+   {"k": "Rework", "v": "{r_rework}"},
+   {"k": "Reuse", "v": "{r_reuse}"}
+  ] },
+  {"type": "text", "text": "{few_line}", "when": "has_few && more"},
+  {"type": "text", "text": "{detail_line}", "when": "more"},
+  {"type": "events", "title": "Markers", "list": "markers", "limit": 3, "popover_limit": 2, "tone": "tone", "title_text": "{label}", "value": "{when}", "empty": "No markers yet", "side": "right"},
+  {"type": "chart", "title": "Cost per task", "history": "cost_hist", "min": 0, "max": 100, "caption": "{cost_cap}", "popover": false, "side": "right"},
+  {"type": "chart", "title": "Your time per task", "history": "person_hist", "min": 0, "max": 100, "caption": "{person_cap}", "popover": false, "side": "right"},
+  {"type": "chart", "title": "Agent time per task", "history": "agent_hist", "min": 0, "max": 100, "caption": "{agent_cap}", "popover": false, "side": "right", "when": "more"},
+  {"type": "chart", "title": "Waiting for you, per task", "history": "wait_hist", "min": 0, "max": 100, "caption": "{wait_cap}", "popover": false, "side": "right", "when": "more"},
+  {"type": "text", "text": "{note}", "popover": false, "side": "right"},
+  {"type": "text", "text": "{note_long}", "when": "more", "popover": false, "side": "right"}
+ ],
+ "actions": [
+  {"label": "More", "run": ["node", "{mod}/bin/statstool.mjs", "view", "more"], "when": "!more", "confirm": false},
+  {"label": "Fewer details", "run": ["node", "{mod}/bin/statstool.mjs", "view", "less"], "when": "more", "confirm": false},
+  {"label": "Mark now", "run": ["node", "{mod}/bin/statstool.mjs", "mark"]},
+  {"label": "Refresh", "run": ["node", "{mod}/bin/statstool.mjs", "refresh"]}
+ ],
+ "wide": true,
+ "developer": true
+}

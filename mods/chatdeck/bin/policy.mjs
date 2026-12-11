@@ -1,0 +1,109 @@
+// Standing authorizations: chatdeck-data/policy.json. A policy lets the gate (bin/gaterules.mjs) and team install-dev go ahead on one narrow kind of action
+// without asking each time. It is scoped (a team, a path prefix or a branch pattern), expires, can be revoked, and every use is logged.
+// It can only relax "install" and "rm". push, pr, merge and release are never covered by a policy: only the person's say-so in the conversation (team decided "allow push").
+import { readFileSync, writeFileSync, appendFileSync, mkdirSync, renameSync, existsSync } from 'node:fs'
+import { join, dirname, resolve, sep } from 'node:path'
+import { homedir } from 'node:os'
+
+export const RELAXABLE = ['install', 'rm']
+export const NEVER = ['push', 'pr', 'merge', 'release']
+export const CONDITIONS = ['tests-green', 'backup-made'] // what team install-dev itself guarantees; the gate cannot check them
+export const MAX_DAYS = 90
+const DEFAULT_HOURS = 24
+
+export const policyFile = (home) => join(home, 'chatdeck-data', 'policy.json')
+export const usesFile = (home) => join(home, 'chatdeck-data', 'policy-uses.jsonl')
+export function readPolicies(file) { try { const j = JSON.parse(readFileSync(file, 'utf8')); return Array.isArray(j) ? j : Array.isArray(j.policies) ? j.policies : [] } catch { return [] } }
+function save(file, all) { mkdirSync(dirname(file), { recursive: true }); const tmp = file + '.tmp'; writeFileSync(tmp, JSON.stringify(all, null, 2), { mode: 0o600 }); renameSync(tmp, file) }
+
+/** "30m", "2h", "7d" or an ISO date/time → ISO string, or null when it is not one. */
+export function parseWhen(s, now = Date.now()) {
+  const m = /^(\d+)\s*(m|min|h|d)$/i.exec(String(s || '').trim())
+  if (m) return new Date(now + Number(m[1]) * ({ m: 60e3, min: 60e3, h: 3600e3, d: 86400e3 }[m[2].toLowerCase()])).toISOString()
+  const t = Date.parse(String(s || '')); return Number.isFinite(t) ? new Date(t).toISOString() : null
+}
+const expandPath = (p, home) => resolve(String(p).replace(/^~(?=$|\/)/, home))
+/** A policy path must be somewhere specific: not the root, not the home folder, no "..", and never the team data (policy.json, decisions) itself. */
+export function checkPath(p, home = homedir(), appHome = join(home, '.config', 'herdr-app')) {
+  if (!p || !/^(~|\/)/.test(p)) return 'a path scope must be absolute (or start with ~)'
+  if (/(^|\/)\.\.(\/|$)/.test(p)) return 'a path scope cannot contain ..'
+  const a = expandPath(p, home)
+  if (a === '/' || a === home || a.split(sep).filter(Boolean).length < 2) return 'that path is too wide for a standing authorization: name a folder'
+  const data = join(appHome, 'chatdeck-data')
+  if (a === data || a.startsWith(data + sep) || data.startsWith(a + sep) || a === appHome || appHome.startsWith(a + sep)) return 'a policy cannot cover the team\'s own data (chatdeck-data) or the whole app folder'
+  return null
+}
+
+/** Add one. Throws an Error with a plain message when the policy is not allowed. opts: kind, team (or anyTeam), path, branch, conditions[], expires (a string), by, note, now, home. */
+export function addPolicy(file, opts) {
+  const home = opts.home || homedir(), now = opts.now || Date.now(), kind = String(opts.kind || '').toLowerCase()
+  if (NEVER.includes(kind)) throw new Error(kind + ' is never covered by a standing policy: push, pr, merge and release need the person\'s say-so in the conversation each time (team decided "allow ' + kind + '")')
+  if (!RELAXABLE.includes(kind)) throw new Error('a policy covers ' + RELAXABLE.join(' or ') + ' (not "' + (kind || 'nothing') + '")')
+  const path = opts.path || null, branch = opts.branch || null
+  if (!path && !branch) throw new Error('a policy needs a scope: --path <folder> and/or --branch <pattern like feat/*>')
+  if (path && branch) throw new Error('--path and --branch together would match nothing: a branch policy is for team install-dev, a path policy for the gate. Add two')
+  if (!opts.team && !opts.anyTeam) throw new Error('no team to scope the policy to: run it in a team, or say --any-team')
+  if (kind === 'rm' && !path) throw new Error('an rm policy needs --path <folder>: what it may remove, and nothing outside it')
+  if (branch && kind !== 'install') throw new Error('--branch applies to install only')
+  if (path) { const bad = checkPath(path, home, opts.appHome); if (bad) throw new Error(bad) }
+  const conditions = [...new Set((opts.conditions || []).map((c) => String(c).trim()).filter(Boolean))]
+  const unknown = conditions.filter((c) => !CONDITIONS.includes(c)); if (unknown.length) throw new Error('unknown condition ' + unknown.join(', ') + ' (known: ' + CONDITIONS.join(', ') + ')')
+  const expires = opts.expires ? parseWhen(opts.expires, now) : new Date(now + DEFAULT_HOURS * 3600e3).toISOString()
+  if (!expires) throw new Error('--expires must look like 30m, 12h, 7d or a date')
+  if (Date.parse(expires) <= now) throw new Error('--expires is in the past')
+  if (Date.parse(expires) > now + MAX_DAYS * 86400e3) throw new Error('a standing authorization lasts at most ' + MAX_DAYS + ' days: renew it when it ends')
+  const all = readPolicies(file), n = all.reduce((m, p) => Math.max(m, Number(String(p.id).slice(1)) || 0), 0) + 1
+  const p = { id: 'P' + n, kind, scope: { ...(opts.team ? { team: opts.team } : {}), ...(path ? { path: expandPath(path, home) } : {}), ...(branch ? { branch } : {}) }, conditions, by: opts.by || 'unknown', at: new Date(now).toISOString(), expires, ...(opts.note ? { note: String(opts.note).slice(0, 200) } : {}) }
+  all.push(p); save(file, all); return p
+}
+export function revokePolicy(file, id, by, now = Date.now()) {
+  const all = readPolicies(file), p = all.find((x) => x.id.toLowerCase() === String(id).toLowerCase())
+  if (!p) throw new Error('no policy ' + id)
+  if (p.revoked) return p
+  p.revoked = { at: new Date(now).toISOString(), by: by || 'unknown' }; save(file, all); return p
+}
+export const stateOf = (p, now = Date.now()) => p.revoked ? 'revoked' : Date.parse(p.expires) <= now ? 'expired' : 'active'
+
+const globRe = (g) => new RegExp('^' + String(g).split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$')
+/** The policy that covers this action, or null. info: { kind, target (absolute path), branch, team, gate (true when asked by the gate: conditions cannot be checked there, so a policy that has any is not used) }.
+ *  Only install and rm are ever relaxed, whatever the file says. A target in chatdeck-data is never relaxed. */
+export function covers(policies, info, now = Date.now(), home = homedir()) {
+  if (!RELAXABLE.includes(info.kind)) return null
+  const target = info.target ? resolve(info.target) : null
+  if (target && /(^|\/)chatdeck-data(\/|$)/.test(target)) return null
+  for (const p of policies) {
+    if (p.kind !== info.kind || stateOf(p, now) !== 'active') continue
+    const s = p.scope || {}
+    if (s.team && s.team !== info.team) continue
+    if (info.gate && (p.conditions || []).length) continue
+    if (s.path) { if (!target) continue; const a = resolve(s.path); if (!(target === a || target.startsWith(a + sep))) continue }
+    if (s.branch) { if (!info.branch || !globRe(s.branch).test(info.branch)) continue }
+    if (info.kind === 'rm' && !s.path) continue
+    if (!s.path && !s.branch) continue
+    if (info.gate && !s.path) continue // a branch policy is for team install-dev; direct writes need a path
+    return p
+  }
+  return null
+}
+/** Every use is logged: one line in chatdeck-data/policy-uses.jsonl (ids and kinds, no command text beyond a short class and the target path). */
+export function logUse(home, rec) {
+  try { mkdirSync(join(home, 'chatdeck-data'), { recursive: true }); appendFileSync(usesFile(home), JSON.stringify({ at: new Date().toISOString(), ...rec }) + '\n', { mode: 0o600 }) } catch {}
+}
+export function usesOf(home) { try { return readFileSync(usesFile(home), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch { return [] } }
+
+export function listText(policies, uses, { all = false, now = Date.now() } = {}) {
+  const shown = policies.filter((p) => all || stateOf(p, now) === 'active')
+  if (!shown.length) return 'No ' + (all ? '' : 'active ') + 'standing authorizations.' + (policies.length && !all ? ' (team policy list --all shows ' + policies.length + ' expired or revoked.)' : '')
+  return shown.map((p) => {
+    const s = p.scope || {}, used = uses.filter((u) => u.policy === p.id).length
+    return p.id + '  ' + stateOf(p, now).padEnd(7) + ' ' + p.kind + '  ' + [s.team && 'team ' + s.team, s.path && 'path ' + s.path, s.branch && 'branch ' + s.branch].filter(Boolean).join(', ') + (p.conditions && p.conditions.length ? '  if ' + p.conditions.join(' + ') : '') + '  until ' + p.expires.slice(0, 16).replace('T', ' ') + '  by ' + p.by + '  used ' + used + 'x' + (p.note ? '  — ' + p.note : '')
+  }).join('\n')
+}
+
+/** The proposal for the first policy, as the exact team ask command. Nothing is enabled by it. */
+export function proposal() {
+  const add = 'team policy add install --branch "*" --if tests-green,backup-made --expires 7d --note "install a tested branch into the local install, with a backup"'
+  const ask = 'team ask "Allow standing permission to install a tested branch into the local Chatdeck install (tests must pass, a backup is made first, it rolls back by itself on failure) for the next 7 days? You can revoke it any time with team policy revoke." --options "Yes, for 7 days|No, ask me each time" --default "No, ask me each time" --reversible yes --deadline 24h'
+  return { add, ask, text: 'Proposed first policy (not enabled): install a tested branch into the local install with a backup.\n  Ask the person: ' + ask + '\n  If they say yes, the lead runs: ' + add }
+}
+export const exists = (home) => existsSync(policyFile(home))

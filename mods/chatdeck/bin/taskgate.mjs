@@ -4,13 +4,16 @@
 // has taken (status "doing"). Without one it may read, look around and use the team and hc commands,
 // to take a task or ask the lead for one; everything else is refused with an explanation.
 //   node taskgate.mjs --team <id> --name <member>     (stdin: the hook's JSON)
-import { readFileSync, statSync, realpathSync } from 'node:fs'
+import { readFileSync, statSync, realpathSync, appendFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { HOME, SESSIONS, byRank, boardOf, nextTaskFor, changeTask, addTask, addFyi, appendLog, readJson, writeJson, teamFile, readLog, requestsOf } from './teamkit.mjs'
 import { openSync, readSync, fstatSync, closeSync } from 'node:fs'
+import { ruleClass } from './approvals.mjs'
+import { readPolicies, policyFile, covers, logUse } from './policy.mjs'
+import { checkRules, allowedKinds } from './gaterules.mjs'
 // The exact command, with the script's full path: it works even where "team" isn't on PATH.
 const TEAM_JS = join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs').replace(/\\/g, '/')
 const teamCmdText = (args) => 'node "' + TEAM_JS + '" ' + args
@@ -127,6 +130,30 @@ if (event === 'stop') {
   }
 }
 
+// ---- Fixed rules (PreToolUse, lead and members; bin/gaterules.mjs, no Jev, no network): never git push, gh pr create/merge, gh release or write
+// into the installed Chatdeck (~/.config/herdr-app) or ~/.local/bin unless the person said so (team decided "allow push"); rm -r outside the
+// member's worktree is put to the person as a question. The text is looked at first, and only a hit reads the decisions.
+{
+  const first = checkRules(tool, ti, { cwd: input.cwd || cwd, env, allowed: new Set() })
+  if (first) {
+    const allowed = allowedKinds(readJson(teamFile(team, 'decisions.json'), []))
+    const wt = (readJson(teamFile(team, 'worktrees.json'), {})[name] || {}).path
+    // Standing authorizations (team policy): they can relax install and rm for a path they name, never push, pr, merge or release. Each use is logged.
+    const policies = readPolicies(policyFile(HOME)), used = []
+    const r = checkRules(tool, ti, { cwd: input.cwd || cwd, worktree: wt, env, allowed,
+      policy: policies.length ? (info) => covers(policies, { ...info, team, gate: true }) : undefined,
+      policyUsed: (p, info) => used.push({ p, info }) })
+    // Logged only when the whole command went ahead: a use inside a command that another rule then refused did not happen.
+    if (!r) for (const { p, info } of used) { logUse(HOME, { policy: p.id, kind: info.kind, target: info.target, team, member: name, via: 'gate' }); try { appendLog(team, { kind: 'policy', from: name, to: 'board', text: 'standing authorization ' + p.id + ' (' + p.kind + ') let ' + info.kind + ' of ' + info.target + ' go ahead' }) } catch {} }
+    // Every outcome of a fixed rule is recorded for the rollups (bin/approvals.mjs): the rule and a class, never the command. A rule that would have fired but did not
+    // was let through by a standing authorization or by the person's decision.
+    const logGate = (outcome, by) => { try { appendFileSync(join(HOME, 'chatdeck-data', 'approvals.jsonl'), JSON.stringify({ t: new Date().toISOString(), ev: 'gate', team, member: name, tool, cls: ruleClass(first.kind, ''), rule: first.kind, outcome, by }) + '\n') } catch {} }
+    if (r) logGate(r.action, 'rule'); else logGate('allow', used.length ? 'policy' : 'decision')
+    if (r && r.action === 'ask') { out(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: r.message } })); allow() }
+    if (r) { err(r.message + '\n'); throw new GateExit(2) }
+  }
+}
+
 // Re-reading a large file whole: every Read stays in the conversation until it is compacted, and each later step
 // reads the whole conversation again, so a second full copy of a big file costs on every step after it. The first
 // re-read is refused with how to read just the part needed; doing the same Read again right after is allowed.
@@ -239,7 +266,7 @@ function lastPersonMessage(path) {
     if (!already) {
       const title = 'From you: ' + pm.text.replace(/\s+/g, ' ').slice(0, 90) + (pm.text.length > 90 ? '…' : '')
       const t = addTask(team, { title, notes: pm.text.length > 90 ? pm.text.slice(0, 1500) : '', owner: name }, 'you')
-      changeTask(team, t.id, { status: 'doing', fromPerson: pm.id }, 'you', 'given directly by you, so in Doing')
+      changeTask(team, t.id, { status: 'doing', fromPerson: pm.id, takenAt: new Date().toISOString() }, 'you', 'given directly by you, so in Doing')
       appendLog(team, { kind: 'task', from: 'you', to: name, text: t.id + ' given directly: ' + title, task: t.id })
       addFyi(team, { to: 'lead', from: 'board', text: 'The person gave ' + name + ' work directly; it is on the board as ' + t.id + ' "' + title + '", in Doing. Plan around it; no reply needed.' })
       allow()
@@ -250,7 +277,7 @@ function lastPersonMessage(path) {
 // Allowed without a task: reading and finding things, waiting, skills, and the team's own commands.
 const READ_ONLY = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebFetch', 'WebSearch', 'Poll', 'Skill', 'ToolSearch', 'TodoRead', 'TodoWrite', 'ListAgents', 'Monitor', 'TaskOutput', 'BashOutput', 'ExitPlanMode'])
 if (READ_ONLY.has(tool)) allow()
-const teamCmd = (c) => /^\s*(team(\.cmd)?|hc(\.exe)?|node\s+["']?[^"'\s]*team\.mjs["']?)\s/i.test(String(c) + ' ')
+const teamCmd = (c) => !/^\s*(team(\.cmd)?|node\s+["']?[^"'\s]*team\.mjs["']?)\s+(--team\s+\S+\s+)?(check|install-dev|release)\b/i.test(String(c)) && /^\s*(team(\.cmd)?|hc(\.exe)?|node\s+["']?[^"'\s]*team\.mjs["']?)\s/i.test(String(c) + ' ')
 // Split at && || ; outside quotes only: a quoted message may contain them ("Go ahead; tree is yours.").
 const split = (c) => String(c).replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""').split(/\s*(?:&&|\|\||;)\s*/).filter(Boolean)
 if (tool === 'Bash' && ti.command && split(ti.command).every(teamCmd)) allow()
@@ -290,7 +317,7 @@ const doneIds = new Set(b.tasks.filter((t) => t.status === 'done').map((t) => t.
 const what = tool === 'Bash' ? String(ti.command || '').slice(0, 80) : tool === 'Edit' || tool === 'Write' ? String(ti.file_path || '').split(/[\\/]/).pop() : tool
 const block = (m) => { err('Blocked by the team\'s task board (' + tool + '). ' + m + ' You can still read files and use team and hc commands.\n'); throw new GateExit(2) }
 const take = (t, how) => {
-  changeTask(team, t.id, { owner: name, status: 'doing' }, name, how)
+  changeTask(team, t.id, { owner: name, status: 'doing', takenAt: new Date().toISOString() }, name, how) // takenAt: where the diff in the done report starts (evidence.mjs)
   appendLog(team, { kind: 'task', from: name, to: 'board', text: t.id + ' taken (by the board, ' + how + '): ' + t.title, task: t.id })
   block('You had no task in Doing, so the board took ' + t.id + ' for you: "' + t.title + '".' + (t.notes ? ' Its notes: ' + t.notes.replace(/\s+/g, ' ') : '') + ' It is now yours, in Doing. Run your last step again; this time it is allowed. When the task is finished: ' + teamCmdText('task done ' + t.id + ' "<what you did>"'))
 }
@@ -300,6 +327,11 @@ if (mineReady) take(mineReady, 'assigned to it')
 const open = nextTaskFor(team, name)
 if (open) take(open, 'the next open task')
 // Nothing it may take: ask the lead, at most once every 10 minutes per member.
+// An empty board (nothing todo or doing for anyone) and a member at rest: asking the lead is noise, the lead's own idle check already says the board is empty.
+// The member is told plainly to wait; work sent to it becomes a task (team send), and a member with its own open task never gets here.
+if (!b.tasks.some((t) => t.status === 'todo' || t.status === 'doing')) {
+  block('The board is empty: there is nothing for you to do, and the lead has not been asked. End your turn and wait: work arrives as a message (and as a task). If you found something that needs doing, ' + teamCmdText('task add "<title>"') + ' puts it on the board for you.')
+}
 const asks = readJson(teamFile(team, 'gate-asks.json'), {})
 const last = asks[name] ? Date.parse(asks[name]) : 0
 let asked = false

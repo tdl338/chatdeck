@@ -3,6 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, TextView } from "gpui-base";
 import { spaces, terminals, theme, run, exec, checking, settings, openOverlay, readTextFile, writeTextFile, setAgentOrder, pickFolder } from "herdr";
+import { openDev } from "./dev.js";
 import { S, setS, patchS, teamLog, listTeams, onScreen, helperJob, convos, currentAddress, openConvo, openCoord, statusColor, statusWord, dot, ago, iconBtn, ICON, viewOf, railFolded, toggleRail, setRailFolded, BIN, DATA, readJson, isCoord, CLAUDE, encodeCwd, transcriptPath, isPast, openPast, btn } from "./common.js";
 
 const ROW = 44;
@@ -220,6 +221,7 @@ export class Rail extends View {
           .on_click(() => { patchS("open", s.id, true); setRailFolded(false); })
           .child(div().text_size(11).font_semibold().text_color(t.muted).child(s.name.slice(0, 3)))
           .child(h_flex().flex_wrap().justify_center().gap(3).max_w(30).children(all.filter((c) => c.space === s.id).map((c) => dot(statusColor(t, c.status), 7)))))))
+        .when(this.dev === true, (e) => e.child(div().flex_none().pt(8).child(iconBtn(t, "developer-strip", svg(ICON("terminal")).size(15).text_color(t.muted), "Developer", () => { if (this.dev === true) openDev(); }))))
         .child(div().flex_none().py(8).child(iconBtn(t, "settings-strip", svg(ICON("settings")).size(15).text_color(t.muted), "Herdr settings", () => run("app.settings"))));
     }
 
@@ -262,6 +264,10 @@ export class Rail extends View {
         })
         .child(div().flex_none().w(15).text_size(13).text_color(t.muted).child("↻"))
         .child(div().flex_1().truncate().text_size(13).text_color(t.muted).child(this.updChecking ? "Checking…" : this.updCheckMsg || "Check for updates")))
+      .when(this.dev === true, (e) => e.child(h_flex().id("developer").h(36).pl(10).pr(8).gap(8).items_center().rounded(8).cursor_pointer().hover((h) => h.bg(t.hover))
+        .on_click(() => { if (this.dev === true) openDev(); }) // developer mode only: hidden and refused when it is off
+        .child(svg(ICON("terminal")).size(15).flex_none().text_color(t.muted))
+        .child(div().flex_1().truncate().text_size(13).text_color(t.muted).child("Developer"))))
       .child(h_flex().id("settings").h(36).pl(10).pr(8).gap(8).items_center().rounded(8).cursor_pointer().hover((h) => h.bg(t.hover))
         .on_click(() => run("app.settings"))
         .child(svg(ICON("settings")).size(15).flex_none().text_color(t.muted))
