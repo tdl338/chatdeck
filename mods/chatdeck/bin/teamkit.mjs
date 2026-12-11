@@ -119,6 +119,24 @@ export function closeRequest(id, rid, patch) { const all = requestsOf(id); const
 // ---- Task board ------------------------------------------------------------------------------
 export const STATUSES = ['todo', 'doing', 'review', 'blocked', 'done']
 export const boardOf = (id) => readJson(teamFile(id, 'board.json'), { tasks: [] })
+// The "everyone idle" nudge to the lead. A nudge starts a lead turn, which ends the idleness and so re-arms the next
+// nudge: without limits the lead is woken every few minutes for nothing. So:
+//   - back-off: after a nudge that led to no board change (same sig), the next one waits twice as long (idle x 2^n,
+//     at most NUDGE_CAP); a board change starts over;
+//   - an empty board whose digest was written after the last nudge, and after the last board change, is settled.
+// `last` is { at, sig, n } of the previous nudge (ms), or null. Returns { due, why }.
+export const NUDGE_CAP = 60 * 60000
+export const boardSig = (tasks) => { const c = { todo: 0, doing: 0, review: 0, blocked: 0, done: 0 }; for (const x of tasks || []) if (x.status in c) c[x.status]++; return Object.values(c).join('/') }
+export function idleNudgeDue({ t, idleSince, idle, last, sig, open, digestAt, changedAt }) {
+  if (idleSince == null || t - idleSince < idle) return { due: false, why: 'not idle long enough' }
+  const same = Boolean(last && last.sig === sig)
+  if (same) {
+    const wait = Math.min(idle * 2 ** (last.n || 1), NUDGE_CAP)
+    if (t - last.at < wait) return { due: false, why: 'backing off (' + Math.round(wait / 60000) + ' min since the last nudge)' }
+  }
+  if (!open && last && digestAt != null && digestAt >= last.at && digestAt >= (changedAt || 0)) return { due: false, why: 'digest written after the last nudge' }
+  return { due: true, n: same ? (last.n || 1) + 1 : 1 }
+}
 export function saveBoard(id, b) { writeJson(teamFile(id, 'board.json'), b) }
 export function addTask(id, t, by) {
   const b = boardOf(id); const n = b.tasks.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1

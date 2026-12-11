@@ -19,7 +19,7 @@ import { readFileSync, openSync, readSync, fstatSync, closeSync, existsSync, rea
 import { spawn, spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { watchdogCode, byRank, heldReportsOf, takeHeldReports, addHeldReport, REPORT_HOLD_MS, requestsOf, HOME, SESSIONS, hc, hcJson, labelsOf, readJson, writeJson, teamFile, appendLog, readLog, usage, holdsOf, updateHold, fyisOf, takeFyis, addFyi, fyiBlock, boardOf, questionsOf, sweepQuestions, untoldDefaults, updateQuestion, now } from './teamkit.mjs'
+import { watchdogCode, byRank, heldReportsOf, takeHeldReports, addHeldReport, REPORT_HOLD_MS, requestsOf, HOME, SESSIONS, hc, hcJson, labelsOf, readJson, writeJson, teamFile, appendLog, readLog, usage, holdsOf, updateHold, fyisOf, takeFyis, addFyi, fyiBlock, boardOf, boardSig, idleNudgeDue, questionsOf, sweepQuestions, untoldDefaults, updateQuestion, now } from './teamkit.mjs'
 
 const argv = process.argv.slice(2)
 // --all: one watchdog for every team (Chatdeck starts this one); --team <id>: just that team (one look with --once,
@@ -224,15 +224,21 @@ function tick() {
   if (anyBusy) { S.idleSince = null; S.idleNudged = false }
   else {
     S.idleSince = S.idleSince || t
-    if (!S.idleNudged && lead && t - S.idleSince >= T.idle && !limitNear) {
-      const open = boardOf(id).tasks.filter((x) => x.status !== 'done')
+    // Decided by idleNudgeDue (teamkit.mjs): later nudges back off while the board does not change, and an empty board
+    // whose digest is newer than the last nudge is left alone.
+    const tasks = boardOf(id).tasks
+    const dg = readJson(teamFile(id, 'digest.json'), null)
+    const verdict = !S.idleNudged && lead && !limitNear ? idleNudgeDue({ t, idleSince: S.idleSince, idle: T.idle, last: S.idleNudge || null, sig: boardSig(tasks), open: tasks.some((x) => x.status !== 'done'), digestAt: dg && Date.parse(dg.at) || null, changedAt: Math.max(0, ...tasks.map((x) => Date.parse(x.updated) || 0)) }) : { due: false }
+    if (verdict.due) {
+      const open = tasks.filter((x) => x.status !== 'done')
       const asked = questionsOf(id).filter((q) => q.status === 'open').length
       const held = holdsOf(id).filter((h) => h.status === 'held').length
       let text = null
       if (open.length) text = 'Everyone has been idle for ' + Math.round((t - S.idleSince) / MIN) + ' minutes and the board has ' + open.length + ' open task' + (open.length === 1 ? '' : 's') + ': ' + open.slice(0, 5).map((x) => x.id + ' ' + x.title.slice(0, 60) + (x.owner ? ' [' + x.owner + ']' : '') + ' (' + x.status + ')').join('; ') + '. Hand them out, unblock them, or close the ones no longer needed.' + (asked ? ' ' + asked + ' question(s) still wait on the person: work around them where you can.' : '')
       else if (!asked && !held) text = 'Everyone has been idle for ' + Math.round((t - S.idleSince) / MIN) + ' minutes and the board is empty. If the goal is not met yet, put the next tasks on the board and hand them out. If it is met, write the digest (team digest --write "...") and end your turn.'
       // Not --if idle: a lead whose finished turn nobody has looked at shows "done", which --if idle refuses.
-      if (!text || tell('idle', 'lead', lead.address, '<team-message from="watchdog">' + text + '</team-message>', 'team idle: nudged the lead')) S.idleNudged = true
+      if (!text) S.idleNudged = true
+      else if (tell('idle', 'lead', lead.address, '<team-message from="watchdog">' + text + '</team-message>', 'team idle: nudged the lead')) { S.idleNudged = true; S.idleNudge = { at: t, sig: boardSig(tasks), n: verdict.n } }
     }
   }
 

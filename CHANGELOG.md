@@ -4,6 +4,13 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+## 0.1.22 (2026-12-11)
+
+- **"Sending…" ends for a message with an attached file whose path has spaces.** It is sent as `@"a b.png"` but the transcript keeps `@a b.png`, so it never matched; the quotes are now ignored when comparing (`inTranscript`).
+- **No `setTimeout` in the mod.** Herdr has none: the chat threw on every render once a sent message showed in the transcript, and the send flow's wait threw too. Now `cx.timer.after` clears the state and the send wait is `cx.sleep` of the newest live context (`useCx` in `lib/common.js`). `scripts/test-notimers.mjs` fails when `lib/*.js` calls `setTimeout`/`setInterval`.
+- **"Sending… waiting for the terminal" no longer stays up after the message was delivered.** The notice ended only when delivery finished in the background, so anything that held that up (the terminal's own wait, a grey suggestion in the input box taken for a draft) left it showing, and the queued messages behind it waiting, for up to 3 minutes, while the agent had already answered. Now a user message in the transcript that came after the send and matches what was sent ends it at once (`inTranscript` in `lib/sendguard.js`, `scripts/test-sendguard.mjs`).
+- **The watchdog stops nudging an idle lead over and over.** Each "everyone is idle" nudge starts a lead turn, which ended the idleness and re-armed the next nudge, so a finished team was woken every few minutes. Now the wait doubles after each nudge that led to no board change (todo, doing, review, blocked and done counts unchanged): 5, 10, 20, 40 minutes, at most 1 hour, and a board change starts over. With an empty board, no further nudge comes once `team digest --write` was written after the last nudge and after the last board change. Open tasks still get nudged, with the back-off. `idleNudgeDue` in `bin/teamkit.mjs`, `scripts/test-idlenudge.mjs`.
+
 ## 0.1.21 (2026-12-11)
 
 - **The Gate button in the command form no longer resets a command that needs several gates.** The built-in Release command (`push`, `pr`, `release`) showed `none` and a click lost the list; it now shows `push+pr+release` and the button cycles through none, each single gate and the original list.

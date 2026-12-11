@@ -46,4 +46,25 @@ await ok('the suggestion click on text that is already typed only needs Enter: a
   const r = await G.deliver({ send: async () => { await t.keys('a', 'enter'); return { ok: true } }, box: t.boxText, keys: t.keys, sleep: t.sleep }, 'a', 'x @/tmp/a.png')
   assert.equal(r.ok, true); assert.deepEqual(t.pastes, []); assert.equal(t.submitted.length, 1)
 })
+await ok('delivered but "Sending" still up: a user message in the transcript after the send ends it', () => {
+  const sending = { id: '1', text: 'run the tests please', at: 100000 }
+  const turn = (text, ts) => ({ user: { k: 'user', text, ts: new Date(ts).toISOString() }, items: [] })
+  assert.equal(G.inTranscript(sending, [turn('earlier', 50000), turn('run the tests please', 100500)]), true)
+  assert.equal(G.inTranscript(sending, [turn('run  the tests\nplease', 99000)]), true) // whitespace, a little clock slack
+  assert.equal(G.inTranscript(sending, [{ user: { k: 'user', text: 'x', ts: new Date(90000).toISOString() }, items: [{ k: 'user', mid: true, text: 'run the tests please', ts: new Date(101000).toISOString() }] }]), true) // sent mid-turn
+  assert.equal(G.inTranscript(sending, [turn('run the tests please [Pasted text #1]', 101000)]), true) // the transcript adds more
+  assert.equal(G.inTranscript({ ...sending, text: 'x'.repeat(500) }, [turn('x'.repeat(6000), 101000)]), true) // clipped copy
+})
+await ok('not delivered: no message, an older identical one, or a different one', () => {
+  const sending = { id: '1', text: 'yes', at: 100000 }
+  const turn = (text, ts) => ({ user: { k: 'user', text, ts: new Date(ts).toISOString() }, items: [] })
+  const q = { ...sending, text: 'look @"/Users/me/Desktop/Shot 1.png"' }
+  assert.equal(G.inTranscript(q, [turn('look @/Users/me/Desktop/Shot 1.png', 101000)]), true) // quoted path stored unquoted
+  assert.equal(G.inTranscript(q, [turn('look @"/Users/me/Desktop/Shot 1.png"', 101000)]), true)
+  assert.equal(G.inTranscript(q, [turn('look @/Users/me/Desktop/Other.png', 101000)]), false)
+  assert.equal(G.inTranscript(sending, []), false); assert.equal(G.inTranscript(null, [turn('yes', 101000)]), false)
+  assert.equal(G.inTranscript(sending, [turn('yes', 60000)]), false) // the same word, sent before
+  assert.equal(G.inTranscript(sending, [turn('no', 101000)]), false)
+  assert.equal(G.inTranscript(sending, [{ user: null, items: [{ k: 'text', text: 'yes' }] }]), false)
+})
 console.log(n + ' checks run')

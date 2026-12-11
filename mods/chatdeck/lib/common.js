@@ -5,7 +5,7 @@ import { agents, spaces, terminals, panes, shared, setShared, exec, hc, home, ap
 import * as fs from "fs/promises";
 import { rawDialog, parseDialog } from "../bin/dialog.mjs";
 import { tracker } from "../bin/approvals.mjs";
-import { deliver, isDuplicate, overlaps } from "./sendguard.js";
+import { deliver, isDuplicate, overlaps, inTranscript } from "./sendguard.js";
 export { overlaps };
 import net from "net";
 
@@ -432,7 +432,14 @@ export async function send(addr, text) {
 const SEND_STALE = 180000;
 export const sendingOf = (addr) => { const s = S("sending", {})[addr]; return s && Date.now() - s.at < SEND_STALE ? s : null; };
 const lastSent = {}; // addr -> { text, at }: the last message handed to the terminal (a double send is refused, a click on what is already typed there only presses Enter)
+// The send has shown up in the transcript: end "Sending…" (it holds the queue behind it) whatever kept it going.
+export const clearSending = (addr, id) => { if (S("sending", {})[addr]?.id === id) patchS("sending", addr, undefined); };
+export { inTranscript };
 export const lastSentOf = (addr) => lastSent[addr] || null;
+// Herdr has no setTimeout: a wait is cx.sleep of a live task context. The newest cx seen (any click or timer) is kept for the send flow.
+let napCx = null;
+export const useCx = (cx) => { if (cx && typeof cx.sleep === "function") napCx = cx; };
+const napFor = (ms) => (napCx ? napCx.sleep(ms) : Promise.resolve());
 export function sendMessage(addr, text, opts = {}) {
   if (!addr || !text) return;
   if (!opts.retry && isDuplicate(lastSent[addr], text)) return;
@@ -444,9 +451,9 @@ export function sendMessage(addr, text, opts = {}) {
     // Stop the turn first, then let it settle (hc wait returns once it stops working).
     if (opts.interrupt) { try { await interrupt(addr); await exec("hc", ["wait", addr, "--timeout", "5"], { timeout: 10000 }); } catch {} }
     // "Sending" lasts until the terminal has taken it: the input box is read back and Enter pressed again if the text is still there.
-    const r = opts.typed ? await deliver({ send: async () => { await keysTo(addr, "enter"); return { ok: true }; }, box: async (a) => parseSuggestion(await screen(a)), keys: keysTo, sleep: (ms) => new Promise((x) => setTimeout(x, ms)) }, addr, text)
-      : await deliver({ send, box: async (a) => parseSuggestion(await screen(a)), keys: keysTo, sleep: (ms) => new Promise((x) => setTimeout(x, ms)) }, addr, text);
-    if (S("sending", {})[addr]?.id === id) patchS("sending", addr, undefined);
+    const r = opts.typed ? await deliver({ send: async () => { await keysTo(addr, "enter"); return { ok: true }; }, box: async (a) => parseSuggestion(await screen(a)), keys: keysTo, sleep: napFor }, addr, text)
+      : await deliver({ send, box: async (a) => parseSuggestion(await screen(a)), keys: keysTo, sleep: napFor }, addr, text);
+    clearSending(addr, id);
     if (!r.ok) {
       const q = S("queue", {})[addr] || [];
       patchS("queue", addr, [{ id, text, typed: r.typed || undefined, failed: r.blocked ? "the agent is waiting on a question" : r.why }, ...q.filter((x) => x.id !== id)]);

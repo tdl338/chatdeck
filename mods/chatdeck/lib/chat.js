@@ -5,7 +5,7 @@ import { h_flex, v_flex, TextareaState, Textarea, ScrollHandle, TextView } from 
 import { theme, props, agents, spaces, terminals, hc, run, checking, pickFiles, window, notify, settings, closeOverlay, watchFolder } from "herdr";
 import { loadCmds, cmdMenu, cmdRows, cmdModalView } from "./cmds.js";
 import { filterCmds, merge as mergeCmds } from "../bin/commands.mjs";
-import { sendMessage, sendingOf, lastSentOf, overlaps, isPast, pastOf, resumePast, parseSuggestion, parseActivity, parseRelay } from "./common.js";
+import { useCx, sendMessage, sendingOf, clearSending, inTranscript, lastSentOf, overlaps, isPast, pastOf, resumePast, parseSuggestion, parseActivity, parseRelay } from "./common.js";
 import { S, setS, patchS, currentAddress, convos, isCoord, viewOf, transcriptPath, transcript, bridge, verdicts, send, keysTo, interrupt, screen, parseDialog, rawDialog, recordDialogMiss, noteStatus, answerDialog, noteDialog, resolvedElsewhere, setView, openConvo,
   statusColor, statusWord, btn, iconBtn, ICON, effortName, mono, hhmm, isClaudeTerm, nameOf, digestFloats, dot, onScreen } from "./common.js";
 
@@ -142,6 +142,7 @@ export class Chat extends View {
   }
 
   tick(cx, force) {
+    useCx(cx);
     const addr = this.addrNow();
     const changed = addr !== this.addr;
     if (this.float) {
@@ -285,6 +286,7 @@ export class Chat extends View {
   }
 
   submit(cx) {
+    useCx(cx);
     const text = this.input.value().trim();
     const files = this.chips.map((c) => (/\s/.test(c) ? '"' + c + '"' : c));
     if (!text && !files.length) return;
@@ -742,7 +744,9 @@ export class Chat extends View {
     if (this.notice) body.push(h_flex().py(10).px(14).gap(10).items_center().rounded(10).border(1).border_color(this.notice.kind === "fail" ? t.blocked : t.border).bg(t.surface)
       .child(div().flex_1().text_size(12.5).text_color(t.foreground).child(this.notice.text)).child(iconBtn(t, "nt-x", ICON("close"), "Dismiss", (_e, cx) => { this.notice = null; cx.notify(); }, 24)));
     // On its way: hc types it once the terminal is quiet (and holds it while a draft is typed in the terminal itself).
-    const sending = sendingOf(addr);
+    let sending = sendingOf(addr);
+    // Already in the transcript: delivered. Don't show "Sending…" for it, and let the queue behind it go.
+    if (sending && inTranscript(sending, this.turns())) { const sid = sending.id; sending = null; cx.timer.after(0, () => clearSending(addr, sid)); }
     if (sending) body.push(v_flex().self_end().max_w("72%").items_end().gap(4)
       .child(div().rounded_tl(14).rounded_tr(14).rounded_bl(14).rounded_br(4).bg(t.raised).py(10).px(14).text_size(14).text_color(t.muted).child(sending.text))
       .child(h_flex().gap(6).items_center().child(dot(t.dim, 6))

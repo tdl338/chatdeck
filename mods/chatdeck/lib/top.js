@@ -3,7 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, run, window, openOverlay, closeOverlay, nextCommand, checking, setWindowTitle, spaces, settings, layout } from "herdr";
-import { currentAddress, isCoord, dispatchQueues, convos, pastOf, ago, activeTab, isPast, openCoord, openConvo } from "./common.js";
+import { useCx, currentAddress, isCoord, dispatchQueues, convos, pastOf, ago, activeTab, isPast, openCoord, openConvo } from "./common.js";
 import { pollTools, isHub, openHub, openToolPop } from "./tools.js";
 import { S, setS, currentConvo, viewOf, setView, applyView, toggleRail, railFolded, setRailFolded, canSplit, findNode, iconBtn, ICON, digestFloats } from "./common.js";
 
@@ -17,7 +17,7 @@ export function openSearch() {
 // Commands, the window title and the per-conversation view live in the header (one copy).
 function watch(view, cx) {
   view.lastTitle = null;
-  cx.timer.every(1000, () => dispatchQueues());
+  cx.timer.every(1000, (cx) => { useCx(cx); dispatchQueues(); });
   // The micro tools (lib/tools.js): read their status files every couple of seconds and publish what changed.
   cx.spawn(async () => { try { await pollTools(); } catch {} });
   cx.timer.every(2000, (cx) => { if (onScreen()) cx.spawn(async () => { try { await pollTools(); } catch {} }); });
