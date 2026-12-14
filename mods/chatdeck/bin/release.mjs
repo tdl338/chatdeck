@@ -5,6 +5,7 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { homedir } from 'node:os'
 
 const tail = (s, n = 6) => String(s || '').replace(/\u001b\[[0-9;]*m/g, '').trim().split('\n').slice(-n).join('\n').slice(-600)
 /** Replace anything that looks like a token in text we show. */
@@ -27,11 +28,66 @@ export function bumpChangelog(text, version, date) {
 }
 export const notesOf = (text, version) => { const m = new RegExp('^## ' + version.replace(/\./g, '\\.') + ' \\(.*\\)\\s*$', 'm').exec(text); if (!m) return ''; const rest = text.slice(m.index + m[0].length), n = rest.search(/^## /m); return (n < 0 ? rest : rest.slice(0, n)).trim() }
 
-/** The release. opts: as (gh user), run (injected for tests), date, modDir (default mods/chatdeck), waitMin, polls, pollMs.
+// ---- What a release must not publish (T71) ---------------------------------------------------------------------
+// The public repository must never contain the words it guards against, so they live outside it, in the installed data folder:
+//   chatdeck-data/release-denylist.txt   one case-insensitive regular expression per line (blank lines and # comments are skipped)
+//   chatdeck-data/config.json            { "release_authors": ["name@example.com", ...] }  the emails commits may be authored and committed by
+// Before anything is pushed: the commit messages, the added lines and file names of the diff, the tag and title and the release notes are matched
+// against every denylist line, and every commit's author and committer email must be a listed author. Missing files: refused, with how to make them.
+// A refusal names the denylist LINE NUMBER and where it matched, never the matched text (this output ends up in logs).
+const dataDirOf = (opts = {}) => opts.dataDir || join(process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app'), 'chatdeck-data')
+export function loadGuard(dataDir) {
+  const deny = join(dataDir, 'release-denylist.txt'), cfg = join(dataDir, 'config.json')
+  if (!existsSync(deny)) return { error: 'no release denylist: create ' + deny + ' with one case-insensitive regular expression per line (client or person names that must never reach the public repository). The file stays outside the repository on purpose.' }
+  const patterns = []
+  const lines = readFileSync(deny, 'utf8').split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].trim(); if (!l || l.startsWith('#')) continue
+    try { patterns.push({ line: i + 1, re: new RegExp(l, 'i') }) } catch { return { error: deny + ' line ' + (i + 1) + ' is not a valid regular expression' } }
+  }
+  if (!patterns.length) return { error: deny + ' has no patterns: an empty denylist guards nothing. Add one regular expression per line.' }
+  let authors = null
+  try { const c = JSON.parse(readFileSync(cfg, 'utf8')); if (Array.isArray(c.release_authors) && c.release_authors.length) authors = c.release_authors.map((x) => String(x).trim().toLowerCase()).filter(Boolean) } catch {}
+  if (!authors || !authors.length) return { error: 'no allowed release authors: add "release_authors": ["you@example.com"] to ' + cfg + ' (the emails the release commits may be authored and committed with)' }
+  return { patterns, authors }
+}
+/** null when the release may go out, else the reason. git(...) runs git in the repository; notes/title/tag are what the release will publish. */
+export function releaseGuard(git, guard, { tag, title, notes }) {
+  const baseRef = ['origin/main', 'main'].find((r) => git('rev-parse', '--verify', '-q', r + '^{commit}').code === 0)
+  if (!baseRef) return 'cannot check the release: neither origin/main nor main exists to compare against'
+  const range = baseRef + '..HEAD'
+  const hits = []
+  const scan = (where, text) => { for (const p of guard.patterns) if (p.re.test(text)) hits.push('denylist line ' + p.line + ' matches in ' + where) }
+  const log = git('log', '--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x1e', range)
+  if (log.code !== 0) return 'cannot check the release: git log ' + range + ' failed'
+  const bad = []
+  for (const rec of log.out.split('\x1e')) {
+    const f = rec.replace(/^\n/, '').split('\x1f'); if (f.length < 6) continue
+    const sha = f[0].slice(0, 9)
+    scan('the message of commit ' + sha, f[5]); scan('the author name of commit ' + sha, f[1]); scan('the committer name of commit ' + sha, f[3]); scan('an author email of commit ' + sha, f[2] + ' ' + f[4])
+    for (const e of [f[2], f[4]]) if (!guard.authors.includes(e.trim().toLowerCase())) bad.push(sha + ' (' + (e.trim() ? 'an email that is not in release_authors' : 'no email') + ')')
+  }
+  const diff = git('diff', '--no-color', '-U0', baseRef + '...HEAD')
+  if (diff.code !== 0) return 'cannot check the release: git diff ' + baseRef + '...HEAD failed'
+  let file = '?', nfile = 0
+  for (const l of diff.out.split('\n')) {
+    if (l.startsWith('+++ ')) { file = l.slice(6); nfile++; scan('a file name in the diff', file) } else if (l.startsWith('--- ')) continue
+    else if (l.startsWith('+')) scan('an added line in file number ' + nfile + ' of the diff (git diff --stat lists them)', l.slice(1))
+  }
+  scan('the tag name', tag); scan('the release title', title); scan('the release notes', notes || '')
+  const seen = [...new Set(hits)]
+  if (!seen.length && !bad.length) return null
+  return 'release refused before anything was pushed. ' + (seen.length ? 'Denylisted text (' + seen.length + ' places; the words are not repeated here): ' + seen.slice(0, 8).join('; ') + (seen.length > 8 ? '; ...' : '') + '. ' : '') +
+    (bad.length ? 'Commits with an author or committer email that is not a listed release author: ' + bad.slice(0, 8).join(', ') + '. ' : '') + 'Fix the history (the work goes into a fresh scrubbed commit) and run it again.'
+}
+
+/** The release. opts: as (gh user), dataDir (where release-denylist.txt and config.json live), run (injected for tests), date, modDir (default mods/chatdeck), waitMin, polls, pollMs.
  *  Returns { ok, steps, stopped, pr, version }. Steps already done stay done: a rerun skips a bump that is committed and a PR that exists. */
 export function release(repo, version, opts = {}) {
   const run = opts.run || defaultRun, steps = [], date = opts.date || new Date().toISOString().slice(0, 10)
-  const step = (name, ok, detail) => { steps.push({ step: name, ok, detail: scrub(detail, token) }); return ok }
+  const J = opts.journal || null   // B8: a finished step is journaled; a rerun continues after the last finished one
+  const step = (name, ok, detail, extra) => { steps.push({ step: name, ok, detail: scrub(detail, token) }); if (J) J.record(name, ok, scrub(detail, token), extra); return ok }
+  const skip = (name, why) => { steps.push({ step: name, ok: true, detail: 'done in the earlier run (' + why + '): skipped' }); return true }
   const res = (ok, stopped, extra = {}) => ({ ok, steps, stopped, version, ...extra })
   let token = null
   if (!validVersion(version)) return res(false, 'the version must look like 1.2.3')
@@ -61,27 +117,46 @@ export function release(repo, version, opts = {}) {
     const add = git('add', modFile, logFile), c = git('commit', '-q', '-m', 'Release v' + version)
     if (!step('bump', add.code === 0 && c.code === 0, 'mod.json ' + current + ' → ' + version + ', CHANGELOG heading, committed' + (c.code ? ': ' + tail(c.err + c.out, 3) : ''))) return res(false, 'the commit failed; mod.json and CHANGELOG.md are changed in the working tree')
   } else step('bump', true, 'already at ' + version + ' (a rerun): skipped')
+  // 1b what must not be published: checked on everything the release will publish, before the push (and again on every rerun)
+  const guard = loadGuard(dataDirOf(opts))
+  if (guard.error) return res(false, guard.error)
+  const gerr = releaseGuard((...a) => git(...a), guard, { tag: 'v' + version, title: 'v' + version, notes: notesOf(readFileSync(logFile, 'utf8'), version) })
+  if (!step('guard', !gerr, gerr || 'no denylisted text, all authors listed')) return res(false, gerr)
   // 2 push
-  const push = git('push', '-u', 'origin', br)
-  if (!step('push', push.code === 0, 'git push -u origin ' + br + (push.code ? ': ' + tail(push.err, 4) : ''))) return res(false, 'the push failed; the bump is committed locally. Run it again after fixing that')
+  const headSha = git('rev-parse', 'HEAD').out
+  if (J && J.done('push') && J.data.pushedSha === headSha) skip('push', 'pushed ' + String(headSha).slice(0, 9))
+  else {
+    const push = git('push', '-u', 'origin', br)
+    if (!step('push', push.code === 0, 'git push -u origin ' + br + (push.code ? ': ' + tail(push.err, 4) : ''), push.code === 0 ? { pushedSha: headSha } : undefined)) return res(false, 'the push failed; the bump is committed locally. Run it again after fixing that')
+  }
   // 3 PR (one may exist: a rerun)
   const notes = notesOf(readFileSync(logFile, 'utf8'), version)
-  let pr = gh('pr', 'view', br, '--json', 'number,state'), num = null, prj = null
+  let pr = null, num = null, prj = null
+  if (J && J.done('pr') && J.data.pr) { num = String(J.data.pr); skip('pr', 'PR #' + num) } else {
+  pr = gh('pr', 'view', br, '--json', 'number,state')
   try { prj = pr.code === 0 ? JSON.parse(pr.out) : null } catch {}
-  if (prj && prj.state === 'OPEN' && prj.number) { num = String(prj.number); step('pr', true, 'PR #' + num + ' already open') } else {
+  if (prj && prj.state === 'OPEN' && prj.number) { num = String(prj.number); step('pr', true, 'PR #' + num + ' already open', { pr: num }) } else {
     const made = gh('pr', 'create', '--base', 'main', '--head', br, '--title', 'Release v' + version, '--body', notes + '\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)')
     const m = /\/pull\/(\d+)/.exec(made.out); num = m ? m[1] : null
-    if (!step('pr', made.code === 0 && Boolean(num), made.code === 0 ? 'opened PR #' + num : tail(made.err, 4))) return res(false, 'the PR could not be opened')
+    if (!step('pr', made.code === 0 && Boolean(num), made.code === 0 ? 'opened PR #' + num : tail(made.err, 4), num ? { pr: num } : undefined)) return res(false, 'the PR could not be opened')
+  }
   }
   // 4 checks
   // Checks may not be reported for a few seconds after the PR opens, and can run for a long time: poll for them, then watch with a long limit.
   let w = null
+  if (J && J.done('merge')) skip('checks', 'merged')
+  else if (J && J.done('checks')) skip('checks', 'passed on PR #' + num)
+  else {
   for (let k = 0; k < (opts.polls ?? 6); k++) { w = run('gh', ['pr', 'checks', num, '--watch', '--interval', '10'], { cwd: repo, env, timeoutMs: (opts.waitMin ?? 30) * 60000 }); if (!/no checks reported/i.test(w.out + w.err)) break; sleepMs(opts.pollMs ?? 10000) }
   const noChecks = /no checks reported/i.test(w.out + w.err)
   if (!step('checks', w.code === 0, w.code === 0 ? 'checks passed on PR #' + num : w.code === 124 ? 'still running after ' + (opts.waitMin ?? 30) + ' min' : noChecks ? 'the PR reports no checks' : tail(w.out + '\n' + w.err, 6))) return res(false, w.code === 124 ? 'the checks did not finish in ' + (opts.waitMin ?? 30) + ' min (--wait <min> gives them longer). PR #' + num + ' is open; run team release again later' : 'the PR\'s checks did not pass' + (noChecks ? ' (none ran)' : '') + '. PR #' + num + ' is open; fix it and run team release again', { pr: num })
+  }
   // 5 merge
-  const mg = gh('pr', 'merge', num, '--squash', '--delete-branch=false')
-  if (!step('merge', mg.code === 0, mg.code === 0 ? 'squash-merged PR #' + num : tail(mg.err, 4))) return res(false, 'the merge failed; PR #' + num + ' stays open', { pr: num })
+  if (J && J.done('merge')) skip('merge', 'squash-merged PR #' + num)
+  else {
+    const mg = gh('pr', 'merge', num, '--squash', '--delete-branch=false')
+    if (!step('merge', mg.code === 0, mg.code === 0 ? 'squash-merged PR #' + num : tail(mg.err, 4))) return res(false, 'the merge failed; PR #' + num + ' stays open', { pr: num })
+  }
   // 6 tag + release (on main, as merged)
   const rl = gh('release', 'create', 'v' + version, '--target', 'main', '--title', 'v' + version, '--notes', notes || 'Release v' + version)
   if (!step('release', rl.code === 0, rl.code === 0 ? 'tag and release v' + version : tail(rl.err, 4))) return res(false, 'merged, but the tag and release failed: create them with gh release create v' + version + ' --target main', { pr: num })
@@ -92,6 +167,7 @@ export function release(repo, version, opts = {}) {
 export function releaseText(version, r) {
   const L = ['release ' + version + ': ' + (r.ok ? 'done' : 'STOPPED')]
   for (const s of r.steps) L.push((s.ok ? '  ok    ' : '  FAIL  ') + s.step + ': ' + s.detail.replace(/\n/g, '\n        '))
+  if (r.note) L.push(r.note)
   if (r.stopped) L.push(r.stopped)
   return L.join('\n')
 }

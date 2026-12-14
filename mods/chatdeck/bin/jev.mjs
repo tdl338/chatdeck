@@ -108,6 +108,33 @@ export const largeContext = (c) => Boolean(c) && (c.kb >= LARGE_CONTEXT_KB || (c
 /** How many of these files (repo-relative paths) the task text names, by path or by file name. */
 export function taskOverlap(files, text) { const t = String(text || '').replace(/\\/g, '/'); return files.filter((f) => t.includes(f) || t.includes(f.split('/').pop())).length }
 
+/** B10 (d): closed members whose files the new task names, best first. ended: endedOf(); filesOf(name) -> repo-relative files or null; kbOf(name) -> context KB or null.
+ * Score = files named, less a resume cost: a member whose conversation is large and stale is slower and dearer to bring back (B10 b). Only live-resumable ones (a session id, not resumed yet). */
+export function resumeOffers(ended, text, filesOf, kbOf = () => null) {
+  const out = []
+  for (const e of Object.values(ended || {})) {
+    if (!e || !e.session || e.resumedAt || e.life === 'short' || e.role === 'lead') continue
+    const files = filesOf(e.name); if (!files || !files.length) continue
+    const ov = taskOverlap(files, text); if (!ov) continue
+    const kb = kbOf(e.name), heavy = kb != null && kb >= LARGE_CONTEXT_KB
+    out.push({ name: e.name, overlap: ov, kb, heavy, score: ov - (heavy ? 1 : 0), why: e.why || null })
+  }
+  return out.sort((a, b) => b.score - a.score || b.overlap - a.overlap).filter((o) => o.score > 0)
+}
+/** B10 (e): idle closes that were resumed within `hours` (a regret). From the log: a stop "closed (idle close)" followed by a resume of the same member. */
+export function regretOf(log, hours = 4) {
+  const closes = {}; let n = 0, regret = 0
+  for (const e of log) {
+    if (e.kind === 'stop' && /closed \(idle close\)/.test(e.text || '')) { n++; closes[e.to] = Date.parse(e.t || '') || null }
+    else if (e.kind === 'resume' && closes[e.to] !== undefined) {
+      const t = Date.parse(e.t || '')
+      if (closes[e.to] && t && t - closes[e.to] <= hours * 3600000) regret++
+      delete closes[e.to]
+    }
+  }
+  return { closed: n, regretted: regret, hours, rate: n ? regret / n : null }
+}
+
 /** How a pick turned out, from the board task's history since it was given (start or reuse): rejected, blocked, done (first time) or open. */
 export function outcomeOf(task) {
   if (!task) return 'unknown'
@@ -134,6 +161,6 @@ export function statsOf(log, tasks) {
     picks: picks.length, started: picks.filter((e) => e.kind === 'start').length, reused: picks.filter((e) => e.kind === 'reuse').length,
     by_model: tally((e) => e.kind === 'start' ? e.model : null), by_effort: tally((e) => e.kind === 'start' ? e.effort : null),
     jev_picks: starts.length, fallbacks: starts.filter(fell).length, low_confidence: starts.filter((e) => /unsure/.test((e.route || {}).why || '')).length,
-    soft: starts.filter((e) => (e.route || {}).soft).length, outcomes,
+    soft: starts.filter((e) => (e.route || {}).soft).length, outcomes, idle_close: regretOf(log),
   }
 }

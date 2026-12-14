@@ -249,9 +249,9 @@ try {
     const k = (spec) => { const r = team(null, ['tools', 'ghost2', spec]); return r.json ? r.json.kit : 'error: ' + (r.err + r.out).trim().slice(0, 120) }
     const steps = [
       [k('lean+artifacts'), 'lean+artifacts'],
-      [k('+mcp:fireflies,mcp:claude.ai_acme_ops'), 'lean+artifacts+mcp:Fireflies+mcp:Acme_Ops'],
-      [k('+mcp:app-stack'), 'lean+artifacts+mcp:Fireflies+mcp:Acme_Ops+mcp:app-stack'],
-      [k('-mcp:acme_ops'), 'lean+artifacts+mcp:Fireflies+mcp:app-stack'],
+      [k('+mcp:fireflies,mcp:claude.ai_acme_ops'), 'lean+artifacts+mcp:Acme_Ops+mcp:Fireflies'],
+      [k('+mcp:app-stack'), 'lean+artifacts+mcp:Acme_Ops+mcp:app-stack+mcp:Fireflies'],
+      [k('-mcp:acme_ops'), 'lean+artifacts+mcp:app-stack+mcp:Fireflies'],
       [k('+mcp'), 'lean+artifacts+mcp'],
       [k('-mcp'), 'lean+artifacts'],
     ]
@@ -418,7 +418,7 @@ try {
     const allow = JSON.stringify(gs.allowedMcpServers || [])
     const shown = team(null, ['tools', 'probe3']).json || {}
     return expect(/"serverUrl":"https:\/\/api\.fireflies\.ai\/mcp"/.test(allow) && /"serverName":"app-stack"/.test(allow) && /"serverName":"chatdeck-none"/.test(allow) && !/Acme/.test(allow)
-      && /\bToolSearch\b/.test(shown.tools || '') && /Fireflies, app-stack/.test(shown.mcp || '') && !lean.allowedMcpServers,
+      && /\bToolSearch\b/.test(shown.tools || '') && /app-stack, Fireflies/.test(shown.mcp || '') && !lean.allowedMcpServers,
       'allow ' + allow + ', tools ' + JSON.stringify(shown) + ', lean ' + JSON.stringify(lean.allowedMcpServers))
   })
 

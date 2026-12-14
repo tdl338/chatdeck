@@ -162,6 +162,7 @@ const round = (x) => (typeof x === 'number' ? Math.round(x * 1000) / 1000 : x)
 
 // ---- the collector -------------------------------------------------------------------------------------------------------------
 const HOME = process.env.HERDR_APP_HOME || join(process.env.HOME || '', '.config', 'herdr-app')
+import { readLogSince } from './logarchive.mjs'
 const statsDir = (team) => join(HOME, 'chatdeck-data', 'stats', team)
 const readJson = (f, d) => { try { return JSON.parse(readFileSync(f, 'utf8')) } catch { return d } }
 const writeJson = (f, o) => { mkdirSync(dirname(f), { recursive: true }); const tmp = f + '.tmp'; writeFileSync(tmp, JSON.stringify(o)); renameSync(tmp, f) }
@@ -169,7 +170,7 @@ const teamDir = (team) => join(HOME, 'chatdeck-data', 'teams', team)
 
 /** The conversations of a team: every terminal each member ran (from the log), and the lead's, with the transcript each one held. */
 export function conversationsOf(team) {
-  let entries = []; try { entries = readFileSync(join(teamDir(team), 'log.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch {}
+  let entries = []; try { entries = readLogSince(teamDir(team), '0000-01-01T00:00:00Z') } catch {}
   const info = readJson(join(teamDir(team), 'team.json'), {})
   const seen = new Set(), out = []
   const add = (member, address, lead) => {
@@ -202,6 +203,8 @@ export function loadConvs(team, list, memo = null) { // memo: a long-running cal
 }
 
 /** Completed tasks (status done) with when they started and finished and how they ended. */
+/** The tasks team board archive moved off the board (the file is one JSON task per line). */
+export function archivedTasks(team) { try { return readFileSync(join(teamDir(team), 'board-archive.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { return [] } }
 export function completedTasks(boardTasks) {
   const out = []
   for (const t of boardTasks) {
@@ -253,7 +256,8 @@ export function gather(team, now = Date.now(), memo = null) {
   const { entries, convs: list, info } = conversationsOf(team)
   const ver = readJson(join(dirname(fileURLToPath(import.meta.url)), '..', 'mod.json'), {}).version
   if (ver) noteVersion(team, ver, now)
-  const board = readJson(join(teamDir(team), 'board.json'), { tasks: [] })
+  const raw = readJson(join(teamDir(team), 'board.json'), { tasks: [] })
+  const board = { ...raw, tasks: [...(raw.tasks || []), ...archivedTasks(team)] } // the archive counts: done work does not vanish from the stats
   const convs = loadConvs(team, list, memo), tasks = completedTasks(board.tasks)
   const lead = convs.find((c) => c.lead), k = {}; if (lead) for (const m of lead.data.msgs) k[m[1]] = (k[m[1]] || 0) + 1
   const leadModel = Object.entries(k).sort((a, b) => b[1] - a[1]).map(([m]) => m)[0] || null
@@ -331,7 +335,7 @@ export function collectAll(opts = {}) {
 export function approvalsOf(team, { days = 7, now = Date.now(), min = CANDIDATE_MIN } = {}) {
   let entries = []; try { entries = parseLines(readFileSync(join(HOME, 'chatdeck-data', 'approvals.jsonl'), 'utf8')) } catch {}
   const from = now - days * 86400000, ids = team === ALL ? teamIds() : [team]
-  let tasks = 0; for (const id of ids) tasks += completedTasks(readJson(join(teamDir(id), 'board.json'), { tasks: [] }).tasks || []).filter((t) => t.doneAt >= from && t.doneAt < now + 1).length
+  let tasks = 0; for (const id of ids) tasks += completedTasks([...(readJson(join(teamDir(id), 'board.json'), { tasks: [] }).tasks || []), ...archivedTasks(id)]).filter((t) => t.doneAt >= from && t.doneAt < now + 1).length
   const r = { ...rollup(entries, { from, to: now + 1, team: team === ALL ? null : team, tasks, min }), days, at: new Date(now).toISOString() }
   try { writeJson(join(statsDir(team), 'approvals.json'), r) } catch {}
   return r

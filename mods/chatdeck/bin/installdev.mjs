@@ -120,7 +120,10 @@ export function rollback(home, bak, newDirs = []) {
 /** The whole thing. Options: base (ref), force, dryOnly, skipTests. Returns { ok, steps: [{ step, ok, detail }], backup, stopped }.
  *  It never throws for a failed step: the failed step is the last one in `steps`, and `stopped` says what to do. */
 export function installDev(repo, branch, home, opts = {}) {
-  const steps = [], step = (name, ok, detail) => { steps.push({ step: name, ok, detail }); return ok }
+  // B8: a finished step is journaled (opts.journal, bin/journal.mjs); a rerun of the same work continues after the last finished step.
+  const J = opts.journal || null
+  const steps = [], step = (name, ok, detail, extra) => { steps.push({ step: name, ok, detail }); if (J) J.record(name, ok, detail, extra); return ok }
+  const skip = (name, why) => { steps.push({ step: name, ok: true, detail: 'done in the earlier run' + (why ? ' (' + why + ')' : '') + ': skipped' }); return true }
   const res = (ok, stopped, extra = {}) => ({ ok, steps, stopped, ...extra })
   const ref = git(repo, ['rev-parse', '--verify', '--quiet', branch + '^{commit}'])
   if (ref.code) return res(false, 'no branch or commit "' + branch + '" in this repository')
@@ -130,38 +133,48 @@ export function installDev(repo, branch, home, opts = {}) {
   let files; try { files = changedFiles(repo, baseRef, branch) } catch (e) { return res(false, String(e.message)) }
   if (!files.length) return res(false, branch + ' changes nothing under mods/ since ' + baseRef.slice(0, 9) + ': nothing to install')
   // 1 tests
-  const tree = mkdtempSync(join(tmpdir(), 'idev-tree-')); let tests
-  try {
-    exportTree(repo, branch, join(tree, 'src'))
-    tests = opts.skipTests ? [] : runTests(join(tree, 'src'))
-  } catch (e) { rmSync(tree, { recursive: true, force: true }); return res(false, String(e.message)) }
-  rmSync(tree, { recursive: true, force: true })
-  const bad = tests.filter((t) => !t.ok)
-  if (!step('tests', !bad.length, opts.skipTests ? 'skipped (--skip-tests)' : tests.length - bad.length + ' of ' + tests.length + ' suites passed' + (bad.length ? '; failed: ' + bad.map((t) => t.name + '\n' + t.tail).join('\n') : ''))) return res(false, 'the branch\'s tests fail; nothing was touched', { tests })
+  const resumedPast = (name) => J && J.done(name)
+  let tests = [], bad = []
+  if (!resumedPast('tests')) {
+    const tree = mkdtempSync(join(tmpdir(), 'idev-tree-'))
+    try {
+      exportTree(repo, branch, join(tree, 'src'))
+      tests = opts.skipTests ? [] : runTests(join(tree, 'src'))
+    } catch (e) { rmSync(tree, { recursive: true, force: true }); return res(false, String(e.message)) }
+    rmSync(tree, { recursive: true, force: true })
+    bad = tests.filter((t) => !t.ok)
+  }
+  if (resumedPast('tests')) skip('tests', 'tests passed')
+  else if (!step('tests', !bad.length, opts.skipTests ? 'skipped (--skip-tests)' : tests.length - bad.length + ' of ' + tests.length + ' suites passed' + (bad.length ? '; failed: ' + bad.map((t) => t.name + '\n' + t.tail).join('\n') : ''))) return res(false, 'the branch\'s tests fail; nothing was touched', { tests })
   // 2 files against the install
   const kinds = classify(repo, baseRef, branch, home, files), differ = kinds.filter((k) => k.kind === 'differs')
   const count = (k) => kinds.filter((x) => x.kind === k).length
-  step('files', !differ.length || Boolean(opts.force), kinds.length + ' files: ' + ['new', 'clean', 'same', 'differs', 'removed'].map((k) => count(k) + ' ' + k).join(', ') + (differ.length ? '; differs: ' + differ.map((d) => d.path).join(', ') + (opts.force ? ' (--force: replaced)' : '') : ''))
-  if (differ.length && !opts.force) return res(false, 'the install has changes the branch does not start from (' + differ.length + ' file' + (differ.length === 1 ? '' : 's') + '). Name the branch the install came from with --base <ref>, or replace them anyway with --force; nothing was touched', { files: kinds })
+  const resumedFiles = resumedPast('files')
+  if (resumedFiles) skip('files'); else step('files', !differ.length || Boolean(opts.force), kinds.length + ' files: ' + ['new', 'clean', 'same', 'differs', 'removed'].map((k) => count(k) + ' ' + k).join(', ') + (differ.length ? '; differs: ' + differ.map((d) => d.path).join(', ') + (opts.force ? ' (--force: replaced)' : '') : ''))
+  if (differ.length && !opts.force && !resumedFiles) return res(false, 'the install has changes the branch does not start from (' + differ.length + ' file' + (differ.length === 1 ? '' : 's') + '). Name the branch the install came from with --base <ref>, or replace them anyway with --force; nothing was touched', { files: kinds })
   const todo = kinds.filter((k) => k.kind !== 'same' && k.kind !== 'removed')
-  if (!todo.length) return res(true, null, { files: kinds, nothing: true, note: 'the install already has every file of the branch' })
+  if (!todo.length && !resumedPast('backup')) return res(true, null, { files: kinds, nothing: true, note: 'the install already has every file of the branch' })
   // 3 dry run
-  const dry = dryRun(repo, branch, home, kinds), dryBad = dry.filter((d) => !d.ok)
-  if (!step('dry run', !dryBad.length, 'herdr-app check on a scratch copy: ' + (dry.map((d) => d.mod + (d.ok ? ' ok' : ' FAILED\n' + d.out)).join('; ') || 'no mod to check'))) return res(false, 'the dry run fails; nothing was touched', { files: kinds })
+  const resumedDry = resumedPast('dry run')
+  const dry = resumedDry ? [] : dryRun(repo, branch, home, kinds), dryBad = dry.filter((d) => !d.ok)
+  if (resumedDry) skip('dry run'); else if (!step('dry run', !dryBad.length, 'herdr-app check on a scratch copy: ' + (dry.map((d) => d.mod + (d.ok ? ' ok' : ' FAILED\n' + d.out)).join('; ') || 'no mod to check'))) return res(false, 'the dry run fails; nothing was touched', { files: kinds })
   if (opts.dryOnly) return res(true, null, { files: kinds, dryOnly: true })
   // 4 backup, 5 copy, 6 check, 7 rollback
   let bak, newDirs = []
   try {
-    bak = backup(home, kinds, { branch, head, base: baseRef.slice(0, 9) }, branch)
-    step('backup', true, bak.dir + ' (' + bak.replaced.length + ' replaced, ' + bak.created.length + ' new)')
-    newDirs = apply(repo, branch, home, kinds)
-    step('copy', true, todo.length + ' files copied' + (newDirs.length ? ', ' + newDirs.length + ' new folders' : ''))
+    if (resumedPast('backup') && J.data.backup && existsSync(J.data.backup.dir)) { bak = J.data.backup; skip('backup', bak.dir) }
+    else { bak = backup(home, kinds, { branch, head, base: baseRef.slice(0, 9) }, branch); step('backup', true, bak.dir + ' (' + bak.replaced.length + ' replaced, ' + bak.created.length + ' new)', { backup: bak }) }
+    if (resumedPast('copy')) skip('copy')
+    else { newDirs = apply(repo, branch, home, kinds); step('copy', true, todo.length + ' files copied' + (newDirs.length ? ', ' + newDirs.length + ' new folders' : '')) }
+    // After a resumed run the folders made by the interrupted copy are the parents of the files it created.
+    if (!newDirs.length) newDirs = bak.created.map((c) => dirname(join(home, c)))
     const real = modsOf(kinds).map((m) => ({ mod: m, ...(existsSync(join(home, 'mods', m, 'mod.json')) ? checkMod(join(home, 'mods', m), { ...process.env, HERDR_APP_HOME: home }) : { ok: true, out: 'no mod.json' }) })), realBad = real.filter((r) => !r.ok)
     if (step('check', !realBad.length, 'herdr-app check on the install: ' + real.map((r) => r.mod + (r.ok ? ' ok' : ' FAILED\n' + r.out)).join('; '))) return res(true, null, { files: kinds, backup: bak.dir, head })
     throw new Error('herdr-app check failed on the install')
   } catch (e) {
     if (!bak) return res(false, 'could not back up (' + String(e.message).slice(0, 160) + '); nothing was touched')
     let back = null; try { rollback(home, bak, newDirs); back = modsOf(kinds).map((m) => ({ mod: m, ...(existsSync(join(home, 'mods', m, 'mod.json')) ? checkMod(join(home, 'mods', m), { ...process.env, HERDR_APP_HOME: home }) : { ok: true, out: '' }) })) } catch (e2) { step('rollback', false, String(e2.message).slice(0, 200)); return res(false, 'FAILED and the rollback failed: restore by hand from ' + bak.dir, { files: kinds, backup: bak.dir }) }
+    if (J) J.forget('backup', 'copy', 'check')   // the install is back as it was: a rerun backs up and copies again
     step('rollback', back.every((b) => b.ok), 'restored from ' + bak.dir + '; herdr-app check afterwards: ' + back.map((b) => b.mod + (b.ok ? ' ok' : ' FAILED')).join(', '))
     return res(false, String(e.message).slice(0, 200) + '. The install was put back from the backup', { files: kinds, backup: bak.dir, rolledBack: true })
   }

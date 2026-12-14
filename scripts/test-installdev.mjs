@@ -89,6 +89,8 @@ await t('team install-dev: refused without allow install, --dry-run needs none, 
 })
 // ---- release ----
 process.env.GIT_AUTHOR_NAME = process.env.GIT_COMMITTER_NAME = 't'; process.env.GIT_AUTHOR_EMAIL = process.env.GIT_COMMITTER_EMAIL = 't@t'
+const guardFiles = (dir) => { mkdirSync(join(dir, 'chatdeck-data'), { recursive: true }); writeFileSync(join(dir, 'chatdeck-data', 'release-denylist.txt'), '# made-up names only\nfoo-client\nbar[- ]person\n'); writeFileSync(join(dir, 'chatdeck-data', 'config.json'), JSON.stringify({ release_authors: ['t@t'] })) }
+const relApp = join(tmp, 'relapp'); guardFiles(relApp); process.env.HERDR_APP_HOME = relApp
 const relRepo = mkRepo('rel'); sh(relRepo, 'switch', '-q', '-c', 'feat/ship'); write(relRepo, 'mods/chatdeck/bin/a.mjs', 'ship\n'); sh(relRepo, 'commit', '-qam', 'ship')
 const fake = (over = {}) => { const calls = []; const run = (cmd, args, o = {}) => { calls.push({ cmd, args, token: (o.env || {}).GH_TOKEN }); const key = cmd + ' ' + args.filter((a) => !a.startsWith('-c') && !/credential/.test(a)).join(' ')
   for (const [re, r] of Object.entries(over)) if (new RegExp(re).test(key)) return r
@@ -105,7 +107,7 @@ await t('changelog bump and notes', () => {
 })
 await t('release: every step in order, the account\'s token only in the environment of each command, never in the output', () => {
   const { run, calls } = fake(), r = Rl.release(relRepo, '0.1.21', { as: 'acct', run, date: '2026-12-10', pollMs: 0 })
-  assert.equal(r.ok, true, Rl.releaseText('0.1.21', r)); assert.deepEqual(r.steps.map((s) => s.step), ['bump', 'push', 'pr', 'checks', 'merge', 'release', 'installed version']); assert.equal(calls.filter((c) => c.args[1] === 'checks').length, 2, 'polled until checks appeared'); assert.deepEqual(r.steps.map((s) => s.step), ['bump', 'push', 'pr', 'checks', 'merge', 'release', 'installed version'])
+  assert.equal(r.ok, true, Rl.releaseText('0.1.21', r)); assert.deepEqual(r.steps.map((s) => s.step), ['bump', 'guard', 'push', 'pr', 'checks', 'merge', 'release', 'installed version']); assert.equal(calls.filter((c) => c.args[1] === 'checks').length, 2, 'polled until checks appeared'); assert.deepEqual(r.steps.map((s) => s.step), ['bump', 'guard', 'push', 'pr', 'checks', 'merge', 'release', 'installed version'])
   assert.match(readFileSync(join(relRepo, 'mods/chatdeck/mod.json'), 'utf8'), /"version": "0.1.21"/); assert.match(readFileSync(join(relRepo, 'CHANGELOG.md'), 'utf8'), /## Unreleased\n\n## 0\.1\.21 \(2026-12-10\)\n\n- a thing/); assert.match(sh(relRepo, 'log', '-1', '--format=%s'), /Release v0\.1\.21/)
   const outward = calls.filter((c) => (c.cmd === 'gh' && c.args[0] !== 'auth') || (c.cmd === 'git' && c.args.includes('push'))); assert.ok(outward.length >= 5); for (const c of outward) assert.equal(c.token, 'ghp_' + 'T'.repeat(30))
   assert.ok(calls.find((c) => c.cmd === 'gh' && c.args[0] === 'auth').args.includes('--user')); assert.ok(!calls.some((c) => c.cmd === 'gh' && /auth\b.*\b(login|switch)/.test(c.args.join(' '))), 'the global login is never switched')
@@ -145,6 +147,50 @@ await t('release: an open PR is reused (gh JSON), a checks timeout is said to be
   const f = fake({ 'pr view': { code: 0, out: '{"number":7,"state":"OPEN"}', err: '' } }), r = Rl.release(mk(), '0.1.21', { run: f.run, pollMs: 0 })
   assert.equal(r.ok, true, Rl.releaseText('0.1.21', r)); assert.match(r.steps.find((s) => s.step === 'pr').detail, /PR #7 already open/); assert.ok(!f.calls.some((c) => c.args[1] === 'create' && c.args[0] === 'pr'))
   const to = Rl.release(mk(), '0.1.21', { run: fake({ 'pr checks': { code: 124, out: '', err: 'timed out after 1800 s' } }).run, pollMs: 0 }); assert.equal(to.ok, false); assert.match(to.stopped, /did not finish in 30 min \(--wait/)
+})
+// ---- T71: the release guard (denylist and authors live in chatdeck-data, never in the repository; made-up names only) ----
+const shipRepo = (name, fn) => { const r = mkRepo(name); sh(r, 'switch', '-q', '-c', 'feat/' + name); fn(r); sh(r, 'add', '-A'); sh(r, 'commit', '-qm', 'work'); return r }
+const pushed = (calls) => calls.some((c) => c.cmd === 'git' && c.args.includes('push'))
+await t('T71: a denylisted word in the commit message, a changed file, its name or the CHANGELOG refuses the release before the push, without repeating the word', () => {
+  const cases = {
+    'a commit message': (r) => { write(r, 'mods/chatdeck/bin/a.mjs', 'x\n'); sh(r, 'add', '-A'); sh(r, 'commit', '-qm', 'built for Foo-Client'); write(r, 'mods/chatdeck/bin/b.mjs', 'y\n') },
+    'an added line': (r) => write(r, 'mods/chatdeck/bin/a.mjs', '// made for foo-client\n'),
+    'a file name': (r) => write(r, 'mods/chatdeck/bin/bar-person-notes.txt', 'n\n'),
+    'the changelog': (r) => write(r, 'CHANGELOG.md', '# Changelog\n\n## Unreleased\n\n- a thing for Bar Person\n\n## 0.1.20 (2026-12-09)\n\n- old\n'),
+  }
+  for (const [what, fn] of Object.entries(cases)) {
+    const repo = shipRepo('guard-' + what.replace(/\W+/g, '-'), fn), f = fake(), r = Rl.release(repo, '0.1.21', { run: f.run, date: '2026-12-10', pollMs: 0 })
+    assert.equal(r.ok, false, what); assert.match(r.stopped, /refused before anything was pushed/, what); assert.match(r.stopped, /denylist line \d+/, what)
+    assert.ok(!/foo-client|bar[- ]person/i.test(Rl.releaseText('0.1.21', r)), 'the word is not repeated: ' + what); assert.equal(pushed(f.calls), false, 'no push: ' + what)
+    assert.equal(r.steps.at(-1).step, 'guard', what)
+  }
+})
+await t('T71: a commit by an author or committer that is not a listed release author refuses it; a clean release with listed authors goes through', () => {
+  const repo = shipRepo('guard-author', (r) => write(r, 'mods/chatdeck/bin/a.mjs', 'z\n')); sh(repo, 'commit', '-q', '--amend', '--no-edit', '--author=Someone <other@example.com>')
+  const f = fake(), r = Rl.release(repo, '0.1.21', { run: f.run, date: '2026-12-10', pollMs: 0 })
+  assert.equal(r.ok, false); assert.match(r.stopped, /not a listed release author/); assert.equal(pushed(f.calls), false)
+  const ok = shipRepo('guard-clean', (r2) => write(r2, 'mods/chatdeck/bin/a.mjs', 'fine\n')), g = fake(), r2 = Rl.release(ok, '0.1.21', { run: g.run, date: '2026-12-10', pollMs: 0 })
+  assert.equal(r2.ok, true, Rl.releaseText('0.1.21', r2)); assert.ok(r2.steps.some((s) => s.step === 'guard' && s.ok)); assert.ok(pushed(g.calls))
+})
+await t('T71: a missing denylist or author list refuses with how to create it; an empty or invalid one too', () => {
+  const repo = shipRepo('guard-missing', (r) => write(r, 'mods/chatdeck/bin/a.mjs', 'fine\n'))
+  const dd = join(tmp, 'dd-' + Math.random().toString(36).slice(2, 7)), run = (dir) => { const f = fake(); return { r: Rl.release(repo, '0.1.21', { run: f.run, dataDir: dir, date: '2026-12-10', pollMs: 0 }), f } }
+  mkdirSync(dd, { recursive: true }); let o = run(dd); assert.equal(o.r.ok, false); assert.match(o.r.stopped, /no release denylist: create .*release-denylist\.txt/); assert.equal(pushed(o.f.calls), false)
+  writeFileSync(join(dd, 'release-denylist.txt'), '# only a comment\n\n'); o = run(dd); assert.match(o.r.stopped, /no patterns/)
+  writeFileSync(join(dd, 'release-denylist.txt'), 'foo-client\n(\n'); o = run(dd); assert.match(o.r.stopped, /line 2 is not a valid regular expression/)
+  writeFileSync(join(dd, 'release-denylist.txt'), 'foo-client\n'); o = run(dd); assert.match(o.r.stopped, /no allowed release authors: add "release_authors"/); assert.equal(pushed(o.f.calls), false)
+  writeFileSync(join(dd, 'config.json'), JSON.stringify({ release_authors: ['t@t'] })); o = run(dd); assert.equal(o.r.ok, true, Rl.releaseText('0.1.21', o.r))
+})
+await t('T71: the denylist is read from chatdeck-data, not from the repository (a list inside the repo guards nothing and its words are not special)', () => {
+  const repo = shipRepo('guard-repo-list', (r) => { write(r, 'release-denylist.txt', 'zzz-secret\n'); write(r, 'mods/chatdeck/bin/a.mjs', '// zzz-secret\n') })
+  const r = Rl.release(repo, '0.1.21', { run: fake().run, date: '2026-12-10', pollMs: 0 }); assert.equal(r.ok, true, Rl.releaseText('0.1.21', r))
+})
+await t('T71: the guard also checks the tag and the title it is given', () => {
+  const g = { patterns: [{ line: 1, re: /^v0\.1\.99$/i }, { line: 2, re: /secret title/i }], authors: ['t@t'] }
+  const git = (...a) => Rl.defaultRun('git', ['-C', relRepo, ...a])
+  assert.match(Rl.releaseGuard(git, g, { tag: 'v0.1.99', title: 'x', notes: '' }), /denylist line 1 matches in the tag name/)
+  assert.match(Rl.releaseGuard(git, g, { tag: 'v1', title: 'The Secret Title', notes: '' }), /denylist line 2 matches in the release title/)
+  assert.equal(Rl.releaseGuard(git, g, { tag: 'v1', title: 'ok', notes: 'fine' }), null)
 })
 rmSync(tmp, { recursive: true, force: true })
 if (!process.exitCode) process.stdout.write('installdev: ' + passed + ' tests passed\n')

@@ -13,7 +13,7 @@ import { Worker } from 'node:worker_threads'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
-import { writeFileSync, renameSync, mkdirSync } from 'node:fs'
+import { writeFileSync, renameSync, mkdirSync, watch } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { HOME, helperCode, readJson } from './teamkit.mjs'
 
@@ -69,6 +69,25 @@ if (!CHILD) {
   }
   const runJob = (job, args) => new Promise((res) => { if (!worker) startWorker(); const id = nextId++; pending.set(id, res); worker.postMessage({ id, job, args }) })
 
+  // The code-history spool (provcapture.mjs): the hooks write events into a folder; this worker thread turns them into
+  // rows. Started when something is there (a watch on the folder, and a look every few seconds as a backup).
+  let prov = null, provBusy = false, provAgain = false
+  const provDir = join(HOME, 'chatdeck-data', 'prov-spool')
+  const provRun = () => {
+    if (process.env.CHATDECK_NO_PROV) return
+    if (provBusy) { provAgain = true; return }
+    if (!prov) {
+      prov = new Worker(new URL('./provworker.mjs', import.meta.url))
+      prov.on('error', (e) => process.stdout.write('prov worker error: ' + ((e && e.stack) || e) + '\n'))
+      prov.on('exit', () => { prov = null; provBusy = false })
+      prov.on('message', (m) => { provBusy = false; if (m.ok === false) process.stdout.write('prov: ' + m.error + '\n'); if (provAgain) { provAgain = false; provRun() } })
+    }
+    provBusy = true
+    prov.postMessage('drain')
+  }
+  try { mkdirSync(provDir, { recursive: true }); watch(provDir, () => provRun()).on('error', () => {}) } catch {}
+  provRun()
+
   let hookRoute = null
   try { hookRoute = (await import('./helperhooks.mjs')).hookRoute } catch {}
 
@@ -116,6 +135,7 @@ if (!CHILD) {
       if (stale()) return restart()
       // Unused for an hour (Herdr closed): stop. Whoever needs it next starts it again.
       if (Date.now() - lastReq > IDLE) { process.stdout.write('Idle for an hour: stopped.\n'); process.exit(0) }
+      provRun()
       if (++n % 6 === 0) {
         writeSecret(INFO, info())
         try { writeFileSync(STATS, JSON.stringify(stats, null, 1)) } catch {}

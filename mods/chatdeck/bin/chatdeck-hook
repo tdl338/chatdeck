@@ -12,6 +12,20 @@ trap '' PIPE
 kind=$1
 shift
 bin=${0%/*}
+# prov: the code-history hooks (PostToolUse, UserPromptSubmit, SessionStart, Stop). Only writes the input into a spool
+# folder and returns, printing nothing (anything printed or exit 2 would reach the agent): the helper does the rest, off
+# the agent's path (provcapture.mjs). Before the read below, which is slow for the large inputs these have (an edit
+# carries the whole file). cat is the one process it starts.
+if [ "$kind" = prov ]; then
+  [ -n "$CHATDECK_NO_PROV" ] && exit 0
+  d=${HERDR_APP_HOME:-$HOME/.config/herdr-app}/chatdeck-data/prov-spool
+  [ -d "$d" ] || mkdir -p "$d" 2>/dev/null
+  # No more than 500 waiting (a helper that is not running consumes none; each holds a whole file): the oldest stay, the helper prunes by age.
+  n=0
+  for f in "$d"/*.ev; do n=$((n + 1)); [ $n -gt 500 ] && exit 0; done
+  { printf '%s\n' "$*"; cat; printf '\n--chatdeck-end--\n'; } > "$d/$$-$RANDOM.ev" 2>/dev/null
+  exit 0
+fi
 # The input: up to 16 KB with the shell's own read (it reads byte by byte, fine for the usual few hundred bytes). A
 # bigger one (a large Write) goes to the script, which reads the rest itself.
 LIMIT=16384

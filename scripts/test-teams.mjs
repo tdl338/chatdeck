@@ -13,9 +13,12 @@ const home = mkdtempSync(join(tmpdir(), 'teams-')); const app = join(home, 'app'
 const S = await import(pathToFileURL(join(bin, 'stats.mjs')).href)
 const X = await import(pathToFileURL(join(bin, 'statstool.mjs')).href)
 let passed = 0
+Date.now = () => Date.UTC(2026, 11, 17, 12)
 const t = async (name, fn) => { try { await fn(); passed++ } catch (e) { console.log('FAIL ' + name + '\n' + (e.stack || e)); process.exitCode = 1 } }
 
-const MIN = 60000, DAY = 86400000, now = Date.now(), base = now - 3 * DAY, iso = (ms) => new Date(ms).toISOString()
+// A fixed clock: stats windows are calendar weeks (Monday, UTC), so fixtures dated "3 days ago" fell into last week whenever the test ran early in a week (T78).
+// Thursday 2026-12-17 noon UTC; the fixtures run Monday 01:00 to Wednesday 01:00 of that same week.
+const MIN = 60000, DAY = 86400000, now = Date.UTC(2026, 11, 17, 12), base = Date.UTC(2026, 11, 14, 1), iso = (ms) => new Date(ms).toISOString()
 const git = (cwd, ...a) => spawnSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' })
 // one real repository and a worktree of it: team A works in the repository, team B in its worktree (one repository, counted once)
 const repo = join(home, 'repo'), wt = join(home, 'repo-wt'); mkdirSync(repo)

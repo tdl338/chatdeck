@@ -9,11 +9,12 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
-import { HOME, SESSIONS, byRank, boardOf, nextTaskFor, changeTask, addTask, addFyi, appendLog, readJson, writeJson, teamFile, readLog, requestsOf } from './teamkit.mjs'
+import { HOME, SESSIONS, doneIdsOf, byRank, boardOf, nextTaskFor, changeTask, addTask, addFyi, appendLog, readJson, writeJson, teamFile, readLog, requestsOf } from './teamkit.mjs'
 import { openSync, readSync, fstatSync, closeSync } from 'node:fs'
 import { ruleClass } from './approvals.mjs'
 import { readPolicies, policyFile, covers, logUse } from './policy.mjs'
 import { checkRules, allowedKinds } from './gaterules.mjs'
+import { snapshot as wipSnapshot } from './wip.mjs'
 // The exact command, with the script's full path: it works even where "team" isn't on PATH.
 const TEAM_JS = join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs').replace(/\\/g, '/')
 const teamCmdText = (args) => 'node "' + TEAM_JS + '" ' + args
@@ -61,6 +62,14 @@ if (event === 'session-start') {
 // gets forgotten. Never twice in a row, and at most once per task every 20 minutes, so it can't loop or nag. The
 // watchdog's later reminder (idle with a task in Doing) stays as a backup.
 if (event === 'stop') {
+  // B2: a turn that ends with uncommitted work leaves a snapshot behind (never touches the branch, index or stash), so a crash,
+  // a limit or a stop right after loses nothing. Quick when the tree is clean (one git status).
+  if (!isLeadHook && !env.CHATDECK_NO_SNAPSHOT) {
+    try {
+      const mine = boardOf(team).tasks.filter((t) => t.owner === name && t.status === 'doing')
+      wipSnapshot(input.cwd || cwd, { team, task: mine.length ? mine[0].id : '_' + name, why: 'turn ended', member: name })
+    } catch {}
+  }
   if (isLeadHook || input.stop_hook_active || env.CHATDECK_NO_STOP_CHECK) allow()
   const doing = boardOf(team).tasks.filter((t) => t.owner === name && t.status === 'doing')
   const reqs = requestsOf(team).filter((x) => x.status === 'open')
@@ -134,13 +143,13 @@ if (event === 'stop') {
 // into the installed Chatdeck (~/.config/herdr-app) or ~/.local/bin unless the person said so (team decided "allow push"); rm -r outside the
 // member's worktree is put to the person as a question. The text is looked at first, and only a hit reads the decisions.
 {
-  const first = checkRules(tool, ti, { cwd: input.cwd || cwd, env, allowed: new Set() })
+  const first = checkRules(tool, ti, { cwd: input.cwd || cwd, env, team, allowed: new Set() })
   if (first) {
     const allowed = allowedKinds(readJson(teamFile(team, 'decisions.json'), []))
     const wt = (readJson(teamFile(team, 'worktrees.json'), {})[name] || {}).path
     // Standing authorizations (team policy): they can relax install and rm for a path they name, never push, pr, merge or release. Each use is logged.
     const policies = readPolicies(policyFile(HOME)), used = []
-    const r = checkRules(tool, ti, { cwd: input.cwd || cwd, worktree: wt, env, allowed,
+    const r = checkRules(tool, ti, { cwd: input.cwd || cwd, worktree: wt, env, team, allowed,
       policy: policies.length ? (info) => covers(policies, { ...info, team, gate: true }) : undefined,
       policyUsed: (p, info) => used.push({ p, info }) })
     // Logged only when the whole command went ahead: a use inside a command that another rule then refused did not happen.
@@ -254,7 +263,7 @@ function lastPersonMessage(path) {
     const you = /^<team-message from="you"[^>]*>([\s\S]*?)<\/team-message>/.exec(t)
     if (you) return { id: e.uuid || e.timestamp, at: e.timestamp, text: you[1].trim() }
     // The latest instruction is from a teammate, Herdr, the watchdog or a restart: not the person's.
-    if (/^<(hc|team-message|team-fyi)\b/.test(t) || /^You are (the lead|")|^(Herdr|Chatdeck) restarted|^Your usage limit has reset/.test(t)) return null
+    if (/^<(hc|team-message|team-fyi)\b/.test(t) || /^You are (the lead|")|^You were stopped and are resumed now|^(Herdr|Chatdeck) restarted|^Your usage limit has reset/.test(t)) return null
     return { id: e.uuid || e.timestamp, at: e.timestamp, text: t }
   }
   return null
@@ -312,7 +321,7 @@ if ((tool === 'Bash' || tool === 'PowerShell') && ti.command) {
   if (mentionsMemory && readsOnly) allow()
 }
 
-const doneIds = new Set(b.tasks.filter((t) => t.status === 'done').map((t) => t.id))
+const doneIds = doneIdsOf(team, b.tasks)
 // Without a task in Doing: take one for the member if there is one it may take, else ask the lead for one.
 const what = tool === 'Bash' ? String(ti.command || '').slice(0, 80) : tool === 'Edit' || tool === 'Write' ? String(ti.file_path || '').split(/[\\/]/).pop() : tool
 const block = (m) => { err('Blocked by the team\'s task board (' + tool + '). ' + m + ' You can still read files and use team and hc commands.\n'); throw new GateExit(2) }

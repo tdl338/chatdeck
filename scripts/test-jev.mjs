@@ -69,4 +69,30 @@ await t('outcomes come from the board history and the stats count them', () => {
   assert.equal(S.picks, 4); assert.equal(S.reused, 1); assert.equal(S.jev_picks, 2); assert.equal(S.fallbacks, 1); assert.equal(S.low_confidence, 1)
   assert.deepEqual(S.by_model, { sonnet: 1, haiku: 1, opus: 1 }); assert.equal(S.outcomes.sonnet.done, 1); assert.equal(S.outcomes.reuse.blocked, 1); assert.equal(S.outcomes.opus.unknown, 1)
 })
+await t('B10 resumeOffers: closed members whose files the task names; large contexts rank down; resumed, short, no-session ones are skipped', () => {
+  const ended = {
+    a: { name: 'a', session: 's1', role: 'implementer', why: 'idle close' },
+    b: { name: 'b', session: 's2', role: 'implementer' },
+    c: { name: 'c', session: 's3', role: 'implementer', resumedAt: 'x' },
+    d: { name: 'd', role: 'implementer' },
+    e: { name: 'e', session: 's5', life: 'short' },
+    f: { name: 'f', session: 's6', role: 'implementer' },
+  }
+  const files = { a: ['bin/x.mjs', 'bin/y.mjs'], b: ['bin/x.mjs'], c: ['bin/x.mjs'], d: ['bin/x.mjs'], e: ['bin/x.mjs'], f: ['lib/none.js'] }
+  const r = J.resumeOffers(ended, 'fix bin/x.mjs and bin/y.mjs', (n) => files[n], (n) => (n === 'a' ? 9000 : null))
+  assert.deepEqual(r.map((o) => o.name), ['a', 'b']) // tie on score 1: the one naming more files first
+  assert.equal(r.find((o) => o.name === 'a').heavy, true); assert.equal(r.find((o) => o.name === 'a').score, 1)
+  assert.deepEqual(J.resumeOffers(ended, 'something else', (n) => files[n]), [])
+})
+await t('B10 regretOf: an idle close resumed within the hours is a regret; other stops and late resumes are not', () => {
+  const at = (h) => new Date(Date.UTC(2026, 11, 11, h)).toISOString()
+  const log = [
+    { t: at(1), kind: 'stop', to: 'a', text: 'closed (idle close): kept as ended' }, { t: at(2), kind: 'resume', to: 'a' },
+    { t: at(1), kind: 'stop', to: 'b', text: 'closed (idle close): kept as ended' }, { t: at(9), kind: 'resume', to: 'b' },
+    { t: at(1), kind: 'stop', to: 'c', text: 'stopped: kept as ended' }, { t: at(2), kind: 'resume', to: 'c' },
+    { t: at(3), kind: 'stop', to: 'd', text: 'closed (idle close): kept as ended' },
+  ]
+  const r = J.regretOf(log); assert.equal(r.closed, 3); assert.equal(r.regretted, 1); assert.ok(Math.abs(r.rate - 1 / 3) < 1e-9)
+  assert.equal(J.regretOf([]).rate, null); assert.deepEqual(J.statsOf(log, []).idle_close, r)
+})
 if (!process.exitCode) process.stdout.write('jev: ' + passed + ' tests passed\n')

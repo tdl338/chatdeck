@@ -31,6 +31,26 @@ await t('writes under the installed Chatdeck and ~/.local/bin are refused', () =
   assert.equal(R.checkRules('Write', { file_path: HOME + '/.config/herdr-app/mods/a.js' }, ctx()).kind, 'install'); assert.equal(R.checkRules('Edit', { file_path: '~/.local/bin/team' }, ctx()).kind, 'install')
   assert.equal(kind('cp x ~/.local/bin/a', ['install']), null); assert.equal(kind('cd ~/.local/bin && touch t'), 'install:deny', 'after a cd')
 })
+await t('C1: redirects that only move a descriptor or write to /dev/null are not writes (and real ones still are)', () => {
+  const AH = '~/.config/herdr-app'
+  // run from inside the installed folder, so that a wrongly read target (&1, &2) would resolve under it: that was the false positive
+  for (const redir of ['2>&1', '>&2', '1>&2', '&>/dev/null', '2>/dev/null', '>/dev/null', '>/dev/null 2>&1', '2>&1 >/dev/null', '2> /dev/null', '> /dev/null', '>&-', '&>> /dev/null'])
+    assert.equal(kind('cd ' + AH + " && node -e 'x' " + redir), null, redir)
+  assert.equal(kind("node -e 'x' 2>&1 | head; ls " + AH), null, 'the original report')
+  for (const c of ['cd ' + AH + ' && echo x > f', 'echo x 2>' + AH + '/f', 'echo x >& ' + AH + '/f', 'echo x >&' + AH + '/f', 'echo x &>' + AH + '/f', 'echo x > ' + AH + '/f 2>&1', 'cd ' + AH + ' && node x 2>err.txt', 'cd ' + AH + ' && echo x >>f', 'cd ' + AH + ' && echo x >& f'])
+    assert.equal(kind(c), 'install:deny', c)
+})
+await t('C6: a team session writes its own team documents (specs, scout) and nothing else under the app home', () => {
+  const T = HOME + '/.config/herdr-app/chatdeck-data/teams/', c2 = (team) => ({ ...ctx(), team })
+  const W = (p, team) => R.checkRules('Write', { file_path: p }, c2(team))
+  assert.equal(W(T + 'chatdeck/specs/task-tracking.md', 'chatdeck'), null); assert.equal(W(T + 'chatdeck/scout/x.md', 'chatdeck'), null); assert.equal(W('~/.config/herdr-app/chatdeck-data/teams/chatdeck/specs/a.md', 'chatdeck'), null)
+  assert.equal(R.checkRules('Edit', { file_path: T + 'chatdeck/specs/sub/a.md' }, c2('chatdeck')), null)
+  for (const [p, team] of [[T + 'other/specs/a.md', 'chatdeck'], [T + 'chatdeck/specs/a.md', 'other'], [T + 'chatdeck/specs/a.md', undefined], [T + 'chatdeck/specs/../board.json', 'chatdeck'], [T + 'chatdeck/board.json', 'chatdeck'], [T + 'chatdeck/decisions.json', 'chatdeck'], [T + 'chatdeck/specsx/a.md', 'chatdeck'], [T + 'chatdeck/scout/../../chatdeck/log.jsonl', 'chatdeck'], [HOME + '/.config/herdr-app/mods/chatdeck/bin/team.mjs', 'chatdeck'], [T + 'chatdeck/specs/a.md', '..'], [T + '../teams/other/specs/a.md', 'chatdeck']])
+    assert.equal(W(p, team)?.kind, 'install', p + ' as ' + team)
+  const B = (command, team) => R.checkRules('Bash', { command }, c2(team))
+  assert.equal(B('cp /tmp/s.md ' + T + 'chatdeck/specs/s.md', 'chatdeck'), null); assert.equal(B('cat x > ' + T + 'chatdeck/scout/n.md', 'chatdeck'), null); assert.equal(B('mkdir -p ' + T + 'chatdeck/specs', 'chatdeck'), null)
+  assert.equal(B('cp /tmp/s.md ' + T + 'other/specs/s.md', 'chatdeck')?.kind, 'install'); assert.equal(B('cp /tmp/s.md ' + T + 'chatdeck/specs/s.md')?.kind, 'install'); assert.equal(B('echo x > ' + T + 'chatdeck/specs/../board.json', 'chatdeck')?.kind, 'install'); assert.equal(B('rm ' + T + 'chatdeck/board.json', 'chatdeck')?.kind, 'install')
+})
 await t('rm -r outside the worktree is a question; inside it, in the temp folder, or allowed it is not', () => {
   for (const c of ['rm -rf /Users/someone/other', 'rm -rf ~', 'rm -r ../..', 'rm -rf /', 'rm -fr $X/a', 'rm -Rf /Users/someone/repo/src', 'cd /x && rm -rf y']) assert.equal(kind(c), 'rm:ask', c)
   assert.equal(kind('rm -rf src build'), null); assert.equal(kind('rm -rf ' + WT + '/dist'), null); assert.equal(kind('rm -rf ../me/x'), null)
@@ -46,6 +66,15 @@ await t('decisions: allow and forbid, kinds, all, later wins', () => {
   assert.equal(A('allow push'), 'push'); assert.equal(A('allow push, pr'), 'pr,push'); assert.equal(A('allow all'), 'install,pr,push,release,rm')
   assert.equal(A('allow push', 'forbid push'), ''); assert.equal(A('allow all', 'forbid release'), 'install,pr,push,rm'); assert.equal(A('Release v1 is fine'), ''); assert.equal(A('allow nothing'), '')
 })
+await t('C2: a decision with a note counts by its start (allow, forbid, every kind)', () => {
+  const A = (...texts) => [...R.allowedKinds(texts.map((text) => ({ text })))].sort().join(',')
+  for (const k of R.KINDS) { assert.equal(A('allow ' + k + ' (any explanation)'), k, k); assert.equal(A('allow ' + k + ' (x)', 'forbid ' + k + ' (the person changed their mind)'), '', k) }
+  assert.equal(A('allow install (any explanation)'), 'install'); assert.equal(A('Allow install: the person said so in chat'), 'install'); assert.equal(A('allow push and pr, thanks'), 'pr,push'); assert.equal(A('allow push pr (both)'), 'pr,push')
+  assert.equal(A('allow all (they trust the team today)'), 'install,pr,push,release,rm'); assert.equal(A('allow all', 'forbid release, push -- after release 0.1.23'), 'install,pr,rm'); assert.equal(A('allow install', 'forbid install -- after install-dev feat/x'), '')
+  assert.equal(A('allow install\n\nContext: a.md'), 'install'); assert.equal(A('allow install -- once'), 'install'); assert.equal(A('forbid install (not now)'), '')
+  for (const no of ['allow installation', 'allow nothing', 'allow', 'allow the install', "don't allow push", 'Release v1 is fine', 'allow install-dev on friday', 'allowed push']) assert.equal(A(no), '', no)
+  assert.deepEqual(R.parseDecision('allow install (any explanation)'), { verb: 'allow', kinds: ['install'], note: 'any explanation' }); assert.equal(R.parseDecision('hello'), null)
+})
 await t('the gate refuses before looking at the board, tells how to allow it, and a decision lifts it', () => {
   const team = 'tg', d = join(process.env.HERDR_APP_HOME, 'chatdeck-data', 'teams', team); mkdirSync(d, { recursive: true })
   const run = (command) => G.runGate(['--team', team, '--name', 'w'], { tool_name: 'Bash', tool_input: { command }, cwd: WT }, { HERDR_APP_HOME: process.env.HERDR_APP_HOME }, WT)
@@ -54,6 +83,55 @@ await t('the gate refuses before looking at the board, tells how to allow it, an
   writeFileSync(join(d, 'decisions.json'), JSON.stringify([{ id: 'D1', text: 'allow push' }]))
   r = run('git push origin x'); assert.doesNotMatch(r.err, /git push/, 'no longer refused by the rule (the board decides next)')
   assert.equal(run('gh pr create').code, 2)
+})
+await t('C6 through the gate: a member writes its own team\'s specs and scout, not another team\'s folder or the team\'s board', () => {
+  const app = process.env.HERDR_APP_HOME, team = 'tg'; mkdirSync(join(app, 'chatdeck-data', 'teams', team), { recursive: true })
+  const run = (tool_name, tool_input) => G.runGate(['--team', team, '--name', 'w'], { tool_name, tool_input, cwd: WT }, { HERDR_APP_HOME: app }, WT)
+  const T = (t, ...p) => join(app, 'chatdeck-data', 'teams', t, ...p)
+  for (const f of [T(team, 'specs', 'a.md'), T(team, 'scout', 'x.md')]) { const r = run('Write', { file_path: f, content: 'x' }); assert.doesNotMatch(r.err || '', /installed Chatdeck/, f) }
+  for (const f of [T('other', 'specs', 'a.md'), T(team, 'board.json'), T(team, 'specs', '..', 'board.json')]) { const r = run('Write', { file_path: f, content: 'x' }); assert.equal(r.code, 2, f); assert.match(r.err, /installed Chatdeck/, f) }
+  const r = run('Bash', { command: 'cp /tmp/s.md ' + T(team, 'specs', 's.md') }); assert.doesNotMatch(r.err || '', /installed Chatdeck/)
+  assert.match(run('Bash', { command: 'cp /tmp/s.md ' + T('other', 'specs', 's.md') }).err, /installed Chatdeck/)
+  const n = run('Bash', { command: "cd " + app + " && node -e 'x' 2>&1" }); assert.doesNotMatch(n.err || '', /installed Chatdeck/, 'a 2>&1 inside the app home')
+})
+await t('cd $VAR after VAR=/tmp/x resolves; an absolute rm target stands even when cd is unknown', () => {
+  assert.equal(kind('S=/private/tmp/x && cd $S && ls; cd /; rm -rf $S'), null)
+  assert.equal(kind('S=/private/tmp/x && cd $S'), null)
+  assert.equal(kind('S=/private/tmp/x && cd $S; rm -rf $S'), null)
+  assert.equal(kind('cd $UNKNOWN; rm -rf rel/path'), 'rm:ask')
+  assert.equal(kind('S=/private/tmp/x && cd $S; rm -rf /etc/x'), 'rm:ask')
+  assert.equal(kind('cd $UNKNOWN; rm -rf /private/tmp/y'), null)
+  assert.equal(kind('cd $UNKNOWN; rm -rf $S/y'), 'rm:ask')
+})
+await t('T70: a heredoc feeding cat or tee is text: "git push" in its body passes', () => {
+  for (const c of ["cat <<'EOF'\ngit push\nEOF", 'cat <<EOF > f\nrun git push now\nEOF', "cat > f <<'E'\ngit push\nE", "tee f <<'E'\ngit push\nE\nls", "cat <<-'E'\n\tgit push\n\tE",
+    "git commit -m \"$(cat <<'EOF'\nwhy git push is refused\nEOF\n)\"", 'git tag -a v1 -m "$(cat <<\'E\'\ngit push\nE\n)"'])
+    assert.equal(kind(c), null, c)
+})
+await t('T70: every consumer that runs its input still reads the body as commands (bypass tests)', () => {
+  const body = '\ngit push\nE'
+  for (const c of ['bash <<E' + body, "sh <<'E'" + body, 'env bash <<E' + body, '/bin/bash <<E' + body, 'zsh <<E' + body, "awk 'BEGIN{}' <<E" + body, 'xargs -I{} sh -c {} <<E' + body, 'python3 <<E' + body,
+    'node <<E' + body, 'ssh host <<E' + body, 'unknowncmd <<E' + body, 'sudo bash <<E' + body, 'sh -c "$(cat <<\'E\'' + body + '\n)"',
+    "cat <<'E' | sh" + body, "cat <<'E' | bash -s" + body, "cat <<'E' |\nsh" + body, "x=$(cat <<'E'" + body + '\n); sh -c "$x"', 'perl <<E' + body, 'parallel <<E' + body])
+    assert.equal(kind(c), 'push:deny', c)
+})
+await t('T70: the allowlist is narrow: substitutions in an unquoted body, no terminator, text after the heredoc, rm in a body to a shell', () => {
+  assert.equal(kind('cat <<E\n$(git push)\nE'), 'push:deny'); assert.equal(kind('cat <<E\n`git push`\nE'), 'push:deny'); assert.equal(kind('cat <<E\n${x:-$(git push)}\nE'), 'push:deny')
+  assert.equal(kind('cat <<E > >(bash)\ngit push\nE'), 'push:deny', 'process substitution'); assert.equal(kind("cat <<'E' > x.sh && sh x.sh\ngit push\nE"), 'push:deny'); assert.equal(kind('cat <<E < <(x)\ngit push\nE'), 'push:deny')
+  assert.equal(kind("cat <<'E' > f 2>&1\ngit push\nE"), null); assert.equal(kind("cat <<'E' >> f\ngit push\nE"), null)
+  assert.equal(kind('cat <<E\ngit push\n'), 'push:deny', 'no terminator: nothing skipped')
+  assert.equal(kind('cat <<E\nhi\nE\ngit push'), 'push:deny'); assert.equal(kind('cat <<E\nhi\nE; git push'), 'push:deny'); assert.equal(kind("cat <<'E' && git push\nx\nE"), 'push:deny')
+  assert.equal(kind("cat <<'E'\nx\nE\nbash <<'F'\ngit push\nF"), 'push:deny'); assert.equal(kind("cat <<'E' > ~/.local/bin/t\nx\nE"), 'install:deny', 'the redirect is still read')
+  assert.equal(kind("bash <<'E'\nrm -rf /etc/x\nE"), 'rm:ask'); assert.equal(kind("cat <<'E'\nrm -rf /etc/x\nE"), null)
+  assert.equal(kind("git log -m \"$(cat <<'E'\ngit push\nE\n)\"; git push"), 'push:deny'); assert.equal(kind("git log $(cat <<'E'\ngit push\nE\n)"), 'push:deny', 'only commit and tag')
+  assert.equal(kind("echo $(cat <<'E'\ngit push\nE\n)"), 'push:deny', 'a substitution into echo is not on the list')
+})
+await t('T70: gh read-only (release list/view, pr list/view, api GET) passes; writes stay refused', () => {
+  for (const c of ['gh release list', 'gh release view v1', 'gh -R a/b release view v1 --json name', 'gh release list --repo a/b', 'gh pr list', 'gh pr view 3', 'gh api repos/a/b/releases', 'gh api -X GET repos/a/b/pulls'])
+    assert.equal(kind(c), null, c)
+  for (const c of ['gh release create v1', 'gh release delete v1', 'gh release upload v1 f', 'gh release edit v1', 'gh release', 'gh -R a/b release create v1'])
+    assert.equal(kind(c), 'release:deny', c)
+  assert.equal(kind('gh pr create'), 'pr:deny'); assert.equal(kind('gh pr merge 3'), 'pr:deny'); assert.equal(kind('echo ok; gh release list; gh release create v1'), 'release:deny')
 })
 rmSync(home0, { recursive: true, force: true })
 if (!process.exitCode) process.stdout.write('gaterules: ' + passed + ' tests passed\n')

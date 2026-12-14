@@ -282,7 +282,7 @@ export class Rail extends View {
 
     const coordNeeds = teamMembers.filter((x) => x.status === "blocked").length;
     const coordRow = h_flex().id("coord").flex_none().h(40).pl(10).pr(4).gap(8).items_center().rounded(8).cursor_pointer()
-      .when(isCoord(), (e) => e.bg(t.raised)).hover((h) => h.bg(t.hover))
+      .when(isCoord() && !this.teams.some((tm) => tm.id === S("team", null)), (e) => e.bg(t.raised)).hover((h) => h.bg(t.hover)) // a team shown (System or not) highlights its own row, not this header
       .on_click(() => openCoord())
       .child(svg(ICON("coord")).size(15).text_color(t.accent))
       .child(div().flex_1().text_size(13.5).font_semibold().text_color(t.foreground).child("Coordination"))

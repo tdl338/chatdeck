@@ -81,6 +81,17 @@ await t('the gate does not ask the lead for a task when the board is empty; it d
   writeFileSync(join(td, 'board.json'), JSON.stringify({ tasks: [{ id: 'T1', title: 'other', status: 'doing', owner: 'someone', created: new Date().toISOString(), history: [] }] }))
   const r2 = gate(); assert.equal(r2.code, 2); assert.doesNotMatch(r2.err, /The board is empty/)
 })
+await t('the "you were stopped and are resumed" note is not the person: no "From you" task is made from it; a real message still is (T67)', async () => {
+  process.env.HERDR_APP_HOME = app
+  const G = await import(pathToFileURL(join(ROOT, 'taskgate.mjs')).href)
+  const line = (text) => JSON.stringify({ type: 'user', uuid: 'u-' + text.length, timestamp: new Date().toISOString(), message: { role: 'user', content: text } }) + '\n'
+  const run = (text, name) => { const tp = join(tmp, name + '.jsonl'); writeFileSync(tp, line(text)); return G.runGate(['--team', 'tt', '--name', 'docs'], { tool_name: 'Bash', tool_input: { command: 'npm test' }, cwd: tmp, transcript_path: tp, session_id: 's-' + name }, { ...env }, tmp) }
+  writeFileSync(join(td, 'board.json'), JSON.stringify({ tasks: [] }))
+  run('You were stopped and are resumed now, in your own conversation and your own worktree (/x). Look at "team task show" for your task, then carry on where you left off. Your lead is t1.', 'resumed')
+  assert.equal(board().length, 0, 'the resume note made no task')
+  run('Please re-run the oracle on seed 7.', 'person')
+  assert.equal(board().filter((x) => /^From you:/.test(x.title)).length, 1, 'a real message from the person still does')
+})
 const C = await import(pathToFileURL(join(ROOT, 'ghcred.mjs')).href)
 await t('gh account: per repository first, else the default; names are checked', () => {
   const cfg = { gh_user: 'main-acct', repos: { '/r/a': { gh_user: 'acct-a' }, '/r/bad': { gh_user: 'x; rm' } } }

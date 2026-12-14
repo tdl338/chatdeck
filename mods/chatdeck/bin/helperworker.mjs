@@ -3,12 +3,12 @@
 import { parentPort } from 'node:worker_threads'
 import { JOBS } from './helperjobs.mjs'
 
-parentPort.on('message', ({ id, job, args }) => {
+parentPort.on('message', async ({ id, job, args }) => {
   const t0 = Date.now()
   try {
     const f = JOBS[job]
     if (!f) throw new Error('no job ' + job)
-    parentPort.postMessage({ id, ok: true, out: f(args), ms: Date.now() - t0 })
+    parentPort.postMessage({ id, ok: true, out: await f(args), ms: Date.now() - t0 })
   } catch (e) {
     parentPort.postMessage({ id, ok: false, error: String((e && e.message) || e).slice(0, 300), ms: Date.now() - t0 })
   }

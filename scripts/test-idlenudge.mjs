@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'mods', 'chatdeck', 'bin')
 process.env.HERDR_APP_HOME = mkdtempSync(join(tmpdir(), 'idlenudge-'))
-const { idleNudgeDue, boardSig, NUDGE_CAP } = await import(pathToFileURL(join(bin, 'teamkit.mjs')).href)
+const { idleNudgeDue, idleNudgeLogText, boardSig, NUDGE_CAP } = await import(pathToFileURL(join(bin, 'teamkit.mjs')).href)
 let passed = 0
 const t = (name, fn) => { try { fn(); passed++ } catch (e) { console.log('FAIL ' + name + '\n' + (e.stack || e)); process.exitCode = 1 } }
 const MIN = 60000, idle = 5 * MIN, T0 = 1e12
@@ -51,6 +51,15 @@ t('an empty board with no earlier nudge is nudged even if a digest exists', () =
 t('open tasks keep being nudged (with back-off), a digest does not silence them', () => {
   const last = { at: T0 - 11 * MIN, sig: '1/0/0/0/0', n: 1 }
   assert.equal(ask({ last, digestAt: T0 - 2 * MIN, open: true }).due, true)
+})
+t('C5: one log line per idle state, not per nudge: the back-off repeats are sent without a line', () => {
+  const same = { at: T0 - 11 * MIN, sig: '1/0/0/0/0', n: 1 }
+  const first = ask({}); assert.equal(first.n, 1); assert.equal(idleNudgeLogText(first.n), 'team idle: nudged the lead')
+  const again = ask({ last: same }); assert.equal(again.due, true); assert.equal(again.n, 2); assert.equal(idleNudgeLogText(again.n), null)
+  assert.equal(idleNudgeLogText(ask({ last: { ...same, n: 3, at: T0 - 41 * MIN } }).n), null)
+  const changed = ask({ sig: '0/1/0/0/1', last: same }); assert.equal(idleNudgeLogText(changed.n), 'team idle: nudged the lead', 'a board change is a new state: logged again')
+  // the back-off itself is unchanged: a nudge 6 minutes after the last one (idle 5 min x 2) is not due
+  assert.equal(ask({ last: { ...same, at: T0 - 6 * MIN } }).due, false)
 })
 t('boardSig counts each status', () => {
   assert.equal(boardSig([{ status: 'todo' }, { status: 'todo' }, { status: 'done' }, { status: 'review' }]), '2/0/1/0/1')

@@ -69,6 +69,8 @@ export const DEFAULTS = {
   coauthor: 'Claude <noreply@anthropic.com>',
   notify: true,
   tier_merge: true,                 // a LOW-tier branch (only adds names to known.mjs, with a test and a changelog line) whose tests pass is merged into the LOCAL branch heal/auto: never main, never a remote
+  auto_resume: false,               // OFF: after a restart the watchdog only tells the lead which tasks were interrupted; on, it resumes their members itself. Turn on with: team heal set auto_resume=on
+  idle_close: false,                // OFF: the watchdog only lists idle members that could close (one line to the lead) and stops nobody; on, they close after a 30-min countdown unless kept (clear cases at once). Turn on with: team heal set idle_close=on
   tier_install: false,              // OFF: also install such a branch with team install-dev (tested, backed up, rolls back by itself). Turn on with: team heal set tier_install=on
 }
 

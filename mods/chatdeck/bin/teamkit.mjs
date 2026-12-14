@@ -1,9 +1,10 @@
 // Shared by team.mjs and watchdog.mjs: a team's files (task board, questions for the person, held
 // commands, FYIs), the usage limits, and the permission rules proposed from what members ran.
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, renameSync } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, renameSync, existsSync } from 'node:fs'
+import { join, dirname, resolve } from 'node:path'
 import { homedir } from 'node:os'
+import { appendLogLine, archiveLog as archiveLogIn, readLogSince } from './logarchive.mjs'
 
 export const HOME = process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app')
 export const ROOT = join(HOME, 'chatdeck-data', 'teams')
@@ -18,9 +19,9 @@ export function codeStamp(files) {
   const stamp = files.map((f) => { try { const s = statSync(new URL(f, import.meta.url)); at = Math.max(at, s.mtimeMs); return s.size + '@' + Math.round(s.mtimeMs) } catch { return '-' } }).join(' ')
   return { stamp, at }
 }
-export const watchdogCode = () => codeStamp(['watchdog.mjs', 'teamkit.mjs'])
+export const watchdogCode = () => codeStamp(['watchdog.mjs', 'teamkit.mjs', 'logarchive.mjs', 'wakes.mjs'])
 // Everything the helper (helper.mjs) loads: when any of it changes, the helper starts again on the new code.
-export const HELPER_FILES = ['helper.mjs', 'helperjobs.mjs', 'helperworker.mjs', 'helperhooks.mjs', 'teamkit.mjs', 'transcript.mjs', 'unhandled.mjs', 'history.mjs', 'running.mjs', 'taskgate.mjs', 'gaterules.mjs', 'statusline.mjs']
+export const HELPER_FILES = ['helper.mjs', 'helperjobs.mjs', 'helperworker.mjs', 'helperhooks.mjs', 'teamkit.mjs', 'logarchive.mjs', 'transcript.mjs', 'unhandled.mjs', 'history.mjs', 'running.mjs', 'taskgate.mjs', 'gaterules.mjs', 'statusline.mjs', 'provdb.mjs', 'provcapture.mjs', 'provsym.mjs', 'provworker.mjs', 'provwhy.mjs', 'provlink.mjs']
 export const helperCode = () => codeStamp(HELPER_FILES)
 
 export function hc(args) {
@@ -34,9 +35,13 @@ export function readJson(path, fallback) { try { return JSON.parse(readFileSync(
 // Written whole to a side file first, so a reader never sees half a file.
 export function writeJson(path, v) { mkdirSync(dirname(path), { recursive: true }); const tmp = path + '.tmp'; writeFileSync(tmp, JSON.stringify(v, null, 2)); renameSync(tmp, path) }
 export const teamFile = (id, name) => join(dirOf(id), name)
-export function appendLog(id, entry) { mkdirSync(dirOf(id), { recursive: true }); appendFileSync(join(dirOf(id), 'log.jsonl'), JSON.stringify({ t: now(), ...entry }) + '\n') }
+export function appendLog(id, entry) { appendLogLine(dirOf(id), { t: now(), ...entry }) }
 export function readLog(id) { try { return readFileSync(join(dirOf(id), 'log.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch { return [] } }
 export const teamInfo = (id) => readJson(join(dirOf(id), 'team.json'), null)
+
+// Log archiving lives in logarchive.mjs; these take the team id.
+export const archiveLog = (id, opts) => archiveLogIn(dirOf(id), opts)
+export const readLogSinceOf = (id, since) => readLogSince(dirOf(id), since)
 
 // ---- Usage limits ----------------------------------------------------------------------------
 // Claude Code reports them in the status-line JSON, which Chatdeck's bridge saves per terminal.
@@ -127,6 +132,8 @@ export const boardOf = (id) => readJson(teamFile(id, 'board.json'), { tasks: [] 
 // `last` is { at, sig, n } of the previous nudge (ms), or null. Returns { due, why }.
 export const NUDGE_CAP = 60 * 60000
 export const boardSig = (tasks) => { const c = { todo: 0, doing: 0, review: 0, blocked: 0, done: 0 }; for (const x of tasks || []) if (x.status in c) c[x.status]++; return Object.values(c).join('/') }
+/** The log line for an idle nudge, or null: one per idle state (n 1, the board changed since the last nudge); a back-off repeat of the same state is sent but not logged. */
+export const idleNudgeLogText = (n) => (n > 1 ? null : 'team idle: nudged the lead')
 export function idleNudgeDue({ t, idleSince, idle, last, sig, open, digestAt, changedAt }) {
   if (idleSince == null || t - idleSince < idle) return { due: false, why: 'not idle long enough' }
   const same = Boolean(last && last.sig === sig)
@@ -138,9 +145,71 @@ export function idleNudgeDue({ t, idleSince, idle, last, sig, open, digestAt, ch
   return { due: true, n: same ? (last.n || 1) + 1 : 1 }
 }
 export function saveBoard(id, b) { writeJson(teamFile(id, 'board.json'), b) }
+// ---- Task ids and the archive ---------------------------------------------------------------------
+// Ids come from a stored counter (board.json nextId), never from max(id)+1 of what is on the board: removing or archiving a task must not let its id be
+// given out again. The counter starts from the highest id ever seen: on the board, in the archive, and in the log (the only trace of a removed task).
+const idNum = (x) => Number(String(x == null ? '' : x).replace(/^T/i, '')) || 0
+export const archiveFile = (id) => teamFile(id, 'board-archive.jsonl')
+/** Tasks moved off the board by team board archive, oldest first. */
+export function readArchive(id) { try { return readFileSync(archiveFile(id), 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { return [] } }
+/** The highest task number ever seen for the team: board, archive, and the task ids named in the log. */
+export function highestTaskNumber(id, b = boardOf(id)) {
+  let n = 0
+  for (const t of b.tasks || []) n = Math.max(n, idNum(t.id))
+  for (const t of readArchive(id)) n = Math.max(n, idNum(t.id))
+  for (const e of readLog(id)) if (e && typeof e.task === 'string') n = Math.max(n, idNum(e.task))
+  return n
+}
+/** Makes sure the board has its counter (changes b, does not save it). An old board gets it from the highest id ever seen. */
+export function ensureNextId(id, b) { if (!(Number(b.nextId) >= 1)) b.nextId = highestTaskNumber(id, b) + 1; else b.nextId = Math.max(b.nextId, ...(b.tasks || []).map((t) => idNum(t.id) + 1)); return b.nextId }
+/** The next task id; takes it (b.nextId moves on, so the caller saves b). */
+export function takeTaskId(id, b) { const n = ensureNextId(id, b); b.nextId = n + 1; return 'T' + n }
+/** A task by id, from the board or else from the archive: { task, archived }, or null. */
+export function findTask(id, tid) {
+  const want = String(tid).toLowerCase()
+  const live = boardOf(id).tasks.find((x) => String(x.id).toLowerCase() === want); if (live) return { task: live, archived: false }
+  const old = readArchive(id).reverse().find((x) => String(x.id).toLowerCase() === want); return old ? { task: old, archived: true } : null
+}
+/** When a done task was finished (ms): its last "done" or "accepted" entry, else its last update. */
+export const doneTime = (t) => Date.parse(([...(t.history || [])].reverse().find((x) => /^(done|accepted)/.test(x.what || '')) || {}).t || t.updated || t.created || '') || 0
+/**
+ * Moves done tasks (finished at least olderMs ago) from the board to board-archive.jsonl. A done task that a task still open comes after stays: the
+ * watchdog and team task next look for it on the board. Returns { archived: [ids], kept: [{ id, why }] }.
+ */
+export function archiveDone(id, { olderMs = 0, t = Date.now(), dry = false } = {}) {
+  const b = boardOf(id), open = b.tasks.filter((x) => x.status !== 'done')
+  const wanted = new Set(open.map((x) => String(x.after || '').toUpperCase()).filter(Boolean))
+  const move = [], kept = []
+  for (const x of b.tasks) {
+    if (x.status !== 'done') continue
+    if (t - doneTime(x) < olderMs) { kept.push({ id: x.id, why: 'finished less than ' + Math.round(olderMs / 3600e3) + ' hours ago' }); continue }
+    if (wanted.has(String(x.id).toUpperCase())) { kept.push({ id: x.id, why: 'an open task comes after it' }); continue }
+    move.push(x)
+  }
+  if (dry || !move.length) return { archived: move.map((x) => x.id), kept, dry }
+  ensureNextId(id, b) // before the ids leave the board: the counter must already be past them
+  mkdirSync(dirOf(id), { recursive: true })
+  appendFileSync(archiveFile(id), move.map((x) => JSON.stringify({ ...x, archivedAt: now() })).join('\n') + '\n')
+  const gone = new Set(move.map((x) => x.id)); b.tasks = b.tasks.filter((x) => !gone.has(x.id)); saveBoard(id, b)
+  return { archived: move.map((x) => x.id), kept, dry }
+}
+/** Ids of finished tasks: the done ones on the board and every archived one (an `after` that names an archived task is met). */
+export const doneIdsOf = (id, tasks = boardOf(id).tasks) => new Set([...tasks.filter((t) => t.status === 'done').map((t) => t.id), ...readArchive(id).map((t) => t.id)])
+// Task titles stay short on the board: a longer one (from a message or a start) is cut to TITLE_MAX and the whole text goes to the brief.
+export const TITLE_MAX = 80
 export function addTask(id, t, by) {
-  const b = boardOf(id); const n = b.tasks.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1
-  const rec = { id: 'T' + n, title: t.title, notes: t.notes || '', status: t.owner ? 'todo' : 'todo', owner: t.owner || null, after: t.after || null, by, created: now(), updated: now(), history: [{ t: now(), by, what: 'added' + (t.owner ? ' for ' + t.owner : '') }] }
+  const b = boardOf(id); const tid = takeTaskId(id, b)
+  const full = String(t.title || '').trim()
+  const cut = full.length > TITLE_MAX ? full.slice(0, TITLE_MAX - 1).replace(/\s+\S*$/, '') + '…' : full
+  const brief = t.brief || (cut !== full ? full : undefined)
+  // Optional structured fields (A1): only the ones given are stored, so an old reader sees the same record shape.
+  const extra = {}
+  if (brief) extra.brief = brief
+  if (t.done_when && t.done_when.length) extra.done_when = t.done_when
+  if (t.context && t.context.length) extra.context = t.context
+  if (t.spec) extra.spec = t.spec
+  if (t.request) extra.request = t.request
+  const rec = { id: tid, title: cut, notes: t.notes || '', status: 'todo', owner: t.owner || null, after: t.after || null, ...extra, by, created: now(), updated: now(), history: [{ t: now(), by, what: 'added' + (t.owner ? ' for ' + t.owner : '') }] }
   b.tasks.push(rec); saveBoard(id, b); return rec
 }
 export function changeTask(id, tid, patch, by, what) {
@@ -161,7 +230,7 @@ export function orderTasks(id, ids, by) {
   saveBoard(id, b); return { order: [...b.tasks].sort(byRank).filter((t) => t.status !== 'done').map((t) => t.id) }
 }
 export function nextTaskFor(id, name) {
-  const b = boardOf(id); const done = new Set(b.tasks.filter((t) => t.status === 'done').map((t) => t.id))
+  const b = boardOf(id); const done = doneIdsOf(id, b.tasks)
   const ready = b.tasks.filter((t) => t.status === 'todo' && (!t.after || done.has(t.after))).sort(byRank)
   return ready.find((t) => t.owner === name) || ready.find((t) => !t.owner) || null
 }
@@ -227,4 +296,219 @@ export function proposeRules(info, transcriptPaths) {
   const keep = all.filter((r) => r.count >= 3 || r.denied).sort((a, b) => (b.denied - a.denied) || (b.count - a.count)).slice(0, 60)
   keep.rare = all.length - keep.length
   return keep
+}
+
+// ---- Structured task fields (A1) ---------------------------------------------------------------
+// The CLI's flags as task fields. Only the flags given are returned, so an edit changes just those.
+// done_when is "a|b|c" (an item may be a command); context is what contextFiles returns, stored as {path, lines}.
+export function taskFieldsFrom({ brief, doneWhen, spec, request, context } = {}) {
+  const f = {}
+  if (brief !== undefined) f.brief = String(brief)
+  if (doneWhen !== undefined) f.done_when = String(doneWhen).split('|').map((x) => x.trim()).filter(Boolean)
+  if (spec !== undefined) f.spec = String(spec)
+  if (request !== undefined) f.request = String(request).toUpperCase()
+  if (context && context.length) f.context = context.map((c) => ({ path: c.path, lines: c.from != null ? c.from + (c.to && c.to !== c.from ? '-' + c.to : '') : null }))
+  return f
+}
+// A task as text for people and agents (team task show): every field that is set, then the last history entries.
+export function taskText(t) {
+  const L = [t.id + '  ' + t.title + '  [' + t.status + ']' + (t.owner ? '  owner ' + t.owner : '') + (t.after ? '  after ' + t.after : '') + (t.request ? '  request ' + t.request : '')]
+  if (t.brief) L.push('Brief: ' + t.brief)
+  if (t.done_when && t.done_when.length) L.push('Done when:', ...t.done_when.map((x) => '  [ ] ' + x))
+  if (t.spec) L.push('Spec: ' + t.spec)
+  if (t.context && t.context.length) L.push('Context: ' + t.context.map((c) => c.path + (c.lines ? ':' + c.lines : '')).join(', '))
+  L.push(...planLines(t))
+  if (t.notes) L.push('Notes:', t.notes)
+  if (t.result) L.push('Result: ' + t.result)
+  if (t.interrupted) L.push('Interrupted: ' + String(t.interrupted.at).slice(0, 16).replace('T', ' ') + ' (owner ' + (t.interrupted.owner || t.owner) + ' lost its conversation; team resume ' + (t.interrupted.owner || t.owner) + ')')
+  if (t.stage) L.push('Stage: ' + t.stage + (t.branch ? ', branch ' + t.branch : '') + (t.base ? ', base ' + String(t.base).slice(0, 9) : '') + (t.commits && t.commits.length ? ', ' + t.commits.length + ' commit' + (t.commits.length === 1 ? '' : 's') : '') + (t.installed ? '; installed ' + String(t.installed.at || '').slice(0, 16) + (t.installed.branch ? ' (' + t.installed.branch + ')' : '') : '') + (t.released ? '; released v' + t.released.version + (t.released.pr ? ' (PR #' + t.released.pr + ')' : '') : ''))
+  if (t.reverted) L.push('Reverted: its commit is in what was installed (' + t.reverted.commit + ') but its change was taken out again (' + t.reverted.kept + ' of ' + t.reverted.total + ' added lines remain), so it is not marked installed')
+  if (t.done) L.push(...Object.entries(t.done).filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length)).map(([k, v]) => k + ': ' + (Array.isArray(v) ? v.join(', ') : v)))
+  L.push('Created ' + (t.created || '?') + ' by ' + (t.by || '?') + '; updated ' + (t.updated || '?'))
+  const h = (t.history || []).slice(-5); if (h.length) L.push('History:', ...h.map((x) => '  ' + (x.t || '').slice(0, 16) + '  ' + (x.by || '') + '  ' + (x.what || '')))
+  return L.join('\n')
+}
+
+// ---- Structured done (A6) ----------------------------------------------------------------------
+// task done stores done: { summary, commit, files, tests, unverified, risks }; only the parts given are kept.
+export function doneRecord({ summary, commit, files, tests, unverified, risks } = {}) {
+  const d = { summary: String(summary || '').trim() }
+  if (commit) d.commit = String(commit).trim()
+  if (files) d.files = String(files).split(',').map((x) => x.trim()).filter(Boolean)
+  if (tests) d.tests = String(tests).trim()
+  if (unverified) d.unverified = String(unverified).trim()
+  if (risks) d.risks = String(risks).trim()
+  return d
+}
+// The lines the lead's report prints: always the same five, so the lead can scan them ("not given" when a part is missing).
+export function doneLines(d = {}) {
+  const files = d.files && d.files.length ? d.files.join(', ') : null
+  return ['Commit: ' + (d.commit || 'not given'), 'Files: ' + (files || 'not given'), 'Tests: ' + (d.tests || 'not given'), 'Unverified: ' + (d.unverified || 'none given'), 'Risks: ' + (d.risks || 'none given')]
+}
+
+// ---- Asks (A4): the person's requests, numbered A1, A2... (not the R<n> requests of team send --expect) -------
+export const asksOf = (id) => readJson(teamFile(id, 'asks.json'), [])
+export function addAsk(id, text, by) {
+  const all = asksOf(id); const n = all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1
+  const rec = { id: 'A' + n, text: String(text).trim(), by, at: now(), status: 'open' }
+  all.push(rec); writeJson(teamFile(id, 'asks.json'), all); return rec
+}
+// Progress of one ask: its tasks by status, and by stage once a task has one (B6 adds stages).
+export function askProgress(id, askId) {
+  const tasks = boardOf(id).tasks.filter((t) => t.request === askId)
+  const by = {}; for (const t of tasks) by[t.status] = (by[t.status] || 0) + 1
+  return { tasks, by }
+}
+
+// ---- Specs (A2): chatdeck-data/teams/<id>/specs/<name>.md, written by team.mjs (not through the gate) ---------
+export const SPEC_NAME = /^[a-z0-9][a-z0-9._-]*$/i
+export const specsDirOf = (id) => join(dirOf(id), 'specs')
+// Temp folders are cleared, so a spec there would vanish under the task that names it.
+export const TEMP_DIRS = ['/tmp/', '/private/tmp/', '/var/folders/', '/private/var/folders/']
+/** A --spec value (a name, or a path) as the absolute path of a spec file: { path } or { error }. */
+export function resolveSpec(id, spec) {
+  const s = String(spec || '').trim()
+  if (!s) return { error: 'the spec is empty' }
+  const looksPath = /[\\/]/.test(s) || /\.md$/i.test(s)
+  if (!looksPath) {
+    const p = join(specsDirOf(id), s + '.md')
+    return existsSync(p) ? { path: p } : { error: 'no spec named ' + s + ' in the team folder. Add it: team spec add ' + s + ' --from <file>' }
+  }
+  const abs = resolve(s).replace(/\\/g, '/')
+  if (TEMP_DIRS.some((d) => abs.startsWith(d))) return { error: abs + ' is in a temp folder, which gets cleared. Put the spec in the team folder: team spec add <name> --from ' + abs }
+  if (!existsSync(abs)) return { error: 'no such spec file: ' + abs }
+  return { path: abs }
+}
+/** The line a member is started with when its task has a spec. */
+export const specLine = (t) => (t && t.spec ? '\n\nSpec for this task (read it before you start): ' + t.spec : '')
+
+// A3: a message to a member that has a task in Doing goes into that task's notes, with the time and the sender.
+export function appendTaskNote(id, tid, { from, text, at = now() }) {
+  const t = boardOf(id).tasks.find((x) => x.id === tid); if (!t) return null
+  const line = '[' + String(at).slice(11, 16) + ', from ' + from + '] ' + String(text)
+  return changeTask(id, tid, { notes: (t.notes ? t.notes + '\n' : '') + line }, from, 'message from ' + from + ' added to its notes')
+}
+
+// The code-history hooks of a team session (provcapture.mjs): they only write what Claude Code hands them into a spool
+// folder and return, printing nothing (no agent tokens); the helper does the rest. base: the command that runs
+// bin/chatdeck-hook prov or provspool.mjs. Returned per event so gateSettings can add them to its own groups.
+export function provHooks(base, id, name) {
+  const h = (event) => ({ type: 'command', command: base + ' --event ' + event + ' --team ' + id + ' --name ' + name, timeout: 10 })
+  return {
+    PostToolUse: [{ matcher: 'Edit|Write|MultiEdit|NotebookEdit|Bash', hooks: [h('post-tool')] }],
+    UserPromptSubmit: [{ hooks: [h('prompt')] }],
+    SessionStart: [{ matcher: 'startup|resume|clear', hooks: [h('session-start')] }],
+    Stop: [{ hooks: [h('stop')] }],
+  }
+}
+
+// ---- Ended members (B3): a stopped member keeps its record so it can be resumed --------------------------------
+// ended.json: { <name>: { name, address, session, role, life, model, effort, picked, task, cwd, worktree, branch, tasks,
+// endedAt, why, resumedAt } }. Written by `team stop` (and by closing idle members) BEFORE the terminal is killed,
+// because after the kill Herdr no longer answers with the labels, and terminal addresses can be reused.
+export const endedFile = (id) => join(dirOf(id), 'ended.json')
+export const endedOf = (id) => readJson(endedFile(id), {})
+export function recordEnded(id, name, rec) {
+  const all = endedOf(id)
+  all[name] = { ...(all[name] || {}), name, ...rec, endedAt: rec.endedAt || now(), resumedAt: null }
+  writeJson(endedFile(id), all)
+  return all[name]
+}
+export function markResumed(id, name) {
+  const all = endedOf(id); if (!all[name]) return null
+  all[name].resumedAt = now(); writeJson(endedFile(id), all); return all[name]
+}
+/** The hint for a name that is not running: how to bring it back, or null when the team never had it. */
+export function endedHint(id, name, former) {
+  const n = String(name || '').toLowerCase()
+  const e = endedOf(id)[n] || (former && former.has(n) ? { name: n } : null)
+  return e ? n + ' is stopped (not running). `team resume ' + n + '` brings it back in its own conversation and worktree.' : null
+}
+
+/** Where a member works: its recorded worktree, else the folder it ended in, else null (the caller picks a fallback). */
+export function workdirOf(id, name) {
+  const wt = (readJson(join(dirOf(id), 'worktrees.json'), {}) || {})[name]
+  if (wt && wt.path && existsSync(wt.path)) return wt.path
+  const e = endedOf(id)[name]
+  return e && e.cwd && existsSync(e.cwd) ? e.cwd : null
+}
+
+// ---- Plan and checkpoints (B1) ---------------------------------------------------------------------------------
+// plan: ["step 1", "step 2", ...]; progress: [{ at, done, next, step, commit, dirty }] (each checkpoint; commit is HEAD of the member's
+// worktree, dirty whether it had uncommitted changes). A step is ticked when a checkpoint names it (--step n). Written quietly: no history
+// entry (the 30-entry history would fill with checkpoints), but `updated` moves, since a checkpoint is activity.
+export const PROGRESS_KEEP = 100
+function patchTask(id, tid, fn) {
+  const b = boardOf(id); const t = b.tasks.find((x) => String(x.id).toLowerCase() === String(tid).toLowerCase()); if (!t) return null
+  fn(t); t.updated = now(); saveBoard(id, b); return t
+}
+export const parsePlan = (text) => String(text || '').split('|').map((x) => x.trim()).filter(Boolean)
+export const setPlan = (id, tid, steps) => patchTask(id, tid, (t) => { t.plan = steps })
+export function addCheckpoint(id, tid, cp) {
+  return patchTask(id, tid, (t) => { t.progress = [...(t.progress || []), { at: now(), ...Object.fromEntries(Object.entries(cp).filter(([, v]) => v != null && v !== '')) }].slice(-PROGRESS_KEEP) })
+}
+export const lastCheckpoint = (t) => (t && t.progress && t.progress.length ? t.progress[t.progress.length - 1] : null)
+export const stepsDone = (t) => new Set((t.progress || []).map((p) => p.step).filter((n) => Number.isInteger(n)))
+/** Plan with ticks, and the last checkpoints (newest last), as lines. */
+export function planLines(t, last = 3) {
+  const L = [], ticked = stepsDone(t)
+  if (t.plan && t.plan.length) L.push('Plan:', ...t.plan.map((x, i) => '  [' + (ticked.has(i + 1) ? 'x' : ' ') + '] ' + (i + 1) + '. ' + x))
+  const cps = (t.progress || []).slice(-last)
+  if (cps.length) L.push('Checkpoints (newest last):', ...cps.map((p) => '  ' + String(p.at).slice(5, 16).replace('T', ' ') + '  ' + p.done + (p.step ? ' (step ' + p.step + ')' : '') + (p.commit ? '  @' + String(p.commit).slice(0, 9) + (p.dirty ? '+dirty' : '') : '') + (p.next ? '  -> next: ' + p.next : '')))
+  return L
+}
+
+export const CHECKPOINT_MS = 15 * 60000
+/** B1: is a checkpoint reminder due? lastAt (ms) and lastHead: the last checkpoint, or when the watchdog first saw the task in Doing and
+ *  HEAD then. Due after CHECKPOINT_MS of work, or when HEAD changed (it committed). At most once per interval: remindedAt is the last reminder. */
+export function checkpointDue({ t, lastAt, lastHead, head, remindedAt }) {
+  if (lastAt == null) return null
+  const committed = Boolean(head && lastHead && head !== lastHead), long = t - lastAt >= CHECKPOINT_MS
+  if (!committed && !long) return null
+  if (remindedAt != null && remindedAt > lastAt && t - remindedAt < CHECKPOINT_MS) return null
+  return committed ? 'committed' : 'time'
+}
+
+// ---- Limits and errors (B5) ---------------------------------------------------------------------------------
+/** The task's last checkpoint as a sentence for a "carry on" message ('' when it has none). */
+export function checkpointQuote(task) {
+  const c = lastCheckpoint(task); if (!c) return ''
+  const total = task.plan ? task.plan.length : 0
+  return 'Your last checkpoint on ' + task.id + ' (' + String(c.at).slice(11, 16) + '): "' + String(c.done).slice(0, 200) + '"' + (c.step && total ? ' (step ' + c.step + ' of ' + total + ')' : '') + (c.next ? '. Next step: "' + String(c.next).slice(0, 200) + '".' : '.')
+}
+/** The message that tells a member to carry on, with its Doing task's last checkpoint and next step quoted. */
+export function carryOnText(lead, task) {
+  const q = task ? checkpointQuote(task) : ''
+  return lead + (task ? ' You have ' + task.id + ' ("' + String(task.title).slice(0, 80) + '") in Doing.' : '') + (q ? ' ' + q + ' Look at git status and git log in your worktree, then continue from there.' : (task ? ' No checkpoint was recorded: check git status and git log in your worktree, then continue.' : ''))
+}
+export const RETRY_MIN = [1, 2, 4, 8], RETRY_MAX = 4
+/** B5: the retry schedule after a turn ended on an API error. entry: null (first sight) or { since, tries, nextAt, gaveUp }. Waits 1, 2, 4, 8 minutes between tries, at most
+ *  RETRY_MAX tries; then one 'giveup' (tell the lead). Returns { action: 'wait'|'try'|'giveup'|'none', entry }. */
+export function retryStep(entry, t) {
+  if (!entry) return { action: 'wait', entry: { since: t, tries: 0, nextAt: t + RETRY_MIN[0] * 60000, gaveUp: false } }
+  if (entry.gaveUp) return { action: 'none', entry }
+  if (t < entry.nextAt) return { action: 'wait', entry }
+  if (entry.tries >= RETRY_MAX) return { action: 'giveup', entry: { ...entry, gaveUp: true } }
+  const tries = entry.tries + 1
+  return { action: 'try', entry: { ...entry, tries, nextAt: t + (RETRY_MIN[tries] ?? RETRY_MIN[RETRY_MIN.length - 1]) * 60000 } }
+}
+
+// ---- Restarts (B7) ----------------------------------------------------------------------------------------
+/** Mark a Doing task interrupted (its owner's conversation is gone). Quiet: no history entry. */
+export const markInterrupted = (id, tid, info) => patchTask(id, tid, (t) => { t.interrupted = { at: now(), ...info } })
+export const clearInterrupted = (id, tid) => patchTask(id, tid, (t) => { delete t.interrupted })
+/** Doing tasks whose owner started in this team and is neither live nor stopped on purpose: [{ task, owner }]. `live` is a Set of names. */
+export function interruptedTasks(id, live) {
+  const started = new Set(), stopped = new Set()
+  for (const e of readLog(id)) {
+    if (e.kind === 'start' || e.kind === 'resume') { if (e.address) started.add(e.to); stopped.delete(e.to) }
+    if (e.kind === 'stop') stopped.add(e.to)
+  }
+  const ended = endedOf(id), out = []
+  for (const t of boardOf(id).tasks || []) {
+    if (t.status !== 'doing' || !t.owner || live.has(t.owner) || !started.has(t.owner) || stopped.has(t.owner)) continue
+    const e = ended[t.owner]; if (e && !e.resumedAt) continue   // closed or stopped on purpose, not by a restart
+    out.push({ task: t, owner: t.owner })
+  }
+  return out
 }

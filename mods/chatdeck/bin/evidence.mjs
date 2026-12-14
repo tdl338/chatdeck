@@ -170,9 +170,9 @@ export function evidenceLines(ev) {
  * ev: the task's evidence; raw: records from the member's checks file (they hold the command to run); gate(line, cwd): null, or a reason the command is not run
  * (the gate's rules would ask or refuse it). rerun false: flags only.
  */
-export function verifyEvidence(ev, raw, { rerun = true, gate = null, timeoutMs, notes = '', home = '', run = runCheck } = {}) {
+export function verifyEvidence(ev, raw, { rerun = true, gate = null, timeoutMs, notes = '', home = '', run = runCheck, declared = null } = {}) {
   const result = { checks: [], skipped: [], flags: [], pass: true }
-  if (!ev || !ev.git) { result.pass = false; result.flags.push({ id: 'no_evidence', level: 'high', text: 'the task carries no git evidence: nothing to verify' }); return result }
+  if (!ev || !ev.git) { if (!declared) { result.pass = false; result.flags.push({ id: 'no_evidence', level: 'high', text: 'the task carries no git evidence: nothing to verify' }) } else result.flags.push({ id: 'no_git', level: 'info', text: 'no git folder: the tests stated at done are the evidence' }); return result }
   const byId = new Map(raw.map((r) => [r.id, r]))
   const seen = new Set()
   for (const c of [...ev.checks].reverse()) {
@@ -196,12 +196,14 @@ export function verifyEvidence(ev, raw, { rerun = true, gate = null, timeoutMs, 
     result.flags = now.flags; result.changed = now.tree !== ev.tree
     if (result.changed) result.flags.unshift({ id: 'changed_since_done', level: 'warn', text: 'the files changed after the report: head ' + String(now.head || '').slice(0, 9) + ', ' + now.nfiles + ' files +' + now.add + ' −' + now.del })
   } else result.flags = ev.flags
+  // A7: tests declared at done (--tests) are the member's checks, so their absence is not a missing-tests alarm.
+  if (declared) result.flags = result.flags.filter((f) => f.id !== 'no_checks')
   if (result.flags.some((f) => f.level === 'high')) result.pass = false
   return result
 }
 export function verifyText(id, title, r) {
   const L = ['verify ' + id + ' "' + String(title).slice(0, 70) + '": ' + (r.pass ? 'PASS' : 'FAIL or flagged')]
-  for (const c of r.checks) L.push('  ' + (c.ok ? 'pass' : 'FAIL') + '  ' + c.cmd + '  (recorded exit ' + c.recorded + ', now ' + c.now + ', ' + Math.round(c.ms / 100) / 10 + ' s)' + (c.tail ? '\n' + c.tail.split('\n').map((x) => '        ' + x).join('\n') : ''))
+  for (const c of r.checks) if (c.declared) L.push('  stated  ' + c.cmd + '  (given at done with --tests, not re-run)'); else L.push('  ' + (c.ok ? 'pass' : 'FAIL') + '  ' + c.cmd + '  (recorded exit ' + c.recorded + ', now ' + c.now + ', ' + Math.round(c.ms / 100) / 10 + ' s)' + (c.tail ? '\n' + c.tail.split('\n').map((x) => '        ' + x).join('\n') : ''))
   for (const s of r.skipped) L.push('  skip  ' + s.cmd + '  (' + s.why + ')')
   if (!r.checks.length && !r.skipped.length) L.push('  no checks were recorded')
   for (const f of r.flags) L.push('  ' + (f.level === 'high' ? 'HIGH' : f.level === 'warn' ? 'warn' : 'info') + '  ' + f.text)

@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { developerOn } from './devmode.mjs'
 import { KNOWN_RECORDS, KNOWN_BLOCKS, KNOWN_TOOLS } from './known.mjs'
+import { readLogSince } from './logarchive.mjs'
 import { entries as unhandledEntries, summarize, logFile as unhandledFile } from './unhandled.mjs'
 import { KINDS, allowedKinds } from './gaterules.mjs'
 import { statsOf, jevOn, reworkWarnings } from './jev.mjs'
@@ -92,11 +93,12 @@ async function heal() {
 // ---- 4. Jev
 export function jevInfo(team) {
   const log = readLogOf(team), board = readJson(join(data(), 'teams', team, 'board.json'), { tasks: [] })
-  const S = statsOf(log, board.tasks)
+  let archived = []; try { archived = readFileSync(join(data(), 'teams', team, 'board-archive.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch {}
+  const S = statsOf(log, [...(board.tasks || []), ...archived])
   const last = log.filter((e) => e.kind === 'start' || e.kind === 'reuse').slice(-8).reverse().map((e) => ({ t: e.t, kind: e.kind, member: e.name || e.to || null, model: e.model || null, effort: e.effort || null, by: e.route?.by || null, why: String(e.route?.why || '').slice(0, 80) }))
   return { team, warnings: reworkWarnings(S).map((w) => w.text), on: jevOn(), key_present: Boolean(process.env.TYPESAFE_API_KEY), off_by_env: /^(0|off|false|no)$/i.test(process.env.CHATDECK_JEV || ''), stats: S, fallback_rate: S.jev_picks ? Math.round(100 * S.fallbacks / S.jev_picks) : null, last }
 }
-function readLogOf(team) { try { return readFileSync(join(data(), 'teams', team, 'log.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch { return [] } }
+function readLogOf(team) { try { return readLogSince(join(data(), 'teams', team), '0000-01-01T00:00:00Z') } catch { return [] } }
 
 // ---- 5. stats
 async function stats(team) {

@@ -98,5 +98,16 @@ await t('team install-dev under a policy: no decision needed, the ban is not wri
   const ok = run('install-dev', 'feat/p'); assert.equal(ok.status, 0, ok.stdout + ok.stderr); assert.equal(readFileSync(join(app, 'mods/chatdeck/a.mjs'), 'utf8'), 'a2\n'); assert.ok(!existsSync(decisions), 'no ban decision: the policy stands')
   assert.deepEqual(P.usesOf(app).map((u) => [u.policy, u.via, u.branch]), [['P1', 'install-dev', 'feat/p']])
 })
+await t('team ask withdraw closes a question, logs it and hides it; needs an id and a reason; refuses unknown and closed ones (T99)', () => {
+  const ask = (q) => JSON.parse(team(tmp, 'ask', q, '--options', 'Yes|No', '--default', 'Yes', '--reversible', 'no', '--deadline', '4h').stdout).asked
+  const id = ask('Duplicate of an earlier one?'), other = ask('Still needed?')
+  assert.match(team(tmp, 'ask', 'withdraw', id).stderr, /needs a question id and why/)
+  const w = team(tmp, 'ask', 'withdraw', id, 'duplicate of', 'Q1'); assert.equal(w.status, 0, w.stderr); assert.equal(JSON.parse(w.stdout).withdrawn, id)
+  const q = K.questionsOf('tm').find((x) => x.id === id); assert.equal(q.status, 'withdrawn'); assert.equal(q.withdrawn, 'duplicate of Q1')
+  assert.ok(!K.questionsOf('tm').filter((x) => x.status === 'open').some((x) => x.id === id), 'not open, so Coordination does not list it'); assert.ok(K.questionsOf('tm').some((x) => x.id === other && x.status === 'open'), 'the other stays open')
+  assert.ok(!JSON.parse(team(tmp, 'questions').stdout).some((x) => x.id === id))
+  assert.match(readFileSync(join(app, 'chatdeck-data', 'teams', 'tm', 'log.jsonl'), 'utf8'), new RegExp(id + ' withdrawn: duplicate of Q1'))
+  assert.match(team(tmp, 'ask', 'withdraw', id, 'again').stderr, /already withdrawn/); assert.match(team(tmp, 'ask', 'withdraw', 'Q999', 'x').stderr, /no question Q999/)
+})
 rmSync(tmp, { recursive: true, force: true })
 if (!process.exitCode) process.stdout.write('policy: ' + passed + ' tests passed\n')

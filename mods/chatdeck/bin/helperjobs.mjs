@@ -29,7 +29,14 @@ function limits() {
   return at ? { at, rate_limits: rl } : null
 }
 
+// Code history for Coordination (Herdr's runtime has no sqlite): what each task changed, { tasks: [ids], team }.
+async function whatTasks(args) {
+  const { whatTasksChanged } = await import('./provwhy.mjs')
+  return JSON.stringify(whatTasksChanged(Array.isArray(args && args.tasks) ? args.tasks.map(String).slice(0, 40) : [], { team: (args && args.team) || null }))
+}
+
 export const JOBS = {
+  why: (args) => whatTasks(args),
   // args: the transcript.mjs arguments ([path, '--turns', n, '--cache', dir, …]).
   transcript: (args) => readTranscript(Array.isArray(args) ? args.map(String) : []),
   // args: { dirs, files, cache }, as history.mjs reads from its request file.
