@@ -4,6 +4,8 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+## 0.1.23 (2026-12-14)
+
 - **`team ask withdraw <Q id> "<why>"` (lead only) closes a question nobody needs**, such as a duplicate or one overtaken. It leaves Coordination's Questions, is logged, and the asker is not told to go ahead.
 - **Sidebar: a selected team lights only its own row.** The Coordination header was lit as well; it now lights only when Coordination is shown with no team row lit (as for System).
 - **Coordination no longer offers another team's members after a team switch.** The log (and board, questions, holds, kits) stayed from the previously shown team until the next read, and a read that was already running landed after the switch, so Resume members listed a member of the other team. A read now keeps its results only if the team is still the one shown (otherwise it reads the new team again), a switch reads at once and shows nothing of the old team meanwhile, the Resume list is empty until the shown team's log has loaded, and the modal resumes the team it was opened for.
