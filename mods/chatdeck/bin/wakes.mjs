@@ -9,10 +9,13 @@ import { appendFileSync, readFileSync, openSync, readSync, fstatSync, closeSync,
 import { dirname } from 'node:path'
 import { teamFile, now } from './teamkit.mjs'
 import { byRole } from './jev.mjs'
+import { usageCost } from './prices.mjs'
 
 export const WAKES = 'wakes.jsonl', CAUSES = 'wake-causes.jsonl'
 // A cause older than this before the watchdog noticed the turn start is not what started it (an FYI that landed mid-turn).
 export const CAUSE_WINDOW_MS = 150000
+// A member that was just started takes a while to boot before its first turn shows as working: its 'start' cause stays valid longer.
+export const START_WINDOW_MS = 600000
 // Kinds of log entry by a member that count as progress for a nudged turn (task moves and checkpoints are 'task' entries); a commit counts too.
 const PROGRESS_KINDS = ['task']
 
@@ -28,19 +31,21 @@ export const readCauses = (team) => readLines(teamFile(team, CAUSES))
 export const readWakes = (team, sinceMs = 0) => readLines(teamFile(team, WAKES)).filter((w) => Date.parse(w.at) >= sinceMs)
 export const appendWake = (team, rec) => addLine(teamFile(team, WAKES), rec)
 
-/** The cause of the turn `member` started (noticed at `startMs`): the earliest unconsumed cause noted up to then and within CAUSE_WINDOW_MS.
- *  Nothing recorded means nothing in Chatdeck sent it: it was typed by the person ('person', inferred). */
-export function causeFor(causes, member, startMs, cursorMs = 0, win = CAUSE_WINDOW_MS) {
+/** The cause of the turn `member` started (noticed at `startMs`): the earliest unconsumed cause noted up to then and within CAUSE_WINDOW_MS
+ *  (START_WINDOW_MS for a 'start': the member was still booting). Nothing recorded: if this is the member's first turn on record
+ *  (`first`) the start of its session caused it ('start', inferred); otherwise nothing in Chatdeck sent it and the person typed it
+ *  ('person', inferred). T179: before this, a member's first wake and every unlabeled one counted as 'person' (41% of tokens in T175). */
+export function causeFor(causes, member, startMs, cursorMs = 0, win = CAUSE_WINDOW_MS, first = false) {
   const mine = causes.filter((c) => c.to === member).map((c) => ({ ...c, ms: Date.parse(c.t) }))
-    .filter((c) => c.ms > cursorMs && c.ms <= startMs + 1000 && startMs - c.ms <= win).sort((a, b) => a.ms - b.ms)
-  if (!mine.length) return { cause: 'person', inferred: true, also: 0 }
+    .filter((c) => c.ms > cursorMs && c.ms <= startMs + 1000 && startMs - c.ms <= (c.cause === 'start' ? Math.max(win, START_WINDOW_MS) : win)).sort((a, b) => a.ms - b.ms)
+  if (!mine.length) return first ? { cause: 'start', inferred: true, also: 0 } : { cause: 'person', inferred: true, also: 0 }
   return { cause: mine[0].cause, ...(mine[0].from ? { from: mine[0].from } : {}), also: mine.length - 1 }
 }
 
 /** Tokens a transcript recorded between two times: each model response once (Claude Code writes one record per content block with the same
  *  message id and usage). in: new input tokens; out: output; cache: cache reads and writes. Reads at most the last 16 MB. */
 export function turnTokens(path, sinceMs, untilMs = Infinity) {
-  const z = { in: 0, out: 0, cacheRead: 0, cacheWrite: 0, calls: 0 }
+  const z = { in: 0, out: 0, cacheRead: 0, cacheWrite: 0, calls: 0, model: null }
   if (!path) return z
   let text = ''
   try {
@@ -54,6 +59,7 @@ export function turnTokens(path, sinceMs, untilMs = Infinity) {
     if (e.type !== 'assistant' || !e.message || !e.message.usage || e.isSidechain) continue
     const at = Date.parse(e.timestamp || ''); if (!(at >= sinceMs && at <= untilMs)) continue
     seen.set(e.message.id || e.uuid || l.length + ':' + at, e.message.usage)   // the last record of a response carries its final output count
+    if (e.message.model && e.message.model !== '<synthetic>') z.model = e.message.model   // the model of the turn's last response
   }
   for (const u of seen.values()) { z.in += u.input_tokens || 0; z.out += u.output_tokens || 0; z.cacheRead += u.cache_read_input_tokens || 0; z.cacheWrite += u.cache_creation_input_tokens || 0; z.calls++ }
   return z
@@ -71,8 +77,8 @@ export function progressOf({ log, member, sinceMs, untilMs, headBefore, headAfte
 }
 
 /** Build the wake line at the end of a turn. */
-export function wakeRecord({ member, role, session, cause, startMs, endMs, tokens, progress }) {
-  return { at: new Date(endMs).toISOString(), member, role: role || null, session: session || null, cause: cause.cause, ...(cause.from ? { from: cause.from } : {}), ...(cause.inferred ? { inferred: true } : {}), ...(cause.also ? { also: cause.also } : {}),
+export function wakeRecord({ member, role, session, cause, startMs, endMs, tokens, progress, model, effort }) {
+  return { at: new Date(endMs).toISOString(), member, role: role || null, session: session || null, cause: cause.cause, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(cause.from ? { from: cause.from } : {}), ...(cause.inferred ? { inferred: true } : {}), ...(cause.also ? { also: cause.also } : {}),
     secs: Math.max(0, Math.round((endMs - startMs) / 1000)), tok: { in: tokens.in, out: tokens.out, cacheRead: tokens.cacheRead, cacheWrite: tokens.cacheWrite, calls: tokens.calls },
     ...(progress ? { payoff: progress.progress ? 'progress' : 'noop', ...(progress.via.length ? { via: progress.via } : {}) } : {}) }
 }
@@ -87,13 +93,17 @@ export function jevOverrides(log) {
   return { starts: starts.length, jev: jev.length, fallbacks: starts.length - jev.length, differs: differs.length, rate: jev.length ? differs.length / jev.length : null }
 }
 
-const bump = (m, k, w) => { const r = m[k] || (m[k] = { wakes: 0, tokens: 0, out: 0, cache: 0, secs: 0 }); r.wakes++; r.tokens += total(w); r.out += w.tok.out || 0; r.cache += (w.tok.cacheRead || 0) + (w.tok.cacheWrite || 0); r.secs += w.secs || 0 }
+/** Dollars at API list prices for one wake (null: no model recorded, or one the price table does not know). An estimate: a subscription is not billed per token. */
+export const wakeUsd = (w) => w.model ? usageCost(w.model, { input: w.tok.in, output: w.tok.out, cacheRead: w.tok.cacheRead, cacheWrite5: w.tok.cacheWrite }) : null
+const bump = (m, k, w) => { const r = m[k] || (m[k] = { wakes: 0, tokens: 0, out: 0, cache: 0, secs: 0, usd: 0, usdWakes: 0 }); const d = wakeUsd(w); if (d != null) { r.usd += d; r.usdWakes++ } r.wakes++; r.tokens += total(w); r.out += w.tok.out || 0; r.cache += (w.tok.cacheRead || 0) + (w.tok.cacheWrite || 0); r.secs += w.secs || 0 }
 /** Totals by cause and by member, wasted nudges, the Jev override rate. wakes: lines of wakes.jsonl (several teams allowed); log: team log entries. */
 export function reportOf(wakes, log = []) {
-  const byCause = {}, byMember = {}, all = { wakes: wakes.length, tokens: 0, out: 0 }
+  const byCause = {}, byMember = {}, byModel = {}, all = { wakes: wakes.length, tokens: 0, out: 0, usd: 0, usdWakes: 0, inferred: 0, inferredTokens: 0 }
   const nudges = { total: 0, progress: 0, noop: 0, unknown: 0, noopTokens: 0, byKind: {} }
   for (const w of wakes) {
-    bump(byCause, w.cause, w); bump(byMember, w.member, w); all.tokens += total(w); all.out += w.tok.out || 0
+    bump(byCause, w.cause, w); bump(byMember, w.member, w); bump(byModel, w.model ? w.model.replace(/^claude-/, '') + (w.effort ? ' · ' + w.effort : '') : 'unknown', w); all.tokens += total(w); all.out += w.tok.out || 0
+    { const d = wakeUsd(w); if (d != null) { all.usd += d; all.usdWakes++ } }
+    if (w.inferred) { all.inferred++; all.inferredTokens += total(w) }
     if (!isNudge(w.cause)) continue
     nudges.total++
     const k = nudges.byKind[w.cause] || (nudges.byKind[w.cause] = { total: 0, noop: 0, tokens: 0, noopTokens: 0 }); k.total++; k.tokens += total(w)
@@ -101,21 +111,23 @@ export function reportOf(wakes, log = []) {
     else if (w.payoff === 'noop') { nudges.noop++; nudges.noopTokens += total(w); k.noop++; k.noopTokens += total(w) }
     else nudges.unknown++
   }
-  return { ...all, byCause, byMember, nudges, jev: jevOverrides(log) }
+  return { ...all, byCause, byMember, byModel, nudges, jev: jevOverrides(log) }
 }
 
 const k = (n) => n >= 10000 ? Math.round(n / 1000) + 'k' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n)
 const pct = (a, b) => b ? Math.round(100 * a / b) + '%' : 'n/a'
 export function formatReport(r, label) {
   const L = [label + ': ' + r.wakes + ' wake' + (r.wakes === 1 ? '' : 's') + ', ' + k(r.tokens) + ' tokens (' + k(r.out) + ' output)']
-  const table = (title, m) => { const rows = Object.entries(m).sort((a, b) => b[1].tokens - a[1].tokens); if (!rows.length) return; L.push('', 'By ' + title + ':'); for (const [n, v] of rows) L.push('  ' + n.padEnd(24) + String(v.wakes).padStart(5) + ' wakes  ' + k(v.tokens).padStart(7) + ' tokens  ' + k(v.out).padStart(6) + ' out  ' + Math.round(v.secs / 60) + ' min') }
-  table('cause', r.byCause); table('member', r.byMember)
+  const table = (title, m) => { const rows = Object.entries(m).sort((a, b) => b[1].tokens - a[1].tokens); if (!rows.length) return; L.push('', 'By ' + title + ':'); for (const [n, v] of rows) L.push('  ' + n.padEnd(24) + String(v.wakes).padStart(5) + ' wakes  ' + k(v.tokens).padStart(7) + ' tokens  ' + k(v.out).padStart(6) + ' out  ' + Math.round(v.secs / 60) + ' min' + (v.usdWakes ? '  ~$' + v.usd.toFixed(2) : '')) }
+  table('cause', r.byCause); table('member', r.byMember); if (r.byModel) table('model', r.byModel)
+  if (r.usdWakes) L.push('', 'Estimated cost at API list prices: ~$' + r.usd.toFixed(2) + ' over ' + r.usdWakes + ' of ' + r.wakes + ' wakes with a recorded model (wakes before T179 have none).')
+  if (r.inferred) L.push('Cause inferred (none noted): ' + r.inferred + ' wake' + (r.inferred === 1 ? '' : 's') + ', ' + k(r.inferredTokens) + ' tokens (' + pct(r.inferredTokens, r.tokens) + ').')
   const n = r.nudges
   L.push('', 'Nudges: ' + n.total + ' woke a member; ' + n.progress + ' led to progress (a commit, task move or checkpoint), ' + n.noop + ' were no-ops (' + pct(n.noop, n.progress + n.noop) + ' wasted, ' + k(n.noopTokens) + ' tokens)' + (n.unknown ? ', ' + n.unknown + ' not judged' : ''))
   for (const [kind, v] of Object.entries(n.byKind).sort((a, b) => b[1].noopTokens - a[1].noopTokens)) L.push('  ' + kind.padEnd(24) + String(v.total).padStart(5) + ' sent  ' + String(v.noop).padStart(4) + ' no-op  ' + k(v.noopTokens).padStart(7) + ' tokens wasted')
   const j = r.jev
   L.push('', 'Jev: ' + (j.jev ? j.differs + ' of ' + j.jev + ' picks differ from the role default (' + pct(j.differs, j.jev) + ' override rate)' : 'no Jev picks in the log') + (j.fallbacks ? '; ' + j.fallbacks + ' start' + (j.fallbacks === 1 ? '' : 's') + ' fell back to the default' : ''))
-  L.push('', 'Measuring only: a turn shorter than the watchdog\'s 20 s look is not seen; a cause none was noted for is counted as "person".')
+  L.push('', 'Measuring only: a turn shorter than the watchdog\'s 20 s look is not seen; a cause none was noted for is "start" for a member\'s first turn on record and "person" otherwise (both marked inferred).')
   return L.join('\n')
 }
 

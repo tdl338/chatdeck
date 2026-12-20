@@ -2,12 +2,17 @@
 // without asking each time. It is scoped (a team, a path prefix or a branch pattern), expires, can be revoked, and every use is logged.
 // It can only relax "install" and "rm". push, pr, merge and release are never covered by a policy: only the person's say-so in the conversation (team decided "allow push").
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, renameSync, existsSync } from 'node:fs'
-import { join, dirname, resolve, sep } from 'node:path'
+import { join, dirname, resolve, sep, basename } from 'node:path'
 import { homedir } from 'node:os'
 
 export const RELAXABLE = ['install', 'rm']
 export const NEVER = ['push', 'pr', 'merge', 'release']
 export const CONDITIONS = ['tests-green', 'backup-made'] // what team install-dev itself guarantees; the gate cannot check them
+/** The team's own data files a condition-free policy may name (R9): the settings file only. Never a folder, never the decisions, policies or board, and never release-denylist.txt
+ *  (with release_authors in config.json it is what keeps client names off the public repo: nothing a policy covers may change the release guard). */
+export const DATA_FILES = ['config.json']
+/** The settings that make up the release guard: a write that changes one is never covered by a policy. */
+export const GUARDED_KEYS = ['release_authors']
 export const MAX_DAYS = 90
 const DEFAULT_HOURS = 24
 
@@ -38,9 +43,16 @@ export function checkPath(p, home = homedir(), appHome = join(home, '.config', '
 export function addPolicy(file, opts) {
   const home = opts.home || homedir(), now = opts.now || Date.now(), kind = String(opts.kind || '').toLowerCase()
   if (NEVER.includes(kind)) throw new Error(kind + ' is never covered by a standing policy: push, pr, merge and release need the person\'s say-so in the conversation each time (team decided "allow ' + kind + '")')
+  if (kind === 'trust') return addTrustPolicy(file, opts)
   if (!RELAXABLE.includes(kind)) throw new Error('a policy covers ' + RELAXABLE.join(' or ') + ' (not "' + (kind || 'nothing') + '")')
-  const path = opts.path || null, branch = opts.branch || null
-  if (!path && !branch) throw new Error('a policy needs a scope: --path <folder> and/or --branch <pattern like feat/*>')
+  const path = opts.path || null, branch = opts.branch || null, dataFile = opts.dataFile || null
+  if (dataFile) { // R9: a data-write scope: one named file of chatdeck-data, no conditions (the gate cannot check them), install only
+    if (kind !== 'install') throw new Error('--data-file applies to install only')
+    if (path || branch) throw new Error('--data-file cannot be combined with --path or --branch')
+    if (!DATA_FILES.includes(dataFile)) throw new Error('--data-file must be one of ' + DATA_FILES.join(', ') + ' (the release word list, the team\'s decisions, policies and board are never covered)')
+    if ((opts.conditions || []).length) throw new Error('a data-file policy has no conditions: it covers writes to that one file only')
+  }
+  if (!path && !branch && !dataFile) throw new Error('a policy needs a scope: --path <folder> and/or --branch <pattern like feat/*>')
   if (path && branch) throw new Error('--path and --branch together would match nothing: a branch policy is for team install-dev, a path policy for the gate. Add two')
   if (!opts.team && !opts.anyTeam) throw new Error('no team to scope the policy to: run it in a team, or say --any-team')
   if (kind === 'rm' && !path) throw new Error('an rm policy needs --path <folder>: what it may remove, and nothing outside it')
@@ -53,7 +65,7 @@ export function addPolicy(file, opts) {
   if (Date.parse(expires) <= now) throw new Error('--expires is in the past')
   if (Date.parse(expires) > now + MAX_DAYS * 86400e3) throw new Error('a standing authorization lasts at most ' + MAX_DAYS + ' days: renew it when it ends')
   const all = readPolicies(file), n = all.reduce((m, p) => Math.max(m, Number(String(p.id).slice(1)) || 0), 0) + 1
-  const p = { id: 'P' + n, kind, scope: { ...(opts.team ? { team: opts.team } : {}), ...(path ? { path: expandPath(path, home) } : {}), ...(branch ? { branch } : {}) }, conditions, by: opts.by || 'unknown', at: new Date(now).toISOString(), expires, ...(opts.note ? { note: String(opts.note).slice(0, 200) } : {}) }
+  const p = { id: 'P' + n, kind, scope: { ...(opts.team ? { team: opts.team } : {}), ...(dataFile ? { dataFile } : {}), ...(path ? { path: expandPath(path, home) } : {}), ...(branch ? { branch } : {}) }, conditions, by: opts.by || 'unknown', at: new Date(now).toISOString(), expires, ...(opts.note ? { note: String(opts.note).slice(0, 200) } : {}) }
   all.push(p); save(file, all); return p
 }
 export function revokePolicy(file, id, by, now = Date.now()) {
@@ -64,16 +76,45 @@ export function revokePolicy(file, id, by, now = Date.now()) {
 }
 export const stateOf = (p, now = Date.now()) => p.revoked ? 'revoked' : Date.parse(p.expires) <= now ? 'expired' : 'active'
 
+/** Why a write to a data file must NOT ride on a data-file policy, or null when it may. Only a lead session (info.lead), and only the Write/Edit/MultiEdit tools, whose resulting
+ *  content can be worked out here: the write must leave valid JSON in which no GUARDED_KEYS value changed. A shell command writing the file cannot be checked, so it is not covered. */
+export function dataWriteRefusal(target, info, read = (f) => readFileSync(f, 'utf8')) {
+  if (!info.lead) return 'only the lead\'s own session may use a data-file policy'
+  const ti = info.ti || {}
+  if (!['Write', 'Edit', 'MultiEdit'].includes(info.tool)) return 'only the Write and Edit tools are covered: what a shell command writes cannot be checked'
+  let before = null; try { before = read(target) } catch (e) { if (!e || e.code !== 'ENOENT') return 'the current file could not be read' }
+  let after
+  if (info.tool === 'Write') after = typeof ti.content === 'string' ? ti.content : null
+  else {
+    after = before; const edits = info.tool === 'Edit' ? [ti] : Array.isArray(ti.edits) ? ti.edits : []
+    if (after === null || !edits.length) after = null
+    else for (const e of edits) {
+      if (typeof e.old_string !== 'string' || typeof e.new_string !== 'string' || !after.includes(e.old_string)) { after = null; break }
+      after = e.replace_all ? after.split(e.old_string).join(e.new_string) : after.replace(e.old_string, () => e.new_string)
+    }
+  }
+  if (after === null) return 'the resulting file could not be worked out'
+  let b = {}, a; if (before !== null) { try { b = JSON.parse(before) } catch { return 'the current file is not valid JSON' } }
+  try { a = JSON.parse(after) } catch { return 'the result would not be valid JSON' }
+  if (!a || typeof a !== 'object' || Array.isArray(a) || !b || typeof b !== 'object') return 'the file must stay a JSON object'
+  for (const k of GUARDED_KEYS) if (JSON.stringify(b[k]) !== JSON.stringify(a[k])) return k + ' is part of the release guard and is never changed under a policy'
+  return null
+}
 const globRe = (g) => new RegExp('^' + String(g).split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$')
 /** The policy that covers this action, or null. info: { kind, target (absolute path), branch, team, gate (true when asked by the gate: conditions cannot be checked there, so a policy that has any is not used) }.
  *  Only install and rm are ever relaxed, whatever the file says. A target in chatdeck-data is never relaxed. */
 export function covers(policies, info, now = Date.now(), home = homedir()) {
   if (!RELAXABLE.includes(info.kind)) return null
   const target = info.target ? resolve(info.target) : null
-  if (target && /(^|\/)chatdeck-data(\/|$)/.test(target)) return null
+  const inData = target && /(^|\/)chatdeck-data(\/|$)/.test(target)
+  // R9: only a policy that names the exact data file (DATA_FILES) covers a target in chatdeck-data; every other target there is never relaxed.
+  const dataHit = inData && info.kind === 'install' && DATA_FILES.includes(basename(target)) && basename(dirname(target)) === 'chatdeck-data' && (!info.appHome || resolve(dirname(dirname(target))) === resolve(info.appHome))
+  if (inData && !dataHit) return null
   for (const p of policies) {
     if (p.kind !== info.kind || stateOf(p, now) !== 'active') continue
     const s = p.scope || {}
+    if (inData) { if (s.dataFile === basename(target) && (!s.team || s.team === info.team)) return dataWriteRefusal(target, info) ? null : p; continue }
+    if (s.dataFile) continue
     if (s.team && s.team !== info.team) continue
     if (info.gate && (p.conditions || []).length) continue
     if (s.path) { if (!target) continue; const a = resolve(s.path); if (!(target === a || target.startsWith(a + sep))) continue }
@@ -107,3 +148,16 @@ export function proposal() {
   return { add, ask, text: 'Proposed first policy (not enabled): install a tested branch into the local install with a backup.\n  Ask the person: ' + ask + '\n  If they say yes, the lead runs: ' + add }
 }
 export const exists = (home) => existsSync(policyFile(home))
+
+/** T114: a "trust" policy lets Chatdeck pre-trust the folders it creates (bin/foldertrust.mjs). No path or branch: the folder rules are in code. Scoped to a team, expires (default 30 days). */
+function addTrustPolicy(file, opts) {
+  const now = opts.now || Date.now()
+  if (opts.path || opts.branch) throw new Error('a trust policy has no --path or --branch: it covers only folders Chatdeck made (member worktrees, scratchpad clones of the person\'s own repositories)')
+  if (!opts.team && !opts.anyTeam) throw new Error('no team to scope the policy to: run it in a team, or say --any-team')
+  const expires = opts.expires ? parseWhen(opts.expires, now) : new Date(now + 30 * 86400e3).toISOString()
+  if (!expires || Date.parse(expires) <= now) throw new Error('--expires must look like 12h or 7d, in the future')
+  if (Date.parse(expires) > now + MAX_DAYS * 86400e3) throw new Error('a standing authorization lasts at most ' + MAX_DAYS + ' days: renew it when it ends')
+  const all = readPolicies(file), n = all.reduce((m, p) => Math.max(m, Number(String(p.id).slice(1)) || 0), 0) + 1
+  const p = { id: 'P' + n, kind: 'trust', scope: opts.team ? { team: opts.team } : {}, conditions: [], by: opts.by || 'unknown', at: new Date(now).toISOString(), expires, ...(opts.note ? { note: String(opts.note).slice(0, 300) } : {}) }
+  all.push(p); save(file, all); return p
+}

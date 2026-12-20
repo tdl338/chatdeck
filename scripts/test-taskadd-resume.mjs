@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // T68: team task add --for <ended member> adds the task and resumes the member (team resume); a member never started, or a short helper, is still refused.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, symlinkSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -7,6 +8,8 @@ import { makeWorld, BIN } from './lib-fakeherdr.mjs'
 let passed = 0
 const t = async (name, fn) => { try { await fn(); passed++ } catch (e) { console.log('FAIL ' + name + '\n' + (e.stack || e)); process.exitCode = 1 } }
 const w = makeWorld()
+// A33: the lead adds tasks once the scope round is done (test-enforce covers the gate); this world's team is an established one
+{ const f = join(w.dir, 'team.json'); writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), scopeSkipped: { at: 'x', by: 'test', words: 'test' } })) }
 if (!existsSync(join(w.app, 'mods', 'chatdeck', 'bin', 'team.mjs'))) { mkdirSync(join(w.app, 'mods'), { recursive: true }); symlinkSync(join(BIN, '..'), join(w.app, 'mods', 'chatdeck')) }
 const lead = w.addMember('lead', { role: 'lead' })
 const logLine = (o) => appendFileSync(join(w.dir, 'log.jsonl'), JSON.stringify({ t: '2026-12-11T00:00:00Z', from: 'lead', ...o }) + '\n')

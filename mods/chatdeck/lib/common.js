@@ -1,9 +1,9 @@
 // Shared by every Chatdeck part: state, data loaders and small UI pieces.
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, spaces, terminals, panes, shared, setShared, exec, hc, home, appHome, run, layout, theme, readTextFile, window, checking } from "herdr";
+import { agents, spaces, terminals, panes, shared, setShared, exec, hc, home, appHome, run, layout, theme, readTextFile, window, checking, openOverlay } from "herdr";
 import * as fs from "fs/promises";
-import { rawDialog, parseDialog } from "../bin/dialog.mjs";
+import { rawDialog, looksLikeDialog, parseDialog } from "../bin/dialog.mjs";
 import { tracker } from "../bin/approvals.mjs";
 import { deliver, isDuplicate, overlaps, inTranscript } from "./sendguard.js";
 export { overlaps };
@@ -18,6 +18,9 @@ export const mono = "JetBrains Mono";
 // ---------- shared state (persisted, every part re-renders on change) ----------
 export const S = (k, d) => { const v = shared("chatdeck." + k); return v === undefined || v === null ? d : v; };
 export const setS = (k, v) => setShared("chatdeck." + k, v);
+// The selected member is remembered per team: teamSels maps team id -> member address.
+export const selOf = (team) => (S("teamSels", null) ?? {})[team] ?? null;
+export const setSelOf = (team, addr) => { const m = { ...(S("teamSels", null) ?? {}) }; if (addr) m[team] = addr; else delete m[team]; setS("teamSels", m); };
 export const patchS = (k, key, v) => { const o = { ...(S(k, {}) || {}) }; if (v === undefined) delete o[key]; else o[key] = v; setS(k, o); };
 
 // ---------- status colors ----------
@@ -73,8 +76,14 @@ export function convos() {
 export const isPast = (a) => typeof a === "string" && a.startsWith("past:");
 export const pastOf = (a) => { const p = S("past", null); return isPast(a) && p?.id === a ? p : null; };
 export const activeTab = () => spaces().find((s) => s.active)?.tabs.find((t) => t.active)?.id ?? null;
-// The tools hub covers the whole right side (the "right" stack); picking a conversation, a past one or Coordination leaves it.
-export function leaveHub() { if (findNode(layout(), "right")?.active === "hub") run("layout.select", { stack: "right", child: "work" }); }
+// The tools hub and the Dashboard cover the whole right side (the "right" stack); picking a conversation, a past one or Coordination leaves them.
+export function leaveHub() { const a = findNode(layout(), "right")?.active; if (a === "hub" || a === "dash") run("layout.select", { stack: "right", child: "work" }); }
+// The Dashboard: one page over every team, space and the system (specs/dashboard.md). A layout from before it has no page: a big popup.
+export const isDash = () => findNode(layout(), "right")?.active === "dash";
+export function openDash() {
+  if (findNode(layout(), "dash")) { setS("mode", "dash"); run("layout.select", { stack: "right", child: "dash" }); }
+  else openOverlay({ mod: "chatdeck", props: { part: "dash" }, kind: "popup", at: "top", offset: 40, width: 1000, height: 680 });
+}
 export function openPast(item) {
   const id = "past:" + item.session;
   setS("past", { id, session: item.session, path: item.path, cwd: item.cwd, space: item.space, title: item.title, mtime: item.mtime, tab: activeTab() });
@@ -216,6 +225,13 @@ export const railFolded = () => S("railFold", false) === true;
 const cache = new Map();
 export async function readJson(path) {
   try { const t = await readTextFile(path); return t ? JSON.parse(t) : null; } catch { return null; }
+}
+// The shared watchdog beats into watch.json every 20 s: no beat for BEAT_STALE_MS (the same 2 minutes as teamkit.mjs) means it died or hangs.
+export const BEAT_STALE_MS = 120000;
+export async function watchStale(data) {
+  const w = await readJson(data + "/watch.json");
+  const b = w && w.beat ? Date.parse(w.beat) : NaN;
+  return !Number.isFinite(b) || Date.now() - b > BEAT_STALE_MS;
 }
 // Usage limits are the account's, not one conversation's, but Claude Code only reports them once a conversation
 // has had a reply. Until then (a new or just-resumed chat, right after a restart) use the newest report any
@@ -536,7 +552,7 @@ export function logUnhandled(kind, key, detail) {
 const STATUS_WORDS = new Set(["working", "blocked", "done", "idle", "error"]);
 export function noteStatus(word) { if (word && typeof word === "string" && !STATUS_WORDS.has(word)) logUnhandled("agent-status", word, {}); }
 // When parseDialog can't read a prompt, the card shows the terminal's own text instead of nothing (bin/dialog.mjs).
-export { rawDialog };
+export { rawDialog, looksLikeDialog };
 // The screens parseDialog couldn't read, kept (the last ten, in chatdeck-data/dialog-misses) so the parser can be fixed from a real one.
 export async function recordDialogMiss(addr, text, question) {
   try {
@@ -654,7 +670,7 @@ export async function listTeams() {
 }
 
 // A team's log (log.jsonl), kept per team and read again only for the lines added since: the log only grows, and
-// parsing all of it every few seconds (a large team's is hundreds of KB) was steady work on Herdr's UI thread. Coordination
+// parsing all of it every few seconds (one team's is hundreds of KB) was steady work on Herdr's UI thread. Coordination
 // and the sidebar share it. The last 5000 entries are kept.
 const teamLogs = new Map();
 export async function teamLog(id) {

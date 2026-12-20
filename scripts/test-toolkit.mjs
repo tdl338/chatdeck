@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Tests for the tool registry's logic (mods/chatdeck/bin/toolkit.mjs). No Herdr needed: node scripts/test-toolkit.mjs
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -67,6 +68,11 @@ t('lists: limit, "+N more", popover limit, hidden-in-popover sections', () => {
   assert.equal(agents.rows[0].value, 7) // biggest first
   assert.equal(agents.popover, true)
   assert.equal(stopped.rows.length, 3); assert.equal(stopped.more, 2); assert.equal(stopped.plimit, 2)
+})
+t('a real kill record (git, empty cmd and chain) is listed as Stopped', () => {
+  const rec = { t: 1797623529.9, when: '2026-12-18 14:52:09', pid: 32978, name: 'git', class: 'tools', gb: 4.35, reason: 'over its tools cap of 3.0 GB', cap_gb: 3.0, level: 46, cmd: '', path: '/Library/Developer/CommandLineTools/usr/bin/git', chain: [], dry_run: false }
+  const ev = tk.view(memguard, status({ kills: [rec] }), 1001).sections.find((s) => s.type === 'events')
+  assert.equal(ev.rows.length, 1); assert.equal(ev.rows[0].title, 'git'); assert.equal(ev.rows[0].value, '4.35 GB'); assert.equal(ev.rows[0].dry, false)
 })
 t('chart: headline, bands, points', () => {
   const v = tk.view(memguard, status(), 1002), c = v.sections.find((s) => s.type === 'chart')

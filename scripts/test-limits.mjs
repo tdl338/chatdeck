@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // B5: a limit nearly used (95%): working members asked once to checkpoint and their trees snapshotted; after the reset and after an API error
 // (backoff 1, 2, 4, 8 minutes, 4 tries, then the lead hears) the "carry on" message quotes the last checkpoint and next step.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { writeFileSync, readFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -47,6 +48,24 @@ await t('a member stopped on the limit: snapshot when noticed, then after the re
   const s = S(); s.limitStopped.dev.until = new Date(Date.now() - 60000).toISOString(); writeFileSync(stateFile, JSON.stringify(s))
   watch(); assert.equal(sends(dev, /usage limit has reset.*found the double nudge.*Next step: "write the fix in nudge\.js"/s), 1, w.calls().join('\n')); assert.equal(S().limitStopped.dev, undefined)
   g(wt, 'checkout', '-q', '--', '.'); g(wt, 'clean', '-fdq')
+})
+const teamJson = (o) => { const f = join(w.dir, 'team.json'); let j = {}; try { j = JSON.parse(readFileSync(f, 'utf8')) } catch {} writeFileSync(f, JSON.stringify({ ...j, ...o })) }
+const stopOnLimit = () => { setState(dev, 'idle'); limit(50, Math.floor(Date.now() / 1000) + 3600); const tp = transcript([{ type: 'assistant', isApiErrorMessage: true, message: { model: '<synthetic>', content: [{ type: 'text', text: "You've hit your usage limit" }] } }]); bridge(dev, { session_id: 's', transcript_path: tp }); { const s0 = S(); s0.limitStopped = {}; writeFileSync(stateFile, JSON.stringify(s0)) } watch(); const s = S(); s.limitStopped.dev.until = new Date(Date.now() - 60000).toISOString(); writeFileSync(stateFile, JSON.stringify(s)) }
+const logged = (re) => readFileSync(join(w.dir, 'log.jsonl'), 'utf8').split('\n').filter((l) => re.test(l)).length
+await t('R6 limit reset, auto_resume on: a member with a Doing task and a checkpoint carries on, counted against the day and logged "resume by watchdog"', () => {
+  teamJson({ auto_resume: true, auto_resume_cap: 2 }); stopOnLimit(); const n = sends(dev, /usage limit has reset/)
+  watch(); assert.equal(sends(dev, /usage limit has reset/), n + 1, w.calls().join('\n')); assert.equal(logged(/resume by watchdog: limit reset \(T5; 1 of 2 left today\)/), 1); assert.equal(S().autoResume.n, 1)
+})
+await t('R6 limit reset: the daily cap stops it (nothing sent, the reason is logged), and a member without a checkpoint is not resumed by itself', () => {
+  teamJson({ auto_resume: true, auto_resume_cap: 1 }); stopOnLimit(); const n = sends(dev, /usage limit has reset/)
+  watch(); assert.equal(sends(dev, /usage limit has reset/), n, 'cap used up'); assert.equal(logged(/not resumed by the watchdog \(the daily cap of 1 is used up\)/), 1); assert.equal(S().limitStopped.dev, undefined)
+  teamJson({ auto_resume_cap: 10 }); const b = JSON.parse(readFileSync(join(w.dir, 'board.json'), 'utf8')), prog = b.tasks[0].progress; b.tasks[0].progress = []; writeFileSync(join(w.dir, 'board.json'), JSON.stringify(b))
+  stopOnLimit(); watch(); assert.equal(sends(dev, /usage limit has reset/), n); assert.equal(logged(/no Doing task with a checkpoint/), 1)
+  b.tasks[0].progress = prog; writeFileSync(join(w.dir, 'board.json'), JSON.stringify(b))
+})
+await t('R6 limit reset, auto_resume off (the default): everyone is told to carry on as before, nothing counted or logged as a resume', () => {
+  teamJson({ auto_resume: false }); const s0 = S(); delete s0.autoResume; writeFileSync(stateFile, JSON.stringify(s0)); const before = logged(/resume by watchdog/)
+  stopOnLimit(); const n = sends(dev, /usage limit has reset/); watch(); assert.equal(sends(dev, /usage limit has reset/), n + 1); assert.equal(logged(/resume by watchdog/), before); assert.equal(S().autoResume, undefined)
 })
 await t('a turn that ended on an API error: carry on after 1, 2, 4, 8 minutes (4 tries), then the lead is told', () => {
   const err = { type: 'assistant', uuid: 'e1', timestamp: new Date().toISOString(), isApiErrorMessage: true, message: { model: '<synthetic>', content: [{ type: 'text', text: 'API Error: 529 overloaded_error' }] } }

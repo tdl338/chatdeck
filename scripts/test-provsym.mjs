@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // D4: symbols (tree-sitter WebAssembly, JS and TS) and line fingerprints.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'

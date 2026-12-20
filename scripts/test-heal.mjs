@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Tests for self-heal (mods/chatdeck/bin/heal.mjs): the decision, a whole fix against a throwaway git repository and a stand-in for
 // `claude`, the card's manifest, and that nothing leaves the sandbox. Everything runs under temporary directories.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync, rmSync, chmodSync, readdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'

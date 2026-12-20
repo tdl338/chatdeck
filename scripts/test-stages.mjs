@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // B6: stages after done (done -> installed -> released): task done records branch, base and commits; install-dev records installed.json,
 // marks the tasks whose commits it installed, and uses installed.json as its base when --base is not given; release marks them released.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { writeFileSync, readFileSync, mkdirSync, chmodSync, existsSync, cpSync } from 'node:fs'
 import { join, dirname } from 'node:path'

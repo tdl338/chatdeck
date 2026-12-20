@@ -3,6 +3,7 @@
 // provides at run time. Every child passed to a builder is checked: a theme object or any other non-view value
 // passed as a child fails the test (that was a real bug: chip(t, label) passed the theme). Also checks the card
 // chips (after, ask, stage), the details view, and an old-style task with none of the new fields.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { register } from 'node:module'
 import { pathToFileURL, fileURLToPath } from 'node:url'
@@ -72,7 +73,7 @@ const rich = [
   { id: 'T2', title: 'Finished with fields', status: 'done', owner: null, after: null, history: [], updated: new Date().toISOString(), done: { summary: 'did it', commit: 'abc1234', files: ['a.mjs', 'b.mjs'], tests: 'test-x: 5 pass', unverified: 'the UI', risks: 'gate path' } },
 ]
 let passed = 0
-const t = (name, fn) => { try { fn(); passed++ } catch (e) { console.log('FAIL ' + name + '\n' + (e.stack || e)); process.exitCode = 1 } }
+const t = async (name, fn) => { try { await fn(); passed++ } catch (e) { console.log('FAIL ' + name + '\n' + (e.stack || e)); process.exitCode = 1 } }
 
 t('the board renders for new and rich tasks, with after and ask chips and the stage', () => {
   const out = render(null, rich)
@@ -93,6 +94,46 @@ t('the details view shows brief, done-when, spec, after, and the done fields', (
   for (const want of ['Task details', 'Brief', 'Long brief text', 'Done when', '[ ] npm test', 'Spec', '/x/spec.md', 'Ask', 'A1', 'After', 'T0 (done)']) assert.ok(out.includes(want) || out.some((s) => s.includes(want)), 'missing in details: ' + want)
   const done = render(null, rich, 'T2')
   for (const want of ['Commit', 'abc1234', 'Files', 'a.mjs, b.mjs', 'Tests', 'test-x: 5 pass', 'Unverified', 'the UI', 'Risks', 'gate path']) assert.ok(done.some((s) => s.includes(want)), 'missing in done details: ' + want)
+})
+
+t('T220: subtasks nest under their parent card (n/m accepted, mini-rows), the header counts roots, old "T9 part:" rows nest too', () => {
+  const now = new Date().toISOString(), base = { owner: null, after: null, history: [], updated: now }
+  const tasks = [{ ...base, id: 'T9', title: 'Parent', status: 'doing', owner: 'dev' },
+    { ...base, id: 'T10', title: 'Child one', status: 'done', parent: 'T9', root: 'T9', owner: 'ops' },
+    { ...base, id: 'T11', title: 'Child two', status: 'doing', parent: 'T9', root: 'T9', step: 2 },
+    { ...base, id: 'T12', title: 'T9 part: old helper part', status: 'review', owner: 'h1' }]
+  const out = render(null, tasks)
+  assert.ok(out.includes('1/3 accepted'), out.join('|'))
+  assert.ok(out.includes('2. Child two') && out.includes('T12'), 'mini-rows with ids and step')
+  assert.ok(out.some((x) => /^1 task \(\+3 sub\)/.test(x)), 'header counts roots: ' + out.find((x) => /task/.test(x)))
+  assert.equal(out.filter((x) => x === 'Child one').length, 1, 'a nested child shows once, as its mini-row, not also as its own card')
+})
+t('T220: a large nested board (300 tasks) renders in linear time', () => {
+  const now = new Date().toISOString(), tasks = []
+  for (let i = 0; i < 60; i++) { tasks.push({ id: 'T' + (i * 5 + 1), title: 'Root ' + i, status: ['todo', 'doing', 'review', 'blocked', 'done'][i % 5], owner: 'dev', after: null, history: [], updated: now })
+    for (let j = 2; j <= 5; j++) tasks.push({ id: 'T' + (i * 5 + j), title: 'Kid ' + i + '.' + j, status: 'doing', parent: 'T' + (i * 5 + 1), root: 'T' + (i * 5 + 1), owner: null, after: null, history: [], updated: now }) }
+  const t0 = performance.now(); const out = render(null, tasks); const ms = performance.now() - t0
+  assert.equal(out.filter((x) => /accepted$/.test(x)).length, 60)
+  assert.ok(ms < 2000, 'rendered 300 tasks in ' + Math.round(ms) + ' ms')
+  console.log('  300-task nested board rendered in ' + Math.round(ms) + ' ms (stub builders)')
+})
+
+await t('T220: the Graph labels a parent-owner -> child-owner edge with the child id (and step) with no messages yet, and shows "T9 · 1/2" under the owner', async () => {
+  const kit = await import('gpui-kit'), chain = new Proxy({}, { get: (_t, k) => (k === 'build' ? () => ({}) : () => chain) })
+  kit.PathBuilder.stroke = () => chain; globalThis.window = { ...(globalThis.window || {}), paint_path: () => kit.div() }
+  const c = Object.create(Coord.prototype)
+  const now = new Date().toISOString()
+  Object.assign(c, { size: { width: 1000, height: 700 }, board: { tasks: [
+    { id: 'T9', title: 'Parent', status: 'doing', owner: 'dev', history: [], updated: now },
+    { id: 'T10', title: 'Docs', status: 'doing', owner: 'ops', parent: 'T9', root: 'T9', step: 2, history: [], updated: now },
+    { id: 'T11', title: 'Done kid', status: 'done', owner: 'qa', parent: 'T9', root: 'T9', history: [], updated: now }] },
+    pair: null, cardMenu: null, edgeCounts: () => [], statusText: () => 'idle', memberInfo: () => ({}), memberTip: () => '', longRun: () => null, resumable: () => [], stoppedNames: () => new Set(), teamId: () => 'tm', waitingOn: () => [] })
+  const ms = [{ name: 'lead', role: 'lead', address: 't1', status: 'idle', model: 'opus', effort: 'high' }, ...['dev', 'ops', 'qa'].map((n, i) => ({ name: n, role: 'implementer', address: 't' + (i + 2), parent: 't1', status: 'idle', model: 'sonnet', effort: 'medium' }))]
+  const { out, bad } = texts(c.graph(theme, ms))
+  assert.equal(bad.length, 0, 'non-view child')
+  assert.ok(out.includes('T10 · step 2'), 'edge label: ' + out.join('|'))
+  assert.ok(!out.some((x) => /T11/.test(x)), 'an accepted child draws no edge')
+  assert.ok(out.some((x) => /sonnet · medium · T9 · 1\/2/.test(x)), 'under dev: ' + out.filter((x) => /sonnet/.test(x)).join('|'))
 })
 
 console.log('board view: ' + passed + ' tests passed')

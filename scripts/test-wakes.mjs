@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Tests for the wake ledger (bin/wakes.mjs, T92): cause attribution, tokens per turn, nudge payoff, the report, the Jev override rate,
 // and `team usage --wakes`. Measuring only: nothing here may change behaviour.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -33,8 +34,10 @@ t('turnTokens counts each response once (the last record of a message id), insid
   const f = join(home, 'tr.jsonl')
   writeFileSync(f, [rec('m0', T0 - 99999, { input_tokens: 999, output_tokens: 999 }), rec('m1', T0 + 1000, { input_tokens: 5, output_tokens: 1, cache_read_input_tokens: 100 }), rec('m1', T0 + 1001, { input_tokens: 5, output_tokens: 40, cache_read_input_tokens: 100 }),
     rec('m2', T0 + 2000, { input_tokens: 2, output_tokens: 10, cache_creation_input_tokens: 300 }), rec('m3', T0 + 3000, { input_tokens: 77, output_tokens: 77 }, { isSidechain: true }), 'not json', rec('m4', T0 + 99999, { input_tokens: 1000 })].join('\n'))
-  assert.deepEqual(W.turnTokens(f, T0, T0 + 10000), { in: 7, out: 50, cacheRead: 100, cacheWrite: 300, calls: 2 })
-  assert.deepEqual(W.turnTokens(join(home, 'missing'), T0), { in: 0, out: 0, cacheRead: 0, cacheWrite: 0, calls: 0 })
+  assert.deepEqual(W.turnTokens(f, T0, T0 + 10000), { in: 7, out: 50, cacheRead: 100, cacheWrite: 300, calls: 2, model: null })
+  assert.deepEqual(W.turnTokens(join(home, 'missing'), T0), { in: 0, out: 0, cacheRead: 0, cacheWrite: 0, calls: 0, model: null })
+  const f2 = join(home, 'tr2.jsonl'); writeFileSync(f2, [JSON.stringify({ type: 'assistant', timestamp: iso(T0 + 1000), message: { id: 'a', model: 'claude-sonnet-5-5', usage: { input_tokens: 1 } } }), JSON.stringify({ type: 'assistant', timestamp: iso(T0 + 2000), message: { id: 'b', model: '<synthetic>', usage: { input_tokens: 1 } } })].join('\n'))
+  assert.equal(W.turnTokens(f2, T0, T0 + 5000).model, 'claude-sonnet-5-5', 'the turn\'s model is the last real one')
   assert.equal(W.turnTokens(null, T0).calls, 0)
 })
 t('progressOf: a commit, a task move or a checkpoint is progress; anything else is a no-op', () => {
@@ -59,6 +62,23 @@ t('reportOf: by cause, by member, wasted nudges and their tokens', () => {
   assert.deepEqual({ ...r.nudges, byKind: undefined }, { total: 4, progress: 1, noop: 2, unknown: 1, noopTokens: 1020 + 500, byKind: undefined })
   assert.equal(r.nudges.byKind['nudge:stall'].noop, 1)
   const text = W.formatReport(r, 'Team x'); assert.match(text, /6 wakes/); assert.match(text, /2 were no-ops \(67% wasted/); assert.match(text, /nudge:stall/)
+})
+t('T179 causeFor: a first turn with no cause noted is a start (inferred), a later one is the person; a noted start survives a slow boot', () => {
+  const none = W.causeFor([], 'a', T0, 0, W.CAUSE_WINDOW_MS, true); assert.equal(none.cause, 'start'); assert.equal(none.inferred, true)
+  assert.equal(W.causeFor([], 'a', T0, 0, W.CAUSE_WINDOW_MS, false).cause, 'person')
+  const slow = [{ t: iso(T0 - 300000), to: 'a', cause: 'start', from: 'you' }]
+  assert.equal(W.causeFor(slow, 'a', T0).cause, 'start', 'a start noted 5 minutes before its first turn is still its cause')
+  assert.equal(W.causeFor([{ t: iso(T0 - 300000), to: 'a', cause: 'message' }], 'a', T0).cause, 'person', 'other causes keep the 150 s window')
+})
+t('T179 wakeRecord keeps model and effort; reportOf splits by model and prices known ones', () => {
+  const r = W.wakeRecord({ member: 'a', cause: { cause: 'task' }, startMs: T0, endMs: T0 + 1000, tokens: tok({ in: 1000000 }), model: 'claude-opus-5-5', effort: 'high' })
+  assert.equal(r.model, 'claude-opus-5-5'); assert.equal(r.effort, 'high')
+  assert.equal(W.wakeRecord({ member: 'a', cause: { cause: 'task' }, startMs: T0, endMs: T0, tokens: tok({}) }).model, undefined)
+  const rep = W.reportOf([r, wk('b', 'start', { out: 5 })])
+  assert.equal(rep.byModel['opus-5-5 · high'].wakes, 1); assert.equal(rep.byModel.unknown.wakes, 1)
+  assert.equal(rep.usdWakes, 1); assert.ok(Math.abs(rep.usd - 4) < 1e-9, 'a million input tokens on opus-5-5 is $4')
+  const text = W.formatReport(rep, 'Team x'); assert.match(text, /By model:/); assert.match(text, /~\$4\.00/); assert.match(text, /1 of 2 wakes with a recorded model/)
+  const inf = W.reportOf([{ ...wk('a', 'person', { out: 10 }), inferred: true }, wk('a', 'task', { out: 10 })]); assert.equal(inf.inferred, 1); assert.match(W.formatReport(inf, 'x'), /Cause inferred \(none noted\): 1 wake, 10 tokens \(50%\)/)
 })
 t('reportOf on nothing prints without dividing by zero', () => { const x = W.formatReport(W.reportOf([], []), 'Team x'); assert.match(x, /0 wakes/); assert.match(x, /n\/a/); assert.match(x, /no Jev picks/) })
 t('jevOverrides: Jev picks that differ from the role default; fallbacks and "set by you" are not Jev picks', () => {
@@ -114,7 +134,7 @@ t('formatReplay states it is a recommendation only and leaves context size alone
 t('team tune --replay prints a report and changes no file', () => {
   const dir = join(home, 'chatdeck-data', 'teams', 'tm3'); mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'team.json'), JSON.stringify({ id: 'tm3', lead: 'x' }))
-  writeFileSync(join(dir, 'wakes.jsonl'), ledger(6).map((w) => JSON.stringify({ ...w, at: iso(Date.parse(w.at) - T0 + Date.now() - 8 * DAY) })).join('\n') + '\n')
+  writeFileSync(join(dir, 'wakes.jsonl'), ledger(6).map((w) => JSON.stringify({ ...w, at: iso(Date.parse(w.at) + Math.floor((Date.now() - T0) / DAY) * DAY - 8 * DAY) })).join('\n') + '\n')
   const snap = () => spawnSync('bash', ['-c', 'cd "' + home + '" && find . -type f -exec cksum {} + | sort'], { encoding: 'utf8' }).stdout
   const before = snap()
   const r = spawnSync('node', [join(bin, 'team.mjs'), 'tune', '--replay', '--since', '14d', '--team', 'tm3'], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: '' } })

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Tests for bin/statstool.mjs and tools/stats/tool.json: the trend and thin rules, the chart bars, markers, the status file against the
 // manifest (validateManifest + view), the computed status of a fixture team and that the daemon's cheap path only touches the heartbeat.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -60,7 +61,7 @@ await t('the manifest is valid, hidden without developer mode, and draws chip, s
   assert.equal(worse.chip.value, '$0.90/task'); assert.equal(worse.sections.find((x) => x.type === 'chart').head, null, 'no big number over the charts: it is in the headline and the rows'); assert.match(worse.sections[0].text, /· \$0\.90\/task · dearer$/); assert.deepEqual(worse.actions.map((x) => x.label), ['More', 'Mark now', 'Refresh'], 'no team switcher'); assert.equal(worse.actions.filter((x) => !x.confirm).length, 1, 'the view asks nothing')
   const allv = K.view(manifest, X.statusOf({ now: now * 1000, rows: [row({}), row({})], teams: [{ id: 'a', name: 'A', rows: [row({}), row({})] }] }), now); assert.deepEqual(allv.actions.map((x) => x.label), ['More', 'Mark now', 'Refresh'])
   assert.equal(worse.sections.some((x) => x.type === 'events' && (x.title || '').startsWith('Teams')), false, 'no team list on the card: the headline names the shown team, Next team cycles')
-  assert.equal(worse.sections.filter((x) => x.type === 'chart').length, 2, 'the short view: cost and your time'); const full = K.view(manifest, { ...mk({ cost_per_task: 0.9 }), more: true }, now); assert.equal(full.sections.filter((x) => x.type === 'chart').length, 4); assert.deepEqual(full.actions.map((x) => x.label), ['Fewer details', 'Mark now', 'Refresh']); assert.equal(full.state, worse.state, 'the view does not touch the chip colour'); assert.equal(full.chip.value, worse.chip.value)
+  assert.equal(worse.sections.filter((x) => x.type === 'chart').length, 2, 'the short view: cost and your time'); const full = K.view(manifest, { ...mk({ cost_per_task: 0.9 }), more: true }, now); assert.equal(full.sections.filter((x) => x.type === 'chart').length, 6, 'More adds agent time, waiting, cost per 1k lines and lines per task'); assert.deepEqual(full.actions.map((x) => x.label), ['Fewer details', 'Mark now', 'Refresh']); assert.equal(full.state, worse.state, 'the view does not touch the chip colour'); assert.equal(full.chip.value, worse.chip.value)
   assert.ok(worse.sections.find((s) => s.type === 'rows').rows[0].v.startsWith('$0.90 (was $0.50'))
   assert.equal(K.view(manifest, { ...mk({}), at: now - 100 }, now).state, 'stale')
 })
@@ -75,8 +76,8 @@ await t('end to end: a fixture team gives a status with the rolling windows; ref
   writeFileSync(join(td, 'log.jsonl'), [{ t: iso(now - 11 * 86400000), kind: 'start', to: 'w', address: 'a1' }, { t: iso(now - 2 * 86400000), kind: 'ask', from: 'w', question: 'Q1' }, { t: iso(now - 2 * 86400000 + 30 * MIN), kind: 'answer', question: 'Q1' }].map((e) => JSON.stringify(e)).join('\n') + '\n')
   const h = (what, ms) => ({ t: iso(ms), by: 'x', what })
   writeFileSync(join(td, 'board.json'), JSON.stringify({ tasks: [
-    { id: 'T1', owner: 'w', status: 'done', history: [h('taken', now - 3 * 86400000 - 5 * MIN), h('done', now - 3 * 86400000 + 5 * MIN)] },
-    { id: 'T2', owner: 'w', status: 'done', history: [h('taken', now - 10 * 86400000 - 5 * MIN), h('done', now - 10 * 86400000 + 5 * MIN)] }] }))
+    { id: 'T1', owner: 'w', status: 'done', commits: ['abc'], history: [h('taken', now - 3 * 86400000 - 5 * MIN), h('done', now - 3 * 86400000 + 5 * MIN)] },
+    { id: 'T2', owner: 'w', status: 'done', commits: ['abc'], history: [h('taken', now - 10 * 86400000 - 5 * MIN), h('done', now - 10 * 86400000 + 5 * MIN)] }] }))
   const r = X.compute(now)
   assert.equal(r.rows.length, 8); assert.equal(r.rows[7].tasks, 1); assert.equal(r.rows[6].tasks, 1); assert.equal(r.out.thin, true)
   assert.equal(r.rows[7].questions, 1); assert.equal(r.rows[7].question_wait_min, 30); assert.match(r.out.chip, /^\$\d/)
@@ -118,7 +119,7 @@ await t('the card: More is kept, marks go to every team, the chip and rows are a
   writeFileSync(join(sd, 'oL.json'), JSON.stringify({ transcript_path: lp })); writeFileSync(join(sd, 'oW.json'), JSON.stringify({ transcript_path: wp }))
   writeFileSync(join(td, 'team.json'), JSON.stringify({ name: 'Other team', cwd: home, lead: 'oL' }))
   writeFileSync(join(td, 'log.jsonl'), JSON.stringify({ t: iso(now - 3 * 86400000), kind: 'start', to: 'w', address: 'oW' }) + '\n')
-  writeFileSync(join(td, 'board.json'), JSON.stringify({ tasks: [{ id: 'T1', owner: 'w', status: 'done', history: [{ t: iso(now - 86400000 - 60000), by: 'x', what: 'taken' }, { t: iso(now - 86400000 + 120000), by: 'x', what: 'done' }] }] }))
+  writeFileSync(join(td, 'board.json'), JSON.stringify({ tasks: [{ id: 'T1', owner: 'w', status: 'done', commits: ['abc'], history: [{ t: iso(now - 86400000 - 60000), by: 'x', what: 'taken' }, { t: iso(now - 86400000 + 120000), by: 'x', what: 'done' }] }] }))
   const env = { ...process.env, CHATDECK_DEVELOPER: '1' }, run = (...a) => spawnSync('node', [join(root, 'bin', 'statstool.mjs'), ...a], { encoding: 'utf8', env })
   const f = join(process.env.CHATDECK_STATS_DIR, 'status.json'), st = () => JSON.parse(readFileSync(f, 'utf8')), mk = (id) => { try { return JSON.parse(readFileSync(join(app, 'chatdeck-data', 'stats', id, 'markers.json'), 'utf8')).markers.map((m) => m.label) } catch { return [] } }
   run('refresh'); assert.equal(st().more, false); assert.match(st().head_line, /^All 2 teams · /); assert.equal(st().tasks >= 1, true)
@@ -126,9 +127,15 @@ await t('the card: More is kept, marks go to every team, the chip and rows are a
   assert.match(run('view', 'more').stdout, /details/); assert.equal(st().more, true); run('mark', 'both'); assert.ok(mk('other').includes('both') && mk('chatdeck').includes('both'), 'every team'); assert.equal(st().more, true, 'a mark keeps More')
   run('view'); assert.equal(st().more, false, 'view alone toggles'); run('view', 'less'); assert.equal(st().more, false); assert.equal(run('status').stdout.includes('Total cost'), true); assert.equal(run('select', 'all').status, 1, 'the select command is gone')
 })
+await t('status carries cost per 1k lines, lines per task and the no-code share next to cost per task', () => {
+  const r = (x) => ({ from: 0, to: 1, tasks: 6, thin: false, cost: 12, cost_per_task: 2, person_min_per_task: 1, agent_min_per_task: 1, waiting_for_person_min: 0, question_wait_min: 0, ...x })
+  const o = X.statusOf({ now: 1000, rows: [r({ cost_per_1k_lines: 4, lines_per_task: 500, no_code_pct: 20 }), r({ cost_per_1k_lines: 3, lines_per_task: 400, no_code_pct: 25, excluded_tasks: 2 })] })
+  assert.equal(o.r_per1k, '$3.00 (was $4.00, -25%)'); assert.equal(o.r_lines, '400 (was 500, -20%)'); assert.equal(o.r_nocode, '25% (was 20%, +25%)')
+  assert.match(o.detail_line, /2 resume\/empty tasks left out/); assert.match(o.detail_line, /no lines/); assert.equal(o.per1k_hist.length, 2)
+})
 await t('layout: the short view of six teams stays small (estimated from the renderer\'s constants, not rendered); More is allowed to be taller', async () => {
   const { estimate } = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), 'measure-tool-layout.mjs')).href)
-  const ids = ['field-app', 'meeting-notes', 'status-updates', 'app-development', 'case-management', 'chatdeck'], nm = (i) => i.split('-').map((w) => w[0].toUpperCase() + w.slice(1)).join(' ')
+  const ids = ['ops-app', 'meeting-tool', 'pm-updates', 'app-development', 'case-management', 'chatdeck'], nm = (i) => i.split('-').map((w) => w[0].toUpperCase() + w.slice(1)).join(' ')
   const rowsOf = (k) => [row({ tasks: k, cost_per_task: 0.4 }), row({ tasks: k, cost_per_task: 0.6, cost: 3.6, routing_saving: -0.5, routing_saving_pct: -12, opus_saving: 2, opus_saving_pct: 40 })]
   const mkS = (more) => X.statusOf({ rows: rowsOf(20), overall: { trend_rows: rowsOf(20), trend_teams: 6 }, teams: ids.map((id, i) => ({ id, name: nm(id), rows: i % 2 ? rowsOf(3) : rowsOf(12) })), markers: [{ t: 5, label: 'v1' }, { t: 6, label: 'v2' }, { t: 7, label: 'v3' }, { t: 8, label: 'v4' }], now: 1e12, more })
   const short = estimate(K.view(manifest, mkS(false), 1e9)), full = estimate(K.view(manifest, mkS(true), 1e9))

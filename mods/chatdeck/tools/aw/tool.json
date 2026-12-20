@@ -1,0 +1,33 @@
+{
+  "id": "aw",
+  "title": "ActivityWatch",
+  "status": "aw/status.json",
+  "stale_after_s": 15,
+  "run": ["node", "{mod}/bin/aw.mjs", "daemon"],
+  "terminal": "chatdeck-aw",
+  "code_file": "{mod}/bin/aw.mjs",
+  "chip": { "label": "AW", "value": "chip", "format": "{value}" },
+  "state": [
+    { "when": "enabled && error", "is": "warn" },
+    { "when": "!enabled", "is": "dry-run" }
+  ],
+  "sections": [
+    { "type": "text", "text": "{mode_line}" },
+    { "type": "rows", "title": "Now", "when": "enabled", "rows": [
+      { "k": "Project", "v": "{project}" },
+      { "k": "Set by", "v": "{project_source}" },
+      { "k": "Space", "v": "{space}" },
+      { "k": "Branch", "v": "{branch}" }
+    ] },
+    { "type": "rows", "title": "Sending", "when": "enabled", "rows": [
+      { "k": "To", "v": "{url}" },
+      { "k": "Bucket", "v": "{bucket}" },
+      { "k": "Beats", "v": "{beats} sent, {per_min}/min, {dropped} dropped" }
+    ] },
+    { "type": "text", "text": "Only the project, space, branch, team and folder of what you focus on go to AW, on this computer. Set a billing project from a team's or space's menu in the sidebar.", "popover": false }
+  ],
+  "actions": [
+    { "label": "Turn on", "when": "!enabled", "run": ["node", "{mod}/bin/aw.mjs", "on"] },
+    { "label": "Turn off", "when": "enabled", "run": ["node", "{mod}/bin/aw.mjs", "off"] }
+  ]
+}

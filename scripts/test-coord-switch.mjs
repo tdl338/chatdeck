@@ -2,6 +2,7 @@
 // T82: after Coordination switches team, nothing read for the other team is offered or shown: the Resume members list is empty until the log
 // of the shown team has loaded, a read that finishes after the switch is dropped (and the new team is read again), and the modal resumes
 // the team it was opened for. Runs lib/coord.js with the stubbed element builder (lib-stubui.mjs) against real team folders in a temp app home.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'

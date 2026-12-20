@@ -35,6 +35,7 @@ import signal
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 VERSION = 1
@@ -252,10 +253,103 @@ def notify(cfg, text):
         pass
 
 
+def capture_table(tbl, pid):
+    """The ps table with `pid` in it. The tool class is decided from the name alone, so the table may never have seen this pid:
+    fetch it now (one ps) rather than record an empty cmd and chain."""
+    t = tbl.get(pid)
+    if pid not in t:
+        tbl.t, tbl.at = ps_table(), time.time()
+        t = tbl.t
+    return t
+
+
+SESSION_RE = re.compile(r'(?:^|/)claude\s.*?(?:--session-id|--resume)\s+([0-9a-fA-F-]{36})')
+
+
+def owner_session(pid, table):
+    """The Claude Code session id of the nearest claude ancestor (its command line carries --session-id or --resume), or None."""
+    p = table.get(pid, (0, ''))[0]
+    for _ in range(30):
+        e = table.get(p)
+        if not e or p <= 1:
+            return None
+        m = SESSION_RE.search(e[1][:600])
+        if m:
+            return m.group(1)
+        p = e[0]
+    return None
+
+
+def hint_for(name, cls):
+    n = name.lower()
+    if n == 'git':
+        return 'For git: avoid log -S/-G or other history scans over --all; limit to one branch or path (git log -S x -- path), or use git grep.'
+    if n in ('node', 'bun', 'deno'):
+        return 'For node: process the data in chunks or a stream instead of loading it all, or raise nothing and split the job.'
+    if n.startswith('python') or n == 'uv':
+        return 'For python: process the data in chunks (iterate, do not build the whole list), or split the job into smaller runs.'
+    if n.startswith('java'):
+        return 'For java: lower the heap (-Xmx) or run the job on a smaller input.'
+    return 'Run it on a smaller input, in smaller pieces, or one at a time.'
+
+
+def _run_json(args):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=20)
+        return json.loads(r.stdout) if r.returncode == 0 else None
+    except Exception:
+        return None
+
+
+def tell_owner(cfg, rec, session):
+    """Tell the Chatdeck session that owned a killed process what happened, in the background. A member gets it with
+    `team send --fyi`; its team's lead gets an FYI line. Sessions Chatdeck does not run get only the notification."""
+    if not session or not cfg.get('tell_owner', True) or (TEST_DIR and not os.environ.get('CHATDECK_MEMGUARD_TELL')):
+        return
+    threading.Thread(target=_tell_owner, args=(rec, session), daemon=True).start()
+
+
+def _tell_owner(rec, session):
+    try:
+        info = None
+        with open(os.path.join(HOME_APP, 'chatdeck-data', 'sessions', 'session-%s.json' % session)) as f:
+            info = json.load(f)
+        hc = os.environ.get('CHATDECK_HC') or 'hc'
+        g = _run_json([hc, 'get', info['terminal'], '--json'])
+        term = (g or {}).get('terminal') or g or {}
+        labels = term.get('labels') or {}
+        team, member = labels.get('team'), labels.get('chatdeck.name') or term.get('name')
+        if not team or not member:
+            return  # not a Chatdeck team member
+        team_bin = os.environ.get('CHATDECK_TEAM_BIN') or os.path.join(HOME_APP, 'mods', 'chatdeck', 'bin', 'team.mjs')
+        node = os.environ.get('CHATDECK_NODE') or 'node'
+        what = '%s (pid %d)%s' % (rec['name'], rec['pid'], (' running: ' + rec['cmd'][:160]) if rec.get('cmd') else '')
+        text = ('Memguard stopped a process of yours: %s, %.1f GB against its %s cap of %s GB (%s). %s'
+                % (what, rec['gb'], rec['class'], rec['cap_gb'], rec['reason'], hint_for(rec['name'], rec['class'])))
+        subprocess.run([node, team_bin, 'send', member, '--fyi', '--no-task', '--team', team, text], capture_output=True, text=True, timeout=30)
+        role = labels.get('role')
+        lead = None
+        try:
+            with open(os.path.join(HOME_APP, 'chatdeck-data', 'teams', team, 'team.json')) as f:
+                lead = json.load(f).get('lead')
+        except Exception:
+            pass
+        if lead and role != 'lead':
+            lg = _run_json([hc, 'get', lead, '--json'])
+            lt = (lg or {}).get('terminal') or lg or {}
+            lname = (lt.get('labels') or {}).get('chatdeck.name') or lt.get('name')
+            if lname:
+                subprocess.run([node, team_bin, 'send', lname, '--fyi', '--no-task', '--team', team,
+                                'FYI: memguard stopped %s of %s: %.1f GB over its %s cap. It was told why and how to avoid it.' % (rec['name'], member, rec['gb'], rec['class'])],
+                               capture_output=True, text=True, timeout=30)
+    except Exception as e:
+        log('tell owner error: %s' % e)
+
+
 _dry_seen = {}
 
 
-def kill(pid, start, name, cls, fp, reason, cap, level, table, cfg):
+def kill(pid, start, name, cls, fp, reason, cap, level, tbl, cfg):
     cur = footprint(pid)
     if not cur or cur[1] != start:  # gone, or the pid was reused
         return False
@@ -266,6 +360,7 @@ def kill(pid, start, name, cls, fp, reason, cap, level, table, cfg):
         _dry_seen[(pid, start)] = now
         for k in [k for k, t in _dry_seen.items() if now - t > 600]:
             del _dry_seen[k]
+    table = capture_table(tbl, pid)  # BEFORE the kill: after it the process is gone from ps and the walk finds nothing
     chain, p = [], pid
     for _ in range(8):
         e = table.get(p)
@@ -287,6 +382,7 @@ def kill(pid, start, name, cls, fp, reason, cap, level, table, cfg):
     except ProcessLookupError:
         return False
     notify(cfg, 'Killed %s (pid %d) at %.1f GB: %s' % (name, pid, cur[0] / GB, reason))
+    tell_owner(cfg, rec, owner_session(pid, table))
     return True
 
 
@@ -358,10 +454,10 @@ class Guard:
                     continue
                 cls, cap = el
                 if fp > cap * GB:
-                    kill(pid, st, name, cls, fp, 'over its %s cap of %s GB' % (cls, cap), cap, level, tbl.t, cfg)
+                    kill(pid, st, name, cls, fp, 'over its %s cap of %s GB' % (cls, cap), cap, level, tbl, cfg)
                 elif (not pressure_done and level is not None and level <= pr['kill_below'] and fp >= pr['min_victim_gb'] * GB
                       and now - self.last_pressure_kill >= pr['cooldown_s']):
-                    if kill(pid, st, name, cls, fp, 'memory pressure (%s%% available)' % level, cap, level, tbl.t, cfg):
+                    if kill(pid, st, name, cls, fp, 'memory pressure (%s%% available)' % level, cap, level, tbl, cfg):
                         self.last_pressure_kill = now
                         pressure_done = True
             if level is not None and level <= pr['warn_below'] and now - self.last_warn > 300:

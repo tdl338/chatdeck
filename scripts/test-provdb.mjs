@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // D1: the code-history database: created on first use, versioned, every table writable, no ExperimentalWarning, old installs (no db) fine.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'

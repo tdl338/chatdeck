@@ -3,16 +3,48 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, props, closeOverlay, run, terminals, spaces, checking, exec } from "herdr";
-import { S, setS, BIN, openCoord, btn, ICON, openConvo, openPast, resumePast, archivePast, deletePast, transcriptPath, convos } from "./common.js";
+import { S, setS, BIN, DATA, openCoord, btn, ICON, openConvo, openPast, resumePast, archivePast, deletePast, transcriptPath, convos, bridge, readJson } from "./common.js";
 
 export class RowMenu extends View {
-  init() {
+  init(_p, cx) {
     this.p = props() ?? {};
+    this.billing = false; // the input is for the billing project (ActivityWatch, lib/aw.js), not a new name
+    this.projects = { teams: {}, spaces: {}, convos: {} };
+    this.session = null;
     this.ask = null;
     this.busy = null;
     this.renaming = false;
     this.nameIn = InputState.new({ placeholder: "Name" });
-    this.nameIn.on("submit", () => this.rename());
+    this.nameIn.on("submit", () => (this.billing ? this.setBilling() : this.rename()));
+    // The billing projects already set, and the session id of the conversation this menu is for: read once, the menu is short-lived.
+    cx?.spawn(async (cx) => {
+      const j = await readJson(DATA() + "/aw/projects.json");
+      this.projects = { teams: j?.teams || {}, spaces: j?.spaces || {}, convos: j?.convos || {} };
+      this.session = this.p.kind === "live" ? (await bridge(this.p.addr))?.session_id ?? null : this.p.item?.session ?? null;
+      cx.notify();
+    });
+  }
+  // What the billing project is now: the label set for this team, space or conversation (empty: none set, time goes to its own name).
+  billingNow() {
+    const p = this.p;
+    if (p.kind === "team") return this.projects.teams[p.team] || "";
+    if (p.kind === "space") return this.projects.spaces[p.space]?.project || "";
+    return this.session ? this.projects.convos[this.session] || "" : "";
+  }
+  // Saved by `team aw project set` (one writer, also used from the shell); an empty name clears it. It applies to time from now on.
+  setBilling() {
+    const p = this.p, name = this.nameIn.value().trim();
+    const kind = p.kind === "team" ? "team" : p.kind === "space" ? "space" : "convo";
+    const id = kind === "team" ? p.team : kind === "space" ? p.space : this.session;
+    if (!id) { this.close(); return; }
+    const sp = kind === "space" ? spaces().find((s) => s.id === p.space) : null;
+    const args = name ? ["aw", "project", "set", kind, id, name, ...(sp ? ["--space-name", sp.name, "--folder", sp.folder || ""] : [])] : ["aw", "project", "clear", kind, id];
+    exec("node", [BIN() + "/team.mjs", ...args]).catch(() => {});
+    this.close();
+  }
+  billingItem(t, id) {
+    const cur = this.billingNow();
+    return this.item(t, id, "edit", cur ? "Billing project: " + cur + "…" : "Billing project…", (cx) => { this.billing = true; this.renaming = true; this.nameIn.set_value(cur); this.nameIn.focus?.(); cx.notify(); });
   }
   currentName() {
     const p = this.p;
@@ -83,6 +115,7 @@ export class RowMenu extends View {
     return box
       .child(this.item(t, "sp-new", "plus", "New conversation", () => { run("tab.new", { space: p.space, argv: ["claude"] }); this.close(); }))
       .child(this.item(t, "sp-rename", "edit", "Rename…", (cx) => { this.renaming = true; this.nameIn.set_value(this.currentName()); this.nameIn.focus?.(); cx.notify(); }))
+      .child(this.billingItem(t, "sp-bill"))
       .child(div().h(1).mx(6).my(2).bg(t.border))
       .child(this.item(t, "sp-del", "trash", "Delete space…", (cx) => { this.ask = "space"; cx.notify(); }, true));
   }
@@ -99,6 +132,7 @@ export class RowMenu extends View {
     return box
       .child(this.item(t, "tm-open", "coord", "Open", () => { openCoord(p.team); this.close(); }))
       .child(this.item(t, "tm-rename", "edit", "Rename…", (cx) => { this.renaming = true; this.nameIn.set_value(this.currentName()); this.nameIn.focus?.(); cx.notify(); }))
+      .child(this.billingItem(t, "tm-bill"))
       .child(div().h(1).mx(6).my(2).bg(t.border))
       .child(this.item(t, "tm-del", "trash", "Delete team…", (cx) => { this.ask = "team"; cx.notify(); }, true));
   }
@@ -108,6 +142,12 @@ export class RowMenu extends View {
     const archived = !live && !!S("archived", {})[p.item?.session];
     const box = v_flex().id("rowmenu").w_full().p(4).gap(2).bg(t.popover ?? t.surface);
     if (this.busy) return box.child(div().px(10).py(8).text_size(13).text_color(t.muted).child(this.busy));
+    if (this.renaming && this.billing) return box.child(div().px(8).pt(6).pb(4).text_size(12.5).line_height(1.4).text_color(t.foreground).child("Billing project for " + (p.kind === "space" ? "this space" : p.kind === "team" ? "this team" : "this conversation") + (p.kind === "team" || p.kind === "space" ? "" : " (instead of its team's or space's)")))
+      .child(div().mx(6).py(4).px(8).rounded(7).border(1).border_color(t.border).bg(t.background).text_size(13).child(Input.new(this.nameIn)))
+      .child(div().px(8).pb(2).text_size(11.5).line_height(1.4).text_color(t.dim).child("ActivityWatch bills your focused time to this name from now on. Empty: its own name."))
+      .child(h_flex().px(6).pb(6).pt(4).gap(6).justify_end()
+        .child(btn(t, "bl-no", "Cancel", () => this.close()))
+        .child(btn(t, "bl-yes", "Save", () => this.setBilling(), "primary")));
     if (this.renaming) return box.child(div().px(8).pt(6).pb(4).text_size(12.5).text_color(t.foreground).child(p.kind === "space" ? "Rename this space" : p.kind === "team" ? "Rename this team" : "Rename this conversation"))
       .child(div().mx(6).py(4).px(8).rounded(7).border(1).border_color(t.border).bg(t.background).text_size(13).child(Input.new(this.nameIn)))
       .child(h_flex().px(6).pb(6).pt(4).gap(6).justify_end()
@@ -129,6 +169,7 @@ export class RowMenu extends View {
       .child(this.item(t, "rm-open", "chat", "Open", (cx) => this.act("open", cx)))
       .when(!live, (e) => e.child(this.item(t, "rm-resume", "rewind", "Resume", (cx) => this.act("resume", cx))))
       .child(this.item(t, "rm-rename", "edit", "Rename…", (cx) => { this.renaming = true; this.nameIn.set_value(this.currentName()); this.nameIn.focus?.(); cx.notify(); }))
+      .when(Boolean(this.session), (e) => e.child(this.billingItem(t, "rm-bill")))
       .child(div().h(1).mx(6).my(2).bg(t.border))
       .child(archived ? this.item(t, "rm-unarch", "unarchive", "Unarchive", (cx) => this.act("unarchive", cx))
         : this.item(t, "rm-arch", "archive", live ? "Archive…" : "Archive", (cx) => { if (live) { this.ask = "archive"; cx.notify(); } else this.act("archive", cx); }))

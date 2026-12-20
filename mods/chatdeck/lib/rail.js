@@ -1,10 +1,10 @@
-// The left sidebar: next-that-needs-you, Coordination and its teams, then spaces as
+// The left sidebar: the Dashboard (its badge goes to the next thing that needs you), Coordination and its teams, then spaces as
 // folding sections with their agents (newest update first), unread counts and drafts.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, TextView } from "gpui-base";
 import { spaces, terminals, theme, run, exec, checking, settings, openOverlay, readTextFile, writeTextFile, setAgentOrder, pickFolder } from "herdr";
 import { openDev } from "./dev.js";
-import { S, setS, patchS, teamLog, listTeams, onScreen, helperJob, convos, currentAddress, openConvo, openCoord, statusColor, statusWord, dot, ago, iconBtn, ICON, viewOf, railFolded, toggleRail, setRailFolded, BIN, DATA, readJson, isCoord, CLAUDE, encodeCwd, transcriptPath, isPast, openPast, btn } from "./common.js";
+import { S, setS, setSelOf, patchS, teamLog, listTeams, onScreen, helperJob, convos, currentAddress, openConvo, openCoord, openDash, isDash, statusColor, statusWord, dot, ago, iconBtn, ICON, viewOf, railFolded, toggleRail, setRailFolded, BIN, DATA, watchStale, readJson, isCoord, CLAUDE, encodeCwd, transcriptPath, isPast, openPast, btn } from "./common.js";
 
 const ROW = 44;
 // The sidebar runs the window's full height under the 37 px header: that's how the other parts learn the height.
@@ -55,7 +55,7 @@ export class Rail extends View {
     // A conversation started or ended, or the spaces changed (they arrive a moment after the app starts): list the past ones again.
     const key = convos().map((c) => c.address).join(",") + "|" + spaces().map((s) => s.id + ":" + (s.folder || "")).join(",");
     if (key !== this.liveKey) { this.liveKey = key; this.loadHistory(cx); }
-    const cur = !isCoord() ? currentAddress() : null;
+    const cur = !isCoord() && !isDash() ? currentAddress() : null;
     if (cur !== this.lastCur) { this.lastCur = cur; cx.notify(); }
     const unread = { ...S("unread", {}) };
     let dirty = false;
@@ -125,7 +125,7 @@ export class Rail extends View {
       if (folder) run("space.new", { folder });
     });
   }
-  menu(spec) { openOverlay({ mod: "chatdeck", props: { part: "rowmenu", ...spec }, kind: "popup", width: 250, height: 200 }); }
+  menu(spec) { openOverlay({ mod: "chatdeck", props: { part: "rowmenu", ...spec }, kind: "popup", width: 250, height: 250 }); }
 
   pastRow(t, it, cur, archived) {
     const sel = cur === "past:" + it.session;
@@ -155,9 +155,14 @@ export class Rail extends View {
           // A team with live members has its watchdog running: checked once per team while Herdr is up ("team watch"
           // starts one only if none runs). Coordination used to do this for the team it showed, even while hidden.
           // Not a self-test's throwaway team: it runs without a watchdog on purpose, and one started here outlived it.
-          if (!this.watched[tm.id] && !tm.id.startsWith("selftest-") && terminals().some((x) => x.state === "live" && x.labels?.team === tm.id)) {
-            this.watched[tm.id] = true;
-            exec("node", [BIN() + "/team.mjs", "watch", "--team", tm.id]).catch(() => {});
+          // Not only once per session (T148): a watchdog that died or hung later is started again: "team watch" replaces one
+          // whose beat in watch.json is older than 2 minutes, and is asked at most once a minute.
+          if (!tm.id.startsWith("selftest-") && terminals().some((x) => x.state === "live" && x.labels?.team === tm.id)) {
+            const w = this.watched[tm.id];
+            if (!w || (Date.now() - w > 60000 && (await watchStale(DATA())))) {
+              this.watched[tm.id] = Date.now();
+              exec("node", [BIN() + "/team.mjs", "watch", "--team", tm.id]).catch(() => {});
+            }
           }
         }
         this.teams = list;
@@ -188,7 +193,7 @@ export class Rail extends View {
     for (let k = 0; k < items.length; k++) { const j = (this.attI + k) % items.length; if (items[j].addr !== cur) { i = j; break; } }
     const it = items[i];
     this.attI = i + 1;
-    if (it.kind === "team") { setS("teamSel", it.addr); openCoord(it.team); } else openConvo(it.addr);
+    if (it.kind === "team") { setSelOf(it.team, it.addr); openCoord(it.team); } else openConvo(it.addr);
   }
 
   teamUnread(tm) { const seen = S("teamSeen", {})[tm.id] || ""; return (tm.log || []).filter((e) => e.t > seen).length; }
@@ -197,7 +202,7 @@ export class Rail extends View {
     const t = theme();
     const folded = railFolded();
     const all = convos();
-    const cur = !isCoord() ? currentAddress() : null;
+    const cur = !isCoord() && !isDash() ? currentAddress() : null;
     const unread = S("unread", {});
     const drafts = S("draftFlags", {});
     const att = this.attention().filter((x) => x.addr !== cur);
@@ -213,6 +218,7 @@ export class Rail extends View {
       return v_flex().id("rail").size_full().bg(t.chrome).items_center()
         .on_size_change((s, cx) => { const z = Number(settings().zoom) || 1; if (s.width / z >= 160 && railFolded()) setS("railFold", false); noteH(s, z); })
         .child(v_flex().id("rail-strip").flex_1().min_h(0).w_full().items_center().gap(10).py(10).overflow_y_scroll()
+        .child(iconBtn(t, "dash-strip", svg(ICON("dashboard")).size(15).text_color(t.accent), "Dashboard", () => openDash()))
         .when(attN > 0, (e) => e.child(div().id("att-strip").flex_none().min_w(24).h(24).px(6).rounded(12).bg(t.blocked).text_color("#1a1205").text_size(12).font_semibold().flex().items_center().justify_center().cursor_pointer().tooltip("Next: " + att[0].label).on_click(() => this.goNext(att)).child(String(attN))))
         .child(iconBtn(t, "coord-strip", svg(ICON("coord")).size(15).text_color(t.accent), "Coordination", () => openCoord()))
         .when(this.dev === true, (e) => e.child(iconBtn(t, "system-strip", svg(ICON("fork")).size(15).text_color(t.accent), "System", () => (sysIds.size ? openCoord([...sysIds][0]) : this.startSystem(null)))))
@@ -273,16 +279,23 @@ export class Rail extends View {
         .child(svg(ICON("settings")).size(15).flex_none().text_color(t.muted))
         .child(div().flex_1().truncate().text_size(13).text_color(t.muted).child("Settings")));
 
-    // Next that needs you: same width, height and padding as the rows under it.
-    const next = attN ? h_flex().id("att").flex_none().h(40).px(10).gap(8).items_center().rounded(8).bg(t.blocked + "1f").cursor_pointer().hover((h) => h.bg(t.blocked + "33"))
-      .on_click(() => this.goNext(att))
-      .child(div().min_w(20).h(20).px(6).rounded(10).bg(t.blocked).text_color("#1a1205").text_size(11.5).font_semibold().flex().items_center().justify_center().child(String(attN)))
-      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child("Next: " + att[this.attI % attN].label))
-      .child(div().text_color(t.blocked).child("→")) : null;
+    // The Dashboard (placement 0.2, specs/dashboard.md): first row, same height and padding as Coordination. Its badge is what the
+    // amber "Next" row was: the count of things that need you; clicking the badge goes to the next one, the rest of the row opens the page.
+    const dash = isDash();
+    const dashRow = h_flex().id("dash").flex_none().h(40).pl(10).pr(8).gap(8).items_center().rounded(8).cursor_pointer()
+      .when(dash, (e) => e.bg(t.raised)).hover((h) => h.bg(t.hover))
+      .on_click(() => openDash())
+      .child(svg(ICON("dashboard")).size(15).text_color(t.accent))
+      .child(div().flex_1().text_size(13.5).font_semibold().text_color(t.foreground).child("Dashboard"))
+      .when(attN > 0, (e) => e.child(div().id("att").flex_none().min_w(22).h(20).px(7).rounded(10).bg(t.blocked).text_color("#1a1205").text_size(11.5).font_semibold().flex().items_center().justify_center().cursor_pointer()
+        .tooltip("Next: " + att[this.attI % attN].label)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); this.goNext(att); })
+        .child(String(attN))));
 
     const coordNeeds = teamMembers.filter((x) => x.status === "blocked").length;
     const coordRow = h_flex().id("coord").flex_none().h(40).pl(10).pr(4).gap(8).items_center().rounded(8).cursor_pointer()
-      .when(isCoord() && !this.teams.some((tm) => tm.id === S("team", null)), (e) => e.bg(t.raised)).hover((h) => h.bg(t.hover)) // a team shown (System or not) highlights its own row, not this header
+      .when(isCoord() && !dash && !this.teams.some((tm) => tm.id === S("team", null)), (e) => e.bg(t.raised)).hover((h) => h.bg(t.hover)) // a team shown (System or not) highlights its own row, not this header
       .on_click(() => openCoord())
       .child(svg(ICON("coord")).size(15).text_color(t.accent))
       .child(div().flex_1().text_size(13.5).font_semibold().text_color(t.foreground).child("Coordination"))
@@ -302,7 +315,7 @@ export class Rail extends View {
 
     const teamRow = (tm) => {
       const n = this.teamUnread(tm);
-      const on = isCoord() && S("team", null) === tm.id;
+      const on = isCoord() && !dash && S("team", null) === tm.id;
       const mem = teamMembers.filter((m) => m.labels.team === tm.id);
       return h_flex().id("team-" + tm.id).flex_none().h(34).pl(32).pr(8).gap(6).items_center().rounded(8).cursor_pointer().when(on, (e) => e.bg(t.raised)).hover((h) => h.bg(t.hover))
         .on_click(() => openCoord(tm.id))
@@ -408,7 +421,8 @@ export class Rail extends View {
         cx.notify();
       })
       .child(v_flex().id("rail-list").flex_1().min_h(0).px(4).py(6).gap(2).overflow_y_scroll()
-        .when(Boolean(next), (e) => e.child(next))
+        .child(dashRow)
+        .child(div().flex_none().h(1).mx(8).my(6).bg(t.border))
         .child(coordRow)
         .children(teamRows)
         .child(div().flex_none().h(1).mx(8).my(6).bg(t.border))

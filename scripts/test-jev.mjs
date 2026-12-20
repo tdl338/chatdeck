@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Tests for bin/jev.mjs (the parts that need no network).
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'

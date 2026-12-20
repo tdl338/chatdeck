@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Tests for the Developer modal's data (bin/devinfo.mjs): refuses with developer mode off, never shows secrets, joins the unhandled log with
 // self-heal's state, reads the gate's decisions, and finds when a known thing was added.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'

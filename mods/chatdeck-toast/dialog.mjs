@@ -10,6 +10,12 @@ const RULE = /^\s*[─━═\-_]{3,}\s*$/;
 const CHROME = /^\s*(?:[⏵▶►]{1,2}\s.*|\?\s+for shortcuts.*|ctrl\+[a-z] to .*|\d+(?:\.\d+)?%?\s*(?:context|tokens).*)$/i;
 
 // text: the terminal screen. Returns { question, context, options: [], raw: true } or null when the screen has nothing on it.
+// Does the screen show a prompt that waits for a choice (numbered menu, or an Enter/Esc hint)? An ordinary input box with a notice
+// above it (a login message, a plain question in the agent's text) is not one: nothing to fix in the parser then.
+export function looksLikeDialog(text) {
+  const t = String(text ?? "")
+  return /[❯›]\s*\d\.\s/.test(t) || /(Enter to (select|confirm)|Esc to cancel)/.test(t)
+}
 export function rawDialog(text, maxLines = 16) {
   const lines = String(text ?? "").split("\n")
     .map((l) => l.replace(BOX, " ").replace(/\s+$/, ""))
@@ -75,9 +81,9 @@ export function parseDialog(text) {
     // The numbered block around the selector: consecutive numbers, allowing descriptions and separators between them.
     const found = new Map([[sel, m0]]);
     let want = Number(m0[1]) - 1, gap = 0;
-    for (let i = sel - 1; i >= 0 && want >= 1 && gap <= 3; i--) { const m = num(lines[i]); if (m && Number(m[1]) === want) { found.set(i, m); want--; gap = 0; first = i; } else if (m) break; else gap++; }
+    for (let i = sel - 1; i >= 0 && want >= 1 && gap <= 8; i--) { const m = num(lines[i]); if (m && Number(m[1]) === want) { found.set(i, m); want--; gap = 0; first = i; } else if (m) break; else gap++; }
     want = Number(m0[1]) + 1; gap = 0;
-    for (let i = sel + 1; i < lines.length && gap <= 3; i++) { const m = num(lines[i]); if (m && Number(m[1]) === want) { found.set(i, m); want++; gap = 0; } else if (m) break; else if (/^(Enter to|Esc to)/.test(lines[i].trim())) break; else gap++; }
+    for (let i = sel + 1; i < lines.length && gap <= 8; i++) { const m = num(lines[i]); if (m && Number(m[1]) === want) { found.set(i, m); want++; gap = 0; } else if (m) break; else if (/^(Enter to|Esc to)/.test(lines[i].trim())) break; else gap++; }
     [...found.keys()].sort((a, b) => a - b).forEach((i) => { const m = found.get(i); opts.push({ key: m[1], label: m[2].trim(), selected: i === sel }); });
   } else {
     // A plain list (one line marked ❯, its neighbours indented the same): answer by moving the marker.

@@ -13,7 +13,7 @@ Shared code map: specs/task-data-flow.md (read it first; written by the scout).
 ## Rules for all streams
 
 - Branch from local `feat/task-tracking-base`. Never fetch or push. Never work in the
-  main checkout (it has stale edits on another branch).
+  main checkout (the main checkout has stale edits on fix/heal-visibility).
 - Commit to your branch after every working step (tests passing or not; a message like
   `wip: A1 fields` is fine), so a limit or crash loses at most one step. Before you end
   a turn, commit.

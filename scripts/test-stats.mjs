@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Tests for bin/stats.mjs: the maths (normalisation by completed tasks, windows, thin flag, markers, time split) on fixture transcripts.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -73,7 +74,7 @@ await t('spend shares, rework and reuse', () => {
   const tasks = [task('T1', 'a', T0, T0 + MIN), task('T2', 'a', T0, T0 + MIN, 'rejected'), task('T3', 'a', T0, T0 + MIN, 'blocked'), task('T4', 'a', T0, T0 + MIN)]
   const log = [{ t: iso(T0), kind: 'start', model: 'haiku', route: { p: 0.9, by: 'jev' } }, { t: iso(T0), kind: 'reuse', route: {} }, { t: iso(T0 - 90 * 86400000), kind: 'reuse', route: {} }]
   const m = S.windowMetrics(WEEK, { tasks, log, convs: [conv('a', [row(T0, undefined, 'r'), row(T0, undefined, 'w'), row(T0, undefined, 'o'), row(T0, undefined, 'o')])] })
-  assert.equal(m.read_share_pct, 25); assert.equal(m.write_share_pct, 25); assert.equal(m.other_share_pct, 50); assert.equal(m.rework_pct, 50); assert.equal(m.reuse_pct, 50, 'only this window\'s picks')
+  assert.equal(m.read_share_pct, 25); assert.equal(m.write_share_pct, 25); assert.equal(m.other_share_pct, 50); assert.equal(m.rework_pct, 25, 'T210: only a send-back is rework'); assert.equal(m.rework.blocked, 1, 'blocked is counted apart'); assert.equal(m.reuse_pct, 50, 'only this window\'s picks')
 })
 await t('time: person minutes per task, away not counted, parallelism from overlapping agent spans', () => {
   const a = conv('a', [], { person: [[T0 + 5 * MIN, 3 * MIN, 4], [T0 + 60 * MIN, 40 * MIN, 2]], spans: [[T0, T0 + 10 * MIN]] })
@@ -108,7 +109,7 @@ await t('end to end: a fixture team (log, board, session, transcript) gives week
   writeFileSync(join(td, 'team.json'), JSON.stringify({ name: team, cwd: home }))
   writeFileSync(join(td, 'log.jsonl'), [{ t: iso(T0), kind: 'start', to: 'w1', address: 'addr1', model: 'sonnet', task: 'T1', route: { p: 0.8, by: 'jev' } }].map((e) => JSON.stringify(e)).join('\n') + '\n')
   const hist = (what, ms) => ({ t: iso(ms), by: 'x', what })
-  writeFileSync(join(td, 'board.json'), JSON.stringify({ tasks: [{ id: 'T1', owner: 'w1', status: 'done', history: [hist('given to w1 as it started', T0), hist('done', T0 + 5 * MIN)] }, { id: 'T2', owner: 'w1', status: 'doing', history: [hist('taken', T0)] }] }))
+  writeFileSync(join(td, 'board.json'), JSON.stringify({ tasks: [{ id: 'T1', owner: 'w1', status: 'done', commits: ['abc'], history: [hist('given to w1 as it started', T0), hist('done', T0 + 5 * MIN)] }, { id: 'T2', owner: 'w1', status: 'doing', history: [hist('taken', T0)] }] }))
   const r = S.runStats(team, [], { json: true, by: 'week', git: false, now: undefined })
   assert.equal(r.team, team); assert.ok(r.windows.length >= 1); const w0 = r.windows[0]
   assert.equal(w0.tasks, 1); assert.equal(w0.thin, true); assert.ok(w0.cost > 0); assert.equal(w0.person_msgs, 1); assert.ok(w0.agent_min > 0)
@@ -123,6 +124,22 @@ await t('questions to the person: ask to answer by question id; an unanswered on
   const r = S.windowMetrics(win, { tasks: [], convs: [], log })
   assert.equal(r.questions, 3); assert.equal(r.question_wait_min, 30 + 720 + 720)  // Q1 30 min; Q2 and Q3 unanswered, capped
   assert.equal(S.windowMetrics({ from: T0, to: T0 + 3600000, label: 'w' }, { tasks: [], convs: [], log: [e('ask', T0, 'Q9')] }).question_wait_min, 60) // short window: to the window end
+})
+await t('system and empty tasks are left out of the counts; no-code share and lines per task', () => {
+  const sys = S.completedTasks([{ id: 'S', title: 'From you: You were stopped and are resumed now, in your own conversation…', status: 'done', owner: 'a', updated: iso(T0 + 5 * MIN), history: [] }])[0]
+  assert.equal(sys.system, true); assert.equal(S.isSystemTask({ title: 'Cost stats: size-adjusted view' }), false)
+  assert.equal(S.isSystemTask({ title: 'From you: please fix the gate' }), false, 'a real request from the person is a task')
+  const mk = (id, extra, s = T0, d = T0 + 10 * MIN) => ({ ...task(id, 'a', s, d), ...extra })
+  const tasks = [mk('T1', { code: true }), mk('T2', { code: false }, T0 + 20 * MIN, T0 + 30 * MIN), mk('S1', { system: true, code: false }, T0 + 40 * MIN, T0 + 41 * MIN), mk('E1', { code: false }, T0 + 50 * MIN, T0 + 50 * MIN + 1000)]
+  const c = [conv('a', [row(T0 + MIN), row(T0 + 22 * MIN), row(T0 + 40 * MIN + 1000)])] // E1 and S1 cost: S1 has a row, E1 none
+  const m = S.windowMetrics(WEEK, { tasks, convs: c, git: { commits: 2, lines: 4000, testsAdded: 1 } })
+  assert.equal(m.tasks, 2, 'the system task and the empty one (no code, under $0.05) are not counted'); assert.equal(m.excluded_tasks, 2)
+  assert.equal(m.no_code_tasks, 1); assert.equal(m.no_code_pct, 50); assert.equal(m.lines_per_task, 2000)
+  assert.equal(m.cost_per_1k_lines, S.windowMetrics(WEEK, { tasks, convs: c, git: { commits: 2, lines: 4000, testsAdded: 1 } }).cost_per_1k_lines)
+  assert.ok(Math.abs(m.cost_per_1k_lines - m.cost / 4) < 0.01, 'cost per 1k changed lines')
+  const costly = S.windowMetrics(WEEK, { tasks: [mk('R', { code: false })], convs: [conv('a', [row(T0 + MIN)])] })
+  assert.equal(costly.tasks, 1, 'a no-code task with real cost (research, review) stays in')
+  assert.equal(S.windowMetrics(WEEK, { tasks: [mk('X', { code: false })], convs: [] }).tasks, 0, 'no commits, no files, no cost')
 })
 rmSync(home, { recursive: true, force: true })
 if (!process.exitCode) process.stdout.write('stats: ' + passed + ' tests passed\n')

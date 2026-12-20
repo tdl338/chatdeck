@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Tests for lib/resumable.js (T66): ended members are offered even when "team stop" ended them (marked stopped); short helpers and running members are not.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'

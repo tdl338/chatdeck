@@ -2,6 +2,7 @@
 // Log archiving (bin/logarchive.mjs): old entries move to log-archive-<yyyymm>.jsonl; the latest start/resume/stop per member and the highest task
 // number stay in log.jsonl; appends during a trim are never lost (shared lock, tested with concurrent writer processes); stats, digest --since and
 // log --all still see entries that were archived (they read the archive months when the window reaches back past the trim).
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -9,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { spawn, spawnSync } from 'node:child_process'
 for (const k of Object.keys(process.env)) if (/^(CHATDECK|HC|HERDR)_/.test(k)) delete process.env[k]
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'logarch-'))), app = join(home, '.config', 'herdr-app'), dir = join(app, 'chatdeck-data', 'teams', 'tt')
-process.env.HERDR_APP_HOME = app; process.env.CHATDECK_NO_WATCHDOG = '1'; mkdirSync(dir, { recursive: true })
+;(await import('./lib-fakeherdr.mjs')).useFakeHc(join(home, 'fake')); process.env.HERDR_APP_HOME = app; process.env.CHATDECK_NO_WATCHDOG = '1'; mkdirSync(dir, { recursive: true })
 writeFileSync(join(dir, 'team.json'), JSON.stringify({ id: 'tt', name: 'tt', goal: 'g', cwd: home, started: '2026-01-01T00:00:00Z' }))
 const kit = await import('../mods/chatdeck/bin/teamkit.mjs'), la = await import('../mods/chatdeck/bin/logarchive.mjs'), stats = await import('../mods/chatdeck/bin/stats.mjs')
 const BIN = join(process.cwd(), 'mods', 'chatdeck', 'bin')

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // B10: closing idle members by judgement. Hard keeps (task, dirty tree, unmerged commits, owed request, open question, lead keep) make a member
 // never a candidate; clear closes are settled in code; unclear ones go to the lead as ONE batched line and close after the countdown unless kept.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { writeFileSync, readFileSync, mkdirSync, symlinkSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -52,7 +53,7 @@ await t('the batched line names every candidate once, with idle, last task, why,
   assert.match(l, /^Close candidates: dev \(idle 3h, last T10, nothing pending touches its work; resumable\); ops \(idle 90 min, pending T4/); assert.match(l, /team keep <member> "<why>"; the rest close in 30 min\.$/)
 })
 const state = () => { try { return JSON.parse(readFileSync(join(w.dir, 'watch-state.json'), 'utf8')) } catch { return { members: {}, idleSince: null, idleNudged: false, limitStopped: {}, emptySince: null } } }
-const setIdle = (name, ms) => { const s = state(); s.members = s.members || {}; s.members[name] = { ...(s.members[name] || {}), state: 'idle', since: Date.now() - ms }; writeFileSync(join(w.dir, 'watch-state.json'), JSON.stringify(s)) }
+const setIdle = (name, ms) => { const s = state(); s.members = s.members || {}; s.members[name] = { ...(s.members[name] || {}), state: 'idle', since: Date.now() - ms }; const tm = w.state().terminals.find((x) => (x.labels || {})['chatdeck.name'] === name); if (tm) s.members[name].address = tm.address; writeFileSync(join(w.dir, 'watch-state.json'), JSON.stringify(s)) }
 const watch = () => spawnSync('node', [join(BIN, 'watchdog.mjs'), '--team', w.teamId, '--once'], { encoding: 'utf8', cwd: w.home, env: w.env })
 const sends = (to, re) => w.callArgs().filter((c) => c[0] === 'send' && c[1] === to && re.test(c[2] || '')).length
 const startLog = (n, a) => writeFileSync(join(w.dir, 'log.jsonl'), (existsSync(join(w.dir, 'log.jsonl')) ? readFileSync(join(w.dir, 'log.jsonl'), 'utf8') : '') + JSON.stringify({ t: '2026-12-11T00:00:00Z', kind: 'start', from: 'lead', to: n, address: a, role: 'implementer' }) + '\n')
@@ -72,33 +73,50 @@ await t('idle_close on (team heal set idle_close=on, developer mode): the behavi
   assert.equal(JSON.parse(readFileSync(join(w.app, 'chatdeck-data', 'heal', 'config.json'), 'utf8')).idle_close, true)
   const s = state(); s.closing = { pending: {} }; writeFileSync(join(w.dir, 'watch-state.json'), JSON.stringify(s))   // as after turning it on: nothing announced
 })
-await t('watchdog: two unclear candidates go to the lead in ONE message; not repeated; kept ones are dropped; the rest close after the countdown', () => {
+await t('T132 idle_close on: candidates are NOT told to the lead; the countdown runs quietly; kept ones are dropped; the rest close after it, each logged', () => {
   setIdle('lead', 5 * H); setIdle('dev', 3 * H); setIdle('ops', 2 * H); watch()   // first sight sets state; set again so the idle age holds
   setIdle('dev', 3 * H); setIdle('ops', 2 * H)
   const r = watch(); assert.equal(r.status, 0, r.stderr + r.stdout)
-  assert.equal(sends(lead, /Close candidates: .*dev.*ops.*the rest close in 30 min/s), 1, w.calls().join('\n')); assert.equal(sends(lead, /Close candidates/), 2, 'one listing line from the off state, one with the countdown')
-  watch(); assert.equal(sends(lead, /Close candidates/), 2, 'not repeated')
-  assert.ok(w.terminal(dev) && w.terminal(ops), 'nobody closed yet')
+  assert.equal(sends(lead, /Close candidates/), 1, 'only the listing from the off state: nothing new for the lead'); assert.ok(state().closing.pending.dev && state().closing.pending.ops, 'the countdown runs'); assert.equal(state().closing.announced, true)
+  assert.ok(w.log().some((x) => x.kind === 'watch' && x.to === 'dev' && /close candidate .*closes in 30 min unless kept \(the lead is not told\)/.test(x.text)))
+  watch(); assert.equal(sends(lead, /Close candidates/), 1, 'still nothing'); assert.ok(w.terminal(dev) && w.terminal(ops), 'nobody closed yet')
   const k = w.team('keep', 'ops', 'review pending', '--until', 'T9'); assert.equal(k.status, 0, k.stderr + k.stdout)
   const s = state(); for (const n of Object.keys(s.closing.pending)) s.closing.pending[n] = Date.now() - 31 * 60e3; writeFileSync(join(w.dir, 'watch-state.json'), JSON.stringify(s))
-  watch()
+  const msgs = sends(lead, /./); watch()
   assert.ok(!w.terminal(dev), 'dev closed after the countdown'); assert.ok(w.terminal(ops), 'ops kept')
   const e = JSON.parse(readFileSync(join(w.dir, 'ended.json'), 'utf8')); assert.ok(e.dev); assert.match(e.dev.why, /idle close/); assert.equal(e.ops, undefined)
   assert.ok(w.log().some((x) => x.kind === 'stop' && x.to === 'dev' && /closed \(idle close\)/.test(x.text)))
-  assert.equal(sends(lead, /dev was closed|dev.*team resume dev/), 1)
+  assert.ok(w.log().some((x) => x.kind === 'watch' && x.to === 'dev' && /^closed: idle/.test(x.text)), 'the close is logged')
+  assert.equal(sends(lead, /dev was closed|dev.*team resume dev/), 0, 'no message of its own'); assert.equal(sends(lead, /./), msgs, 'the lead was not woken at all')
+  assert.equal(state().closing.closedNote.length, 1); assert.equal(state().closing.closedNote[0].name, 'dev')
+})
+await t('T132 the close rides along with the next message the lead gets anyway (held reports), once', () => {
+  writeFileSync(join(w.dir, 'held-reports.json'), JSON.stringify([{ at: new Date(Date.now() - 10 * 60e3).toISOString(), from: 'ops', envelope: '<team-message from="ops">routine note</team-message>' }]))
+  setIdle('lead', 5 * H); const before = sends(lead, /routine note/); watch()
+  assert.equal(sends(lead, /routine note.*Closed idle by the watchdog: dev \(idle \d+ min; team resume dev\)\./s), before + 1, w.calls().join('\n')); assert.deepEqual(state().closing.closedNote, [])
+  writeFileSync(join(w.dir, 'held-reports.json'), JSON.stringify([{ at: new Date(Date.now() - 10 * 60e3).toISOString(), from: 'ops', envelope: '<team-message from="ops">second note</team-message>' }])); watch()
+  assert.equal(sends(lead, /second note/), 1); assert.equal(sends(lead, /second note.*Closed idle/s), 0, 'not repeated')
+})
+await t('T132 per team: team idleclose on/off in team.json beats the global heal setting; a team that never chose follows it', () => {
+  const C = (info, g) => import('../mods/chatdeck/bin/closing.mjs').then((m) => m.idleCloseOf(info, g))
+  return Promise.all([C(null, true), C({ idle_close: false }, true), C({ idle_close: true }, false), C({}, false)]).then(([a, b, c, d]) => { assert.equal(a.on, true); assert.equal(b.on, false); assert.equal(c.on, true); assert.equal(d.on, false); assert.equal(b.own, true); assert.equal(a.own, false) })
+})
+await t('T132 foldClosed puts the line inside the message, before the closing tag; no line, no change', async () => {
+  const M = await import('../mods/chatdeck/bin/closing.mjs')
+  assert.equal(M.foldClosed('<team-message from="watchdog">hi</team-message>', 'Closed x.'), '<team-message from="watchdog">hi Closed x.</team-message>'); assert.equal(M.foldClosed('plain', 'Closed x.'), 'plain\n\nClosed x.'); assert.equal(M.foldClosed('plain', ''), 'plain'); assert.equal(M.closedLine([]), '')
 })
 await t('a closed member can be resumed by name (nothing is lost)', () => {
   const r = w.team('resume', 'dev'); assert.equal(r.status, 0, r.stderr); assert.equal(JSON.parse(r.stdout).resumed.length, 1, r.stdout)
 })
-await t('the first pass after a start sends even a clear close (idle 7 h) through the batched line and the countdown; the person can still keep it', () => {
+await t('the first pass after a start still runs a clear close (idle 7 h) through the quiet countdown; the person can still keep it', () => {
   const s = state(); s.closing = { pending: {} }; writeFileSync(join(w.dir, 'watch-state.json'), JSON.stringify(s))   // as after an install: nothing announced yet
   setIdle('ops', 7 * H); w.team('keep', 'drop', 'ops'); const before = sends(lead, /Close candidates: ops/)
-  watch(); assert.ok(w.terminal(ops), 'not closed on the first pass'); assert.equal(sends(lead, /Close candidates: ops \(idle 7h/), before + 1, w.calls().join('\n')); assert.equal(state().closing.announced, true)
+  watch(); assert.ok(w.terminal(ops), 'not closed on the first pass'); assert.equal(sends(lead, /Close candidates: ops \(idle 7h/), before, 'the lead is not told'); assert.ok(state().closing.pending.ops, 'the countdown started'); assert.equal(state().closing.announced, true)
   const s2 = state(); s2.closing.pending.ops = Date.now() - 31 * 60e3; writeFileSync(join(w.dir, 'watch-state.json'), JSON.stringify(s2)); watch(); assert.ok(!w.terminal(ops), 'closed after the countdown')
 })
-await t('later a clear close (idle 7 h, nothing pending) is settled in code: closed at once, the lead told after', () => {
+await t('later a clear close (idle 7 h, nothing pending) is settled in code: closed at once, the lead is not woken, the close waits for the next message', () => {
   const late = w.addMember('late'); startLog('late', late); setIdle('late', 7 * H); const before = sends(lead, /late was closed/)
-  watch(); assert.ok(!w.terminal(late), 'late closed'); assert.equal(sends(lead, /late was closed.*team resume late/s), before + 1)
+  watch(); assert.ok(!w.terminal(late), 'late closed'); assert.equal(sends(lead, /late was closed/), before, 'no message of its own'); assert.ok(state().closing.closedNote.some((c) => c.name === 'late'))
 })
 await t('team keep: lead or person only; list; drop; bad --until refused', () => {
   const ghost = w.addMember('kept', { role: 'implementer' }); startLog('kept', ghost)
@@ -117,15 +135,26 @@ await t('Jev offers a closed member whose files the new task names, before a fre
   writeFileSync(join(wt, 'feature-x.txt'), 'wip\n')
   const ended = JSON.parse(readFileSync(join(w.dir, 'ended.json'), 'utf8')); ended.dev = { ...ended.dev, session: '11111111-2222-3333-4444-555555555555', resumedAt: null, role: 'implementer' }; J('ended.json', ended)
   const env = { ...w.env, TYPESAFE_API_KEY: 'test-key', CHATDECK_JEV: 'on', HC_TERMINAL_ID: lead }   // as the lead (the person's own starts skip Jev)
-  const r = spawnSync('node', [join(BIN, 'team.mjs'), 'start', 'fresh', 'extend feature-x.txt with more', '--role', 'implementer', '--model', 'sonnet', '--effort', 'low', '--team', w.teamId], { encoding: 'utf8', cwd: w.home, env })
+  // A33: the lead starts only once the scope round is done, and a full member only with --reason (test-enforce covers both)
+  { const f = join(w.dir, 'team.json'); writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), scopeSkipped: { at: 'x', by: 'test', words: 'test' } })) }
+  const r = spawnSync('node', [join(BIN, 'team.mjs'), 'start', 'fresh', 'extend feature-x.txt with more', '--role', 'implementer', '--reason', 'test', '--model', 'sonnet', '--effort', 'low', '--team', w.teamId], { encoding: 'utf8', cwd: w.home, env })
   assert.equal(r.status, 0, r.stderr); const o = JSON.parse(r.stdout); assert.equal(o.offered, 'dev', r.stdout); assert.match(o.note, /team resume dev/); assert.equal(o.started, undefined)
   assert.ok(readFileSync(join(w.dir, 'log.jsonl'), 'utf8').includes('"kind":"offer"'))
-  const none = spawnSync('node', [join(BIN, 'team.mjs'), 'start', 'fresh2', 'something unrelated to any file', '--role', 'implementer', '--model', 'sonnet', '--effort', 'low', '--team', w.teamId], { encoding: 'utf8', cwd: w.home, env })
+  const none = spawnSync('node', [join(BIN, 'team.mjs'), 'start', 'fresh2', 'something unrelated to any file', '--role', 'implementer', '--reason', 'test', '--model', 'sonnet', '--effort', 'low', '--team', w.teamId], { encoding: 'utf8', cwd: w.home, env })
   assert.equal(JSON.parse(none.stdout || '{}').offered, undefined, 'no overlap, no offer')
 })
 await t('CHATDECK_NO_IDLE_CLOSE turns it off; --dry only says what it would do', () => {
   setIdle('kept', 7 * H); const n = w.callArgs().filter((c) => c[0] === 'kill').length
   const d = spawnSync('node', [join(BIN, 'watchdog.mjs'), '--team', w.teamId, '--dry'], { encoding: 'utf8', cwd: w.home, env: w.env }); assert.match(d.stdout, /kept: would close/); assert.equal(w.callArgs().filter((c) => c[0] === 'kill').length, n)
   spawnSync('node', [join(BIN, 'watchdog.mjs'), '--team', w.teamId, '--once'], { encoding: 'utf8', cwd: w.home, env: { ...w.env, CHATDECK_NO_IDLE_CLOSE: '1' } }); assert.ok(w.terminal(w.state().terminals.find((x) => (x.labels || {})['chatdeck.name'] === 'kept').address))
+})
+await t('T169: Coordination leaves a kept member out of the closing countdown at once (lib/keeps.js), by the same rule as bin/closing.mjs', async () => {
+  const K = await import('../mods/chatdeck/lib/keeps.js'), now = Date.now(), tasks = [{ id: 'T1', status: 'doing' }, { id: 'T2', status: 'done' }]
+  const pending = { a: now - 1000, b: now - 1000, c: now - 1000, d: now - 1000, e: now - 1000, z: 0 }
+  const keeps = { a: { why: 'kept from Coordination', until: null }, b: { until: { task: 'T1' } }, c: { until: { task: 'T2' } }, d: { until: { at: new Date(now - 60000).toISOString() } }, e: { until: { at: new Date(now + 60000).toISOString() } } }
+  assert.deepEqual(K.closingOf(pending, keeps, tasks, now).map((x) => x.name), ['c', 'd'], 'kept a, b, e gone; lapsed keeps c, d and the unkept stay; at 0 is not closing')
+  assert.deepEqual(K.closingOf(pending, {}, tasks, now).map((x) => x.name), ['a', 'b', 'c', 'd', 'e']); assert.deepEqual(K.closingOf(null, null, null), [])
+  for (const [n, k] of Object.entries(keeps)) assert.equal(K.keepHolds(k, tasks, now), C.keepHolds(k, tasks, now), 'same rule as closing.mjs for ' + n)
+  const src = readFileSync(new URL('../mods/chatdeck/lib/coord.js', import.meta.url), 'utf8'); assert.match(src, /d\.closing = closingOf\(ws\?\.closing\?\.pending, await rj\("keeps\.json"/)
 })
 console.log(passed + ' passed' + (process.exitCode ? ', some FAILED' : ''))

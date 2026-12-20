@@ -51,7 +51,7 @@ function describe(name, input = {}) {
     case 'MultiEdit': return { verb: 'Edited', what: short(i.file_path), icon: 'edit', add: (i.edits || []).reduce((a, e) => a + lines(e.new_string), 0), del: (i.edits || []).reduce((a, e) => a + lines(e.old_string), 0) }
     case 'Write': return { verb: 'Wrote', what: short(i.file_path), icon: 'edit', add: lines(i.content), del: 0 }
     case 'NotebookEdit': return { verb: 'Edited', what: short(i.notebook_path), icon: 'edit' }
-    case 'Bash': case 'PowerShell': return { verb: 'Ran', what: clip(String(i.command || '').split('\n')[0], 90), icon: 'run' }
+    case 'Bash': case 'bash': case 'PowerShell': return { verb: 'Ran', what: clip(String(i.command || '').split('\n')[0], 90), icon: 'run' }
     case 'Grep': return { verb: 'Searched', what: clip(String(i.pattern || ''), 60), icon: 'read' }
     case 'Glob': return { verb: 'Listed', what: clip(String(i.pattern || ''), 60), icon: 'read' }
     case 'WebFetch': return { verb: 'Fetched', what: clip(String(i.url || ''), 70), icon: 'read' }
@@ -60,6 +60,11 @@ function describe(name, input = {}) {
     case 'TodoWrite': return { verb: 'Updated the plan', what: '', icon: 'plan' }
     case 'AskUserQuestion': return { verb: 'Asked you', what: clip(String((i.questions && i.questions[0] && i.questions[0].question) || ''), 80), icon: 'ask' }
     case 'REPL': return { verb: 'Ran a script', what: clip(String(i.description || ''), 70), icon: 'run' }
+    case 'bash_placeholder': return { verb: 'Ran', what: '', icon: 'run' }
+    case 'TaskStop': return { verb: 'Stopped a task', what: clip(String(i.task_id || i.shell_id || ''), 40), icon: 'run' }
+    case 'ToolSearch': return { verb: 'Looked up tools', what: clip(String(i.query || ''), 60), icon: 'read' }
+    case 'Skill': return { verb: 'Used a skill', what: clip(String(i.skill || ''), 60), icon: 'tool' }
+    case 'Monitor': return { verb: 'Watched', what: clip(String(i.description || i.command || ''), 70), icon: 'run' }
     default:
       // MCP tools are expected to be unknown; anything else is a Claude Code tool Chatdeck has no label for yet.
       if (!String(name).startsWith('mcp__')) unhandled('tool-unknown', name, { inputKeys: Object.keys(i).slice(0, 8) })
@@ -72,7 +77,7 @@ function describe(name, input = {}) {
 function detailOf(name, input) {
   const i = input || {}
   if (name === 'REPL' && typeof i.code === 'string') return i.code
-  if ((name === 'Bash' || name === 'PowerShell') && typeof i.command === 'string') return i.command
+  if ((name === 'Bash' || name === 'bash' || name === 'PowerShell') && typeof i.command === 'string') return i.command
   const out = []
   for (const [k, v] of Object.entries(i)) {
     if (typeof v === 'string') out.push(v.includes('\n') ? k + ':\n' + v : k + ': ' + v)

@@ -24,7 +24,7 @@ The window has no system title bar (`titlebar: none`, traffic lights at 14,12 on
     - Background: the theme's `chrome`.
     - Width: below 120px it folds into a 52px icon strip. Below a 900px window width it folds itself, and comes back when there's room.
     - Top to bottom:
-      - **"Next that needs you" (only when something does).** A 40px row tinted `blocked` at 12% alpha. It shows a count in a `blocked` pill with `#1a1205` text, the first item's label, and "→".
+      - **Dashboard.** The first row, the same 40px header row as Coordination: a grid icon and "Dashboard". When something needs you, a `blocked` pill with `#1a1205` text shows the count; clicking the pill goes to the next one (its tooltip names it), clicking the rest of the row opens the Dashboard page. The folded strip shows the icon and the pill.
       - **Coordination.** An icon and title, a "+" for a new team, and "N need you" in `blocked` when team members are blocked. Its teams are listed under it.
       - **Spaces.** A "Rearrange" / "Done" toggle and a "+".
         - Each space is a folding section: name, shortened folder and git branch in mono, a "+" to start a conversation there, and coloured dots for agents not shown.
@@ -74,7 +74,7 @@ The window has no system title bar (`titlebar: none`, traffic lights at 14,12 on
 ## How it behaves
 
 - **Agent status:** working → `working` colour, "working"; blocked → `blocked`, "needs you"; done → `done`, "done"; idle → `dim`, "idle". The same words are used everywhere.
-  - A blocked or done conversation joins "Next that needs you"; clicking that row goes to the first one.
+  - A blocked or done conversation counts in the Dashboard row's pill; clicking the pill goes to the next one.
   - Replies that land in a conversation you're not looking at raise its unread count. Opening it clears the count.
 - **Sidebar:**
   - Clicking a row opens that conversation in the work column and selects its tab.
@@ -165,7 +165,7 @@ The window has no system title bar (`titlebar: none`, traffic lights at 14,12 on
   - `watchdog.mjs --all`: one watchdog for every team (terminal `chatdeck-watch`).
   - `team.mjs`: the `team` command for Coordination, with `jev.mjs`. It calls the Jev API only when `TYPESAFE_API_KEY` is set and `CHATDECK_JEV` isn't `off`. Without Jev, models and effort come from `--model`/`--effort` or a default by role (lead opus·high, implementer sonnet·medium, reviewer sonnet·high, others haiku·medium), messages between workers go through the lead, and idle workers aren't reused automatically. Each member gets a `chatdeck.picked` label: `jev`, `you` or `default`.
   - `frugal-week.mjs`
-- Two Claude Code skills ship alongside it: `chatdeck-team` and `team-digest`.
+- Five Claude Code skills ship alongside it: `chatdeck-team` and `team-digest`, plus `design-board` and `improvement-round`, which load on demand (design work, a lead's improvement round).
 
 **Art:** 29 single-colour 24×24 stroke SVG icons in `mods/chatdeck/icons`, and `layouts/chatdeck.svg` as the picker preview.
 

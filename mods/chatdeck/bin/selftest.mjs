@@ -8,7 +8,7 @@ import { spawnSync, spawn } from 'node:child_process'
 import { writeFileSync, mkdirSync, rmSync, readFileSync, existsSync, chmodSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import { HOME, ROOT, SESSIONS, hc, hcJson, readJson, writeJson } from './teamkit.mjs'
+import { HOME, ROOT, SESSIONS, hc, hcJson, readJson, writeJson, sweepSelftestLeaks } from './teamkit.mjs'
 
 const argv = process.argv.slice(2)
 const LIVE = argv.includes('--live'), KEEP = argv.includes('--keep'), JSONOUT = argv.includes('--json')
@@ -53,7 +53,12 @@ function dummy(name, role) {
 function bridge(name, data) { const p = join(SESSIONS, terms[name] + '.json'); writeFileSync(p, JSON.stringify(data)); bridges.push(p) }
 function transcript(name, lines) { const p = join(work, name + '.jsonl'); writeFileSync(p, lines.map((l) => JSON.stringify(l)).join('\n') + '\n'); return p }
 
+// Runs once, from the finally below. A run killed outright (a signal cannot reach it while its checks run) skips this:
+// the next self-test, or the watchdog, sweeps its leftovers after an hour (sweepSelftestLeaks in teamkit.mjs).
+let cleaned = false
 function cleanup() {
+  if (cleaned) return
+  cleaned = true
   if (KEEP) { process.stdout.write('Kept: team ' + id + ', terminals ' + Object.values(terms).join(' ') + ', files ' + work + '\n'); return }
   for (const a of Object.values(terms)) hc(['kill', a])
   for (const p of bridges) rmSync(p, { force: true })
@@ -62,8 +67,10 @@ function cleanup() {
 }
 
 if (!JSONOUT) process.stdout.write('Chatdeck self-test on a throwaway team (' + id + ')\n')
+// Leftovers of earlier self-tests that died before their cleanup (over an hour old, so never one running now).
+for (const s of sweepSelftestLeaks()) process.stdout.write('Removed the leftover self-test team ' + s.team + ' (' + s.ageMin + ' min old)\n')
 mkdirSync(work, { recursive: true }); mkdirSync(dir, { recursive: true })
-writeJson(join(dir, 'team.json'), { id, name: 'Self-test', goal: 'check the team machinery', cwd: work, started: new Date().toISOString() })
+writeJson(join(dir, 'team.json'), { id, name: 'Self-test', goal: 'check the team machinery', cwd: work, started: new Date().toISOString(), selftest: true })
 try {
   for (const [n, r] of [['lead', 'lead'], ['engine', 'implementer'], ['verifier', 'tester'], ['docs', 'writer']]) dummy(n, r)
   sleep(800)
@@ -249,9 +256,9 @@ try {
     const k = (spec) => { const r = team(null, ['tools', 'ghost2', spec]); return r.json ? r.json.kit : 'error: ' + (r.err + r.out).trim().slice(0, 120) }
     const steps = [
       [k('lean+artifacts'), 'lean+artifacts'],
-      [k('+mcp:fireflies,mcp:claude.ai_acme_ops'), 'lean+artifacts+mcp:Acme_Ops+mcp:Fireflies'],
-      [k('+mcp:app-stack'), 'lean+artifacts+mcp:Acme_Ops+mcp:app-stack+mcp:Fireflies'],
-      [k('-mcp:acme_ops'), 'lean+artifacts+mcp:app-stack+mcp:Fireflies'],
+      [k('+mcp:fireflies,mcp:claude.ai_acme_ops'), 'lean+artifacts+mcp:Fireflies+mcp:Acme_Ops'],
+      [k('+mcp:app-stack'), 'lean+artifacts+mcp:Fireflies+mcp:Acme_Ops+mcp:app-stack'],
+      [k('-mcp:acme_ops'), 'lean+artifacts+mcp:Fireflies+mcp:app-stack'],
       [k('+mcp'), 'lean+artifacts+mcp'],
       [k('-mcp'), 'lean+artifacts'],
     ]
@@ -418,7 +425,7 @@ try {
     const allow = JSON.stringify(gs.allowedMcpServers || [])
     const shown = team(null, ['tools', 'probe3']).json || {}
     return expect(/"serverUrl":"https:\/\/api\.fireflies\.ai\/mcp"/.test(allow) && /"serverName":"app-stack"/.test(allow) && /"serverName":"chatdeck-none"/.test(allow) && !/Acme/.test(allow)
-      && /\bToolSearch\b/.test(shown.tools || '') && /app-stack, Fireflies/.test(shown.mcp || '') && !lean.allowedMcpServers,
+      && /\bToolSearch\b/.test(shown.tools || '') && /Fireflies, app-stack/.test(shown.mcp || '') && !lean.allowedMcpServers,
       'allow ' + allow + ', tools ' + JSON.stringify(shown) + ', lean ' + JSON.stringify(lean.allowedMcpServers))
   })
 
@@ -488,12 +495,36 @@ try {
     team(null, ['task', 'add', 'Check the build', '--for', 'idler'])
     const T = taskId('Check the build'); team('idler', ['task', 'take', T])
     const ws = join(dir, 'watch-state.json'), ago = Date.now() - 11 * 60000
-    const S = readJson(ws, { members: {} }); S.members = S.members || {}; S.members.idler = { state: 'idle', since: ago, restSince: ago }; writeJson(ws, S)
+    const S = readJson(ws, { members: {} }); S.members = S.members || {}; S.members.idler = { state: 'idle', since: ago, restSince: ago, address: terms.idler }; writeJson(ws, S)
     const first = watchOnce()
     const S2 = readJson(ws, {}); if (S2.members.idler.stall) S2.members.idler.stall.memberAt = ago; writeJson(ws, S2)
     const second = watchOnce()
     team('idler', ['task', 'done', T, 'checked']); hc(['kill', terms.idler])
     return expect(new RegExp('idler: idle with ' + T + ' in Doing for \\d+ min: reminded it').test(first) && new RegExp('lead: idler still idle on ' + T + ': told the lead').test(second), 'first: ' + first.trim().slice(-300) + ' | second: ' + second.trim().slice(-300))
+  })
+
+  check('a resumed member (new terminal) does not inherit its old idle clock and is not closed at once (T170)', () => {
+    dummy('comeback', 'worker'); sleep(500)
+    const ws = join(dir, 'watch-state.json'), old = Date.now() - 7 * 3600000
+    const S = readJson(ws, { members: {} }); S.members = S.members || {}; S.members.comeback = { state: 'idle', since: old, restSince: old, address: 'old-terminal' }
+    S.closing = S.closing || { pending: {} }; S.closing.announced = true; writeJson(ws, S)
+    const out = watchOnce()
+    const p = (readJson(ws, {}).members || {}).comeback || {}
+    const closed = log().some((e) => e.kind === 'stop' && e.to === 'comeback') || /comeback.*closed/.test(out)
+    hc(['kill', terms.comeback])
+    return expect(!closed && p.address === terms.comeback && Date.now() - p.since < 60000, 'closed ' + closed + ', since ' + Math.round((Date.now() - p.since) / 60000) + ' min ago, address ' + p.address + ', out ' + out.slice(-200))
+  })
+
+  check('a member whose old watch-state has no address (kept before T170) also starts a fresh clock on resume', () => {
+    dummy('oldshape', 'worker'); sleep(500)
+    const ws = join(dir, 'watch-state.json'), old = Date.now() - 7 * 3600000
+    const S = readJson(ws, { members: {} }); S.members = S.members || {}; S.members.oldshape = { state: 'idle', since: old, restSince: old }
+    S.closing = S.closing || { pending: {} }; S.closing.announced = true; writeJson(ws, S)
+    const out = watchOnce()
+    const p = (readJson(ws, {}).members || {}).oldshape || {}
+    const closed = log().some((e) => e.kind === 'stop' && e.to === 'oldshape') || /oldshape.*closed/.test(out)
+    hc(['kill', terms.oldshape])
+    return expect(!closed && p.address === terms.oldshape && Date.now() - p.since < 60000, 'closed ' + closed + ', since ' + Math.round((Date.now() - p.since) / 60000) + ' min ago, address ' + p.address)
   })
 
   check('a Claude Code terminal stuck at a prompt before its first turn is reported to the lead, with its screen', () => {
@@ -560,7 +591,7 @@ try {
       if (!s.json || !s.json.address) return expect(false, 'start: ' + (s.err || s.out).slice(0, 200))
       terms.probe = s.json.address
       const g = hcJson(['get', s.json.address]); const args = (g && (g.terminal || g).argv) || []
-      const tools = args[args.indexOf('--tools') + 1] || ''
+      const toolsArg = args.find((a) => a.startsWith('--tools=')); const tools = toolsArg ? toolsArg.slice(8) : (args[args.indexOf('--tools') + 1] || '')
       let rep = null
       let trust = false
       for (let i = 0; i < 45 && !rep && !trust; i++) { sleep(2000); rep = log().find((e) => e.from === 'probe' && e.to === 'lead'); trust = /trust (this|the files in this) folder/i.test(hc(['read', s.json.address]).stdout) }

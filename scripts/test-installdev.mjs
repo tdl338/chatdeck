@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Tests for team install-dev (bin/installdev.mjs) and team release (bin/release.mjs): a temp repository, a temp installed home, a fake herdr-app and a fake gh/git push.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync, chmodSync, readdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -44,13 +45,32 @@ await t('classify: new, clean, same, differs, removed (against the install, from
   writeFileSync(join(home, 'mods/chatdeck/bin/a.mjs'), 'a2\n'); assert.equal(I.classify(repo, 'main', 'feat/good', home).find((f) => f.path.endsWith('a.mjs')).kind, 'same')
   writeFileSync(join(home, 'mods/chatdeck/bin/a.mjs'), 'something else\n'); assert.equal(I.classify(repo, 'main', 'feat/good', home).find((f) => f.path.endsWith('a.mjs')).kind, 'differs')
 })
-await t('a good branch: tests, dry run, backup, copy with new folders and the exec bit, check; removed files are left', () => {
+await t('a good branch: tests, dry run, backup, copy with new folders and the exec bit, check; a file the branch deleted is deleted from the install (T227)', () => {
   const home = mkHome(repo), r = I.installDev(repo, 'feat/good', home)
-  assert.equal(r.ok, true, I.installText('feat/good', r)); assert.deepEqual(r.steps.map((s) => s.step), ['tests', 'files', 'dry run', 'backup', 'copy', 'check'])
-  assert.equal(readFileSync(join(home, 'mods/chatdeck/bin/a.mjs'), 'utf8'), 'a2\n'); assert.equal(readFileSync(join(home, 'mods/chatdeck/newdir/deep/c.mjs'), 'utf8'), 'c\n'); assert.ok(statSync(join(home, 'mods/chatdeck/bin/hook')).mode & 0o100, 'executable'); assert.ok(existsSync(join(home, 'mods/chatdeck/bin/gone.mjs')))
-  const m = JSON.parse(readFileSync(join(r.backup, 'manifest.json'), 'utf8')); assert.deepEqual(m.replaced, ['mods/chatdeck/bin/a.mjs']); assert.equal(readFileSync(join(r.backup, 'files/mods/chatdeck/bin/a.mjs'), 'utf8'), 'a1\n'); assert.ok(r.backup.includes('/chatdeck-data/backups/') && r.backup.endsWith('feat-good'))
+  assert.equal(r.ok, true, I.installText('feat/good', r)); assert.deepEqual(r.steps.map((s) => s.step), ['tests', 'files', 'dry run', 'backup', 'copy', 'check', 'smoke'])
+  assert.equal(readFileSync(join(home, 'mods/chatdeck/bin/a.mjs'), 'utf8'), 'a2\n'); assert.equal(readFileSync(join(home, 'mods/chatdeck/newdir/deep/c.mjs'), 'utf8'), 'c\n'); assert.ok(statSync(join(home, 'mods/chatdeck/bin/hook')).mode & 0o100, 'executable'); assert.ok(!existsSync(join(home, 'mods/chatdeck/bin/gone.mjs')), 'deleted file removed')
+  const m = JSON.parse(readFileSync(join(r.backup, 'manifest.json'), 'utf8')); assert.deepEqual(m.replaced, ['mods/chatdeck/bin/a.mjs', 'mods/chatdeck/bin/gone.mjs']); assert.deepEqual(m.deleted, ['mods/chatdeck/bin/gone.mjs']); assert.equal(readFileSync(join(r.backup, 'files/mods/chatdeck/bin/gone.mjs'), 'utf8'), 'g\n'); assert.match(I.installText('feat/good', r), /1 removed[\s\S]*copy: 3 files copied, 1 of 1 removed/); assert.equal(readFileSync(join(r.backup, 'files/mods/chatdeck/bin/a.mjs'), 'utf8'), 'a1\n'); assert.ok(r.backup.includes('/chatdeck-data/backups/') && r.backup.endsWith('feat-good'))
   assert.match(I.installText('feat/good', r), /installed[\s\S]*Restart Chatdeck/)
   assert.equal(I.installDev(repo, 'feat/good', home).nothing, true, 'a second run has nothing to do')
+})
+await t('T227: a deleted file edited by hand is differs; one not installed is gone; a rollback puts deleted files back', () => {
+  const h = mkHome(repo); writeFileSync(join(h, 'mods/chatdeck/bin/gone.mjs'), 'hand\n')
+  let r = I.installDev(repo, 'feat/good', h); assert.equal(r.ok, false); assert.match(r.steps.at(-1).detail, /differs: mods\/chatdeck\/bin\/gone\.mjs/); assert.ok(existsSync(join(h, 'mods/chatdeck/bin/gone.mjs')))
+  assert.equal(I.installDev(repo, 'feat/good', h, { force: true }).ok, true); assert.ok(!existsSync(join(h, 'mods/chatdeck/bin/gone.mjs')))
+  const h2 = mkHome(repo); rmSync(join(h2, 'mods/chatdeck/bin/gone.mjs')); r = I.installDev(repo, 'feat/good', h2); assert.equal(r.ok, true); assert.match(r.steps.find((s) => s.step === 'files').detail, /1 already gone/)
+  const h3 = mkHome(repo); const before = snapshot(h3); process.env.FAIL_IN = h3
+  const del = 'feat/delbad'; branchOf(repo, del, () => { sh(repo, 'rm', '-q', 'mods/chatdeck/bin/b.mjs'); write(repo, 'mods/chatdeck/BAD', 'x') })
+  r = I.installDev(repo, del, h3); delete process.env.FAIL_IN; assert.equal(r.rolledBack, true, I.installText(del, r))
+  const noBak = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith('/chatdeck-data/'))); assert.deepEqual(noBak(snapshot(h3)), before)
+})
+await t('T227: a file an older install left (deleted from git before the base) is removed; untracked files are kept', () => {
+  const sr = mkRepo('stale-repo'), h = mkHome(sr), h2 = mkHome(sr); sh(sr, 'rm', '-q', 'mods/chatdeck/bin/b.mjs'); sh(sr, 'commit', '-qm', 'drop b')
+  branchOf(sr, 'feat/s', () => { write(sr, 'mods/chatdeck/bin/a.mjs', 'a2\n') })
+  write(h, 'mods/chatdeck/lib/gen.d.ts', 'generated\n')
+  const r = I.installDev(sr, 'feat/s', h); assert.equal(r.ok, true, I.installText('feat/s', r))
+  assert.ok(!existsSync(join(h, 'mods/chatdeck/bin/b.mjs')), 'stale b.mjs removed'); assert.ok(existsSync(join(h, 'mods/chatdeck/lib/gen.d.ts')), 'untracked kept'); assert.ok(existsSync(join(h, 'mods/chatdeck/bin/gone.mjs')), 'tracked file kept')
+  assert.match(I.installText('feat/s', r), /1 left by an older install \(removed\)/); assert.equal(readFileSync(join(r.backup, 'files/mods/chatdeck/bin/b.mjs'), 'utf8'), 'b1\n')
+  write(h2, 'mods/chatdeck/bin/b.mjs', 'my own edit\n'); assert.equal(I.installDev(sr, 'feat/s', h2).ok, true); assert.ok(existsSync(join(h2, 'mods/chatdeck/bin/b.mjs')), 'an edited leftover is not git content: kept')
 })
 await t('differs is refused and touches nothing, until --force; --base names the branch the install came from', () => {
   const home = mkHome(repo); writeFileSync(join(home, 'mods/chatdeck/bin/a.mjs'), 'hand edit\n'); const before = snapshot(home)
@@ -72,20 +92,38 @@ await t('a failing check on the real install rolls back: files, new files and ne
   const after = snapshot(home); for (const k of Object.keys(after)) if (!k.includes('chatdeck-data')) assert.equal(after[k], before[k], k); for (const k of Object.keys(before)) assert.equal(after[k], before[k], k)
   assert.ok(!existsSync(join(home, 'mods/chatdeck/newd')), 'the new folder is gone'); assert.ok(!existsSync(join(home, 'mods/chatdeck/BAD')))
 })
+await t('R2: the smoke after the copy rolls back a part that fails (retried once by the default), and the part goes to the heal log as render-error', () => {
+  const U = join(tmp, 'smoke-home'); const mk = () => { const h = mkHome(repo); writeFileSync(join(h, 'mods/chatdeck/main.js'), 'x\n'); return h }
+  const saveH = process.env.HERDR_APP_HOME, saveHeal = process.env.CHATDECK_HEAL; delete process.env.CHATDECK_HEAL
+  try {
+    const home = mk(); process.env.HERDR_APP_HOME = home; const before = snapshot(home)
+    const r = I.installDev(repo, 'feat/good', home, { smoke: () => [{ part: 'rail', ok: true }, { part: 'chat', ok: false, error: 'setTimeout is not defined' }] })
+    assert.equal(r.ok, false); assert.equal(r.rolledBack, true); assert.deepEqual(r.steps.map((s) => s.step), ['tests', 'files', 'dry run', 'backup', 'copy', 'check', 'smoke', 'rollback']); assert.match(r.stopped, /smoke failed on the install: chatdeck\/chat/)
+    const after = snapshot(home); for (const k of Object.keys(before)) assert.equal(after[k], before[k], k); assert.ok(!existsSync(join(home, 'mods/chatdeck/newdir')))
+    const log = readFileSync(join(home, 'chatdeck-data/logs/unhandled.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.kind === 'render-error')
+    assert.equal(log.length, 1); assert.equal(log[0].key, 'chatdeck/chat'); assert.match(JSON.stringify(log[0]), /setTimeout is not defined/)
+    const h2 = mk(); process.env.HERDR_APP_HOME = h2; const ok = I.installDev(repo, 'feat/good', h2, { smoke: () => [{ part: 'chat', ok: true }] })
+    assert.equal(ok.ok, true); assert.ok(ok.steps.some((s) => s.step === 'smoke' && s.ok)); assert.equal(readFileSync(join(h2, 'mods/chatdeck/bin/a.mjs'), 'utf8'), 'a2\n')
+    const h3 = mk(); process.env.HERDR_APP_HOME = h3; const crash = I.installDev(repo, 'feat/good', h3, { smoke: () => { throw new Error('boom') } })
+    assert.equal(crash.rolledBack, true); assert.equal(readFileSync(join(h3, 'mods/chatdeck/bin/a.mjs'), 'utf8'), 'a1\n')
+  } finally { saveH === undefined ? delete process.env.HERDR_APP_HOME : (process.env.HERDR_APP_HOME = saveH); if (saveHeal !== undefined) process.env.CHATDECK_HEAL = saveHeal }
+})
 await t('--dry-run and --skip-tests', () => {
   const home = mkHome(repo), before = snapshot(home), r = I.installDev(repo, 'feat/good', home, { dryOnly: true }); assert.equal(r.ok, true); assert.equal(r.dryOnly, true); assert.deepEqual(snapshot(home), before)
   assert.equal(I.installDev(repo, 'feat/badtest', mkHome(repo), { skipTests: true }).ok, true)
 })
-await t('team install-dev: refused without allow install, --dry-run needs none, the ban comes back after an install', () => {
+await t('team install-dev: without allow install it does the dry run only (exit 2, NOT INSTALLED), --dry-run/--dry need none, the ban comes back after an install', () => {
   const app = join(tmp, 'app'), td = join(app, 'chatdeck-data', 'teams', 'tm'); mkdirSync(td, { recursive: true }); writeFileSync(join(td, 'team.json'), JSON.stringify({ name: 'T', cwd: repo }))
   mkdirSync(join(app, 'mods/chatdeck/bin'), { recursive: true }); for (const p of ['mods/chatdeck/mod.json', 'mods/chatdeck/bin/a.mjs', 'mods/chatdeck/bin/b.mjs', 'mods/chatdeck/bin/gone.mjs']) writeFileSync(join(app, p), readFileSync(join(repo, p)))
-  const env = { ...process.env, HERDR_APP_HOME: app, CHATDECK_TEAM: 'tm', HC_TERMINAL_ID: '' }, team = (...a) => spawnSync('node', [join(root, 'team.mjs'), ...a], { cwd: repo, env, encoding: 'utf8' })
-  const no = team('install-dev', 'feat/good'); assert.equal(no.status, 1); assert.match(no.stderr, /needs the person's permission for install/); assert.equal(readFileSync(join(app, 'mods/chatdeck/bin/a.mjs'), 'utf8'), 'a1\n')
+  const env = { ...process.env, HERDR_APP_HOME: app, CHATDECK_TEAM: 'tm', HC_TERMINAL_ID: '', CHATDECK_NO_WATCHDOG: '1' }, team = (...a) => spawnSync('node', [join(root, 'team.mjs'), ...a], { cwd: repo, env, encoding: 'utf8' })
+  const no = team('install-dev', 'feat/good'); assert.equal(no.status, 2, no.stdout + no.stderr); assert.match(no.stdout, /dry run passed, nothing installed/); assert.match(no.stdout, /NOT INSTALLED: this was the dry run only.*allow install.*missing: install/s); assert.equal(readFileSync(join(app, 'mods/chatdeck/bin/a.mjs'), 'utf8'), 'a1\n')
+  assert.ok(!existsSync(join(td, 'decisions.json')), 'a dry fallback writes no ban')
+  const dry2 = team('install-dev', 'feat/good', '--dry'); assert.equal(dry2.status, 0, dry2.stderr); assert.match(dry2.stdout, /dry run passed/); assert.doesNotMatch(dry2.stdout, /NOT INSTALLED/)
   const dry = team('install-dev', 'feat/good', '--dry-run'); assert.equal(dry.status, 0, dry.stderr); assert.match(dry.stdout, /dry run passed/)
   writeFileSync(join(td, 'decisions.json'), JSON.stringify([{ id: 'D1', by: 'you', text: 'allow install', at: 'x' }]))
   const yes = team('install-dev', 'feat/good'); assert.equal(yes.status, 0, yes.stdout + yes.stderr); assert.equal(readFileSync(join(app, 'mods/chatdeck/bin/a.mjs'), 'utf8'), 'a2\n')
   const dec = JSON.parse(readFileSync(join(td, 'decisions.json'), 'utf8')); assert.match(dec.at(-1).text, /^forbid install/)
-  const again = team('install-dev', 'feat/good'); assert.equal(again.status, 1, 'the ban came back'); assert.match(again.stderr, /needs the person's permission/)
+  const again = team('install-dev', 'feat/good'); assert.notEqual(again.status, 0, 'the ban came back'); assert.match(again.stdout, /NOT INSTALLED: this was the dry run only/)
 })
 // ---- release ----
 process.env.GIT_AUTHOR_NAME = process.env.GIT_COMMITTER_NAME = 't'; process.env.GIT_AUTHOR_EMAIL = process.env.GIT_COMMITTER_EMAIL = 't@t'
@@ -135,7 +173,7 @@ await t('the ban comes back after every non-dry run, also an early stop; flags b
   const app = join(tmp, 'app3'), td = join(app, 'chatdeck-data', 'teams', 'tm'); mkdirSync(td, { recursive: true }); writeFileSync(join(td, 'team.json'), JSON.stringify({ name: 'T', cwd: repo }))
   mkdirSync(join(app, 'mods/chatdeck/bin'), { recursive: true }); for (const p of ['mods/chatdeck/mod.json', 'mods/chatdeck/bin/a.mjs', 'mods/chatdeck/bin/b.mjs', 'mods/chatdeck/bin/gone.mjs']) writeFileSync(join(app, p), readFileSync(join(repo, p)))
   writeFileSync(join(td, 'decisions.json'), JSON.stringify([{ id: 'D1', by: 'you', text: 'allow install', at: 'x' }]))
-  const env = { ...process.env, HERDR_APP_HOME: app, CHATDECK_TEAM: 'tm', HC_TERMINAL_ID: '' }, team = (...a) => spawnSync('node', [join(root, 'team.mjs'), ...a], { cwd: repo, env, encoding: 'utf8' })
+  const env = { ...process.env, HERDR_APP_HOME: app, CHATDECK_TEAM: 'tm', HC_TERMINAL_ID: '', CHATDECK_NO_WATCHDOG: '1' }, team = (...a) => spawnSync('node', [join(root, 'team.mjs'), ...a], { cwd: repo, env, encoding: 'utf8' })
   const dry = team('install-dev', '--base', 'main', 'feat/good', '--dry-run'); assert.equal(dry.status, 0, dry.stderr + dry.stdout); assert.match(dry.stdout, /^install-dev feat\/good: dry run passed/); assert.equal(JSON.parse(readFileSync(join(td, 'decisions.json'), 'utf8')).length, 1, 'a dry run leaves the decisions alone')
   const bad = team('install-dev', 'feat/badtest'); assert.equal(bad.status, 1); assert.match(bad.stdout, /tests fail/)
   const allowed = allowedOf(td); assert.equal(allowed.has('install'), false, 'the early stop did not leave allow install open')
@@ -192,5 +230,103 @@ await t('T71: the guard also checks the tag and the title it is given', () => {
   assert.match(Rl.releaseGuard(git, g, { tag: 'v1', title: 'The Secret Title', notes: '' }), /denylist line 2 matches in the release title/)
   assert.equal(Rl.releaseGuard(git, g, { tag: 'v1', title: 'ok', notes: 'fine' }), null)
 })
+await t('T168: changed layouts are classified, copied, backed up, listed, checked as JSON and rolled back', () => {
+  const lr = mkRepo('layout-repo'); write(lr, 'layouts/chatdeck.json', '{"v":1}\n'); write(lr, 'layouts/old.json', '{"o":1}\n'); sh(lr, 'add', '-A'); sh(lr, 'commit', '-qm', 'layouts')
+  branchOf(lr, 'feat/lay', () => { write(lr, 'layouts/chatdeck.json', '{"v":2}\n'); write(lr, 'layouts/new.json', '{"n":1}\n') })
+  branchOf(lr, 'feat/laybadjson', () => { write(lr, 'layouts/chatdeck.json', '{"v":') })
+  branchOf(lr, 'feat/laybadreal', () => { write(lr, 'layouts/chatdeck.json', '{"v":3}\n'); write(lr, 'layouts/fresh.json', '{}\n'); write(lr, 'mods/chatdeck/BAD', 'x') })
+  const mkL = () => { const h = mkHome(lr); mkdirSync(join(h, 'layouts')); writeFileSync(join(h, 'layouts/chatdeck.json'), '{"v":1}\n'); writeFileSync(join(h, 'layouts/old.json'), '{"o":1}\n'); return h }
+  // copy + backup + report
+  const home = mkL(), r = I.installDev(lr, 'feat/lay', home)
+  assert.equal(r.ok, true, I.installText('feat/lay', r))
+  assert.equal(readFileSync(join(home, 'layouts/chatdeck.json'), 'utf8'), '{"v":2}\n'); assert.equal(readFileSync(join(home, 'layouts/new.json'), 'utf8'), '{"n":1}\n')
+  const m = JSON.parse(readFileSync(join(r.backup, 'manifest.json'), 'utf8')); assert.deepEqual(m.replaced, ['layouts/chatdeck.json']); assert.deepEqual(m.created, ['layouts/new.json'])
+  assert.equal(readFileSync(join(r.backup, 'files/layouts/chatdeck.json'), 'utf8'), '{"v":1}\n')
+  assert.match(I.installText('feat/lay', r), /layouts: chatdeck\.json \(clean\), new\.json \(new\)/)
+  assert.match(r.steps.find((s) => s.step === 'dry run').detail, /layouts\/chatdeck\.json ok/)
+  assert.ok(!I.modsOf(r.files).includes('chatdeck.json'), 'a layout is not a mod')
+  // a layout edited by hand is refused like a mod file
+  const h2 = mkL(); writeFileSync(join(h2, 'layouts/chatdeck.json'), '{"mine":1}\n'); const before = snapshot(h2)
+  const r2 = I.installDev(lr, 'feat/lay', h2); assert.equal(r2.ok, false); assert.match(r2.steps.at(-1).detail, /differs: layouts\/chatdeck\.json/); assert.deepEqual(snapshot(h2), before)
+  // broken JSON stops at the dry run, nothing touched
+  const h3 = mkL(), b3 = snapshot(h3), r3 = I.installDev(lr, 'feat/laybadjson', h3)
+  assert.equal(r3.ok, false); assert.equal(r3.steps.at(-1).step, 'dry run'); assert.match(r3.steps.at(-1).detail, /layouts\/chatdeck\.json FAILED[\s\S]*not valid JSON/); assert.deepEqual(snapshot(h3), b3)
+  // a failed check on the install puts the layouts back too (replaced restored, created removed)
+  const h4 = mkL(), b4 = snapshot(h4); process.env.FAIL_IN = h4
+  const r4 = I.installDev(lr, 'feat/laybadreal', h4); delete process.env.FAIL_IN
+  assert.equal(r4.ok, false); assert.equal(r4.rolledBack, true, I.installText('feat/laybadreal', r4)); const noBak = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith('/chatdeck-data/'))); assert.deepEqual(noBak(snapshot(h4)), b4)
+})
+// ---- team ship (A1 item 4) ----
+await t('team ship: merges the branches onto the installed commit in a fresh worktree, tests, installs, records it; conflicts and missing permission install nothing', async () => {
+  const sr = mkRepo('shiprepo'), base = sh(sr, 'rev-parse', 'HEAD')
+  branchOf(sr, 'feat/s1', () => write(sr, 'mods/chatdeck/bin/a.mjs', 'a-s1\n'))
+  branchOf(sr, 'feat/s2', () => write(sr, 'mods/chatdeck/bin/b.mjs', 'b-s2\n'))
+  branchOf(sr, 'feat/clash', () => write(sr, 'mods/chatdeck/bin/a.mjs', 'a-clash\n'))
+  branchOf(sr, 'hotfix/h', () => write(sr, 'mods/chatdeck/bin/gone.mjs', 'g-h\n'))
+  sh(sr, 'config', 'user.name', 't'); sh(sr, 'config', 'user.email', 't@t')
+  const app = join(tmp, 'shipapp'), td = join(app, 'chatdeck-data', 'teams', 'tm'); mkdirSync(td, { recursive: true }); writeFileSync(join(td, 'team.json'), JSON.stringify({ name: 'T', cwd: sr }))
+  mkdirSync(join(app, 'mods/chatdeck/bin'), { recursive: true }); for (const p of ['mods/chatdeck/mod.json', 'mods/chatdeck/bin/a.mjs', 'mods/chatdeck/bin/b.mjs', 'mods/chatdeck/bin/gone.mjs']) writeFileSync(join(app, p), readFileSync(join(sr, p)))
+  writeFileSync(join(app, 'chatdeck-data', 'installed.json'), JSON.stringify({ branch: 'main', commit: base, base }))
+  const env = { ...process.env, HERDR_APP_HOME: app, CHATDECK_TEAM: 'tm', HC_TERMINAL_ID: '', CHATDECK_NO_WATCHDOG: '1' }, team = (...a) => spawnSync('node', [join(root, 'team.mjs'), ...a], { cwd: sr, env, encoding: 'utf8' })
+  const cur = (p) => readFileSync(join(app, p), 'utf8'), wts = () => sh(sr, 'worktree', 'list').split('\n').length, ships = () => sh(sr, 'branch', '--list', 'ship/*').split('\n').filter(Boolean).length
+  // no permission: dry run of the merged branches, NOT INSTALLED, exit 2, the worktree gone
+  const no = team('ship', 'feat/s1', 'feat/s2'); assert.equal(no.status, 2, no.stdout + no.stderr)
+  assert.match(no.stdout, /^ship feat\/s1 feat\/s2 \(ship\/[\d-]+\): dry run passed/); assert.match(no.stdout, /merge feat\/s1/); assert.match(no.stdout, /merged onto the installed commit/); assert.match(no.stdout, /NOT INSTALLED.*every branch shipped \(feat\/s1, feat\/s2\)/s)
+  assert.equal(cur('mods/chatdeck/bin/a.mjs'), 'a1\n'); assert.equal(wts(), 1, 'ship worktree removed'); assert.equal(ships(), 0, 'a dry ship keeps no branch')
+  // a conflict stops before anything is touched; worktree and branch removed
+  writeFileSync(join(td, 'decisions.json'), JSON.stringify([{ id: 'D1', by: 'you', text: 'allow install', at: 'x' }]))
+  const n0 = ships(), clash = team('ship', 'feat/s1', 'feat/clash'); assert.equal(clash.status, 1, clash.stdout + clash.stderr)
+  assert.match(clash.stdout, /conflicts in mods\/chatdeck\/bin\/a\.mjs/); assert.match(clash.stdout, /feat\/clash does not merge cleanly onto the installed commit plus feat\/s1: nothing was installed/)
+  assert.equal(cur('mods/chatdeck/bin/a.mjs'), 'a1\n'); assert.equal(wts(), 1); assert.equal(ships(), n0, 'no ship branch left from a conflict')
+  assert.equal(JSON.parse(readFileSync(join(td, 'decisions.json'), 'utf8')).length, 1, 'a merge stop spends no permission')
+  // with allow install: installed for real, installed.json names the ship branch and the sources, the branch stays, the ban comes back
+  // item 2 (A34): the work of request A1 is in feat/s1; a real ship ends with ONE Release / Not yet card for the person
+  const s1 = sh(sr, 'rev-parse', 'feat/s1'), reqFile = join(td, 'asks.json'), boardFile = join(td, 'board.json')
+  writeFileSync(reqFile, JSON.stringify([{ id: 'A1', text: 'make the thing faster', by: 'you', at: 'x', status: 'open' }]))
+  writeFileSync(boardFile, JSON.stringify({ tasks: [{ id: 'T1', title: 'Faster', status: 'done', request: 'A1', done: { commit: s1 }, history: [] }] }))
+  const ok = team('ship', 'feat/s1', 'feat/s2'); assert.equal(ok.status, 0, ok.stdout + ok.stderr); assert.match(ok.stdout, /: installed/); assert.match(ok.stdout, /tests: 1 of 1 suites passed/)
+  assert.match(ok.stdout, /ship card.*Q1 asks the person: Release \/ Not yet \(A1\)/s)
+  const qs = () => JSON.parse(readFileSync(join(td, 'questions.json'), 'utf8')), card = qs()[0]
+  assert.equal(qs().length, 1); assert.deepEqual(card.options, ['Release', 'Not yet']); assert.equal(card.default, 'Not yet'); assert.equal(card.reversible, false); assert.deepEqual(card.ship.requests, ['A1']); assert.match(card.details, /A1 "make the thing faster"/); assert.equal(card.style, 'card'); assert.ok(card.q.length <= 80 && /^Release /.test(card.q), card.q); assert.deepEqual(card.notes.length, 2)
+  const decs = () => JSON.parse(readFileSync(join(td, 'decisions.json'), 'utf8'))
+  assert.notEqual(team('answer', 'Q1', 'maybe').status, 0, 'only Release or Not yet')
+  const rel = team('answer', 'Q1', 'release'); assert.equal(rel.status, 0, rel.stdout + rel.stderr)
+  assert.match(decs().at(-1).text, /^approve release A1 -- ship card Q1/); assert.equal(qs()[0].status, 'answered'); assert.match(qs()[0].answer, /^Release: approved A1/)
+  { const G = await import('../mods/chatdeck/bin/gaterules.mjs'); assert.deepEqual(G.pendingReleaseApprovals(decs()), ['A1'], 'the same approval team release takes') }
+  assert.equal(team('answer', 'Q1', 'Not yet').status === 0, false, 'answered once')
+  assert.equal(cur('mods/chatdeck/bin/a.mjs'), 'a-s1\n'); assert.equal(cur('mods/chatdeck/bin/b.mjs'), 'b-s2\n')
+  const inst = JSON.parse(readFileSync(join(app, 'chatdeck-data', 'installed.json'), 'utf8')); assert.match(inst.branch, /^ship\//); assert.deepEqual(inst.shipped, ['feat/s1', 'feat/s2']); assert.equal(sh(sr, 'rev-parse', inst.branch), inst.commit)
+  assert.equal(wts(), 1); assert.match(JSON.parse(readFileSync(join(td, 'decisions.json'), 'utf8')).find((d) => /^forbid install/.test(d.text)).text, /^forbid install -- after install-dev ship\//)
+  // a standing policy must cover every branch shipped: feat/* covers feat/s1 but not hotfix/h
+  rmSync(join(td, 'decisions.json')); assert.equal(team('policy', 'add', 'install', '--branch', 'feat/*', '--if', 'tests-green,backup-made').status, 0)
+  const part = team('ship', 'hotfix/h'); assert.equal(part.status, 2, part.stdout + part.stderr); assert.match(part.stdout, /NOT INSTALLED/); assert.equal(cur('mods/chatdeck/bin/gone.mjs'), 'g\n')
+  const feat = team('ship', 'feat/s2'); assert.equal(feat.status, 1, feat.stdout + feat.stderr); assert.match(feat.stdout, /nothing to install|changes nothing/)
+  assert.equal(team('ship').status, 1); assert.match(team('ship').stderr, /team ship needs the branches/)
+})
+await t('A34: install-dev refuses to drop installed work unless --replace', async () => {
+  const repo = mkRepo('drop'), home = mkHome(repo)
+  branchOf(repo, 'feat/inst', () => write(repo, 'mods/chatdeck/bin/a.mjs', 'a-inst\n'))
+  branchOf(repo, 'feat/other', () => write(repo, 'mods/chatdeck/bin/b.mjs', 'b-other\n'))
+  const instC = sh(repo, 'rev-parse', 'feat/inst').trim()
+  const before = snapshot(home)
+  const r = I.installDev(repo, 'feat/other', home, { installed: instC })
+  assert.equal(r.ok, false); assert.match(r.stopped, /would drop installed work: [0-9a-f]{9} feat\/other; merge it first/); assert.deepEqual(snapshot(home), before)
+  assert.equal(I.droppedWork(repo, instC, 'feat/inst'), null, 'the installed commit itself is fine')
+  sh(repo, 'switch', '-q', 'feat/other'); sh(repo, 'merge', '-q', '--no-edit', 'feat/inst'); sh(repo, 'switch', '-q', 'main')
+  assert.equal(I.droppedWork(repo, instC, 'feat/other'), null, 'a branch that merged it is fine')
+  assert.equal(I.droppedWork(repo, 'f'.repeat(40), 'feat/other'), null, 'an installed commit not in this repository is not checked')
+  branchOf(repo, 'feat/third', () => write(repo, 'mods/chatdeck/bin/b.mjs', 'b-third\n'))
+  const rep = I.installDev(repo, 'feat/third', home, { installed: instC, replace: true, base: 'main' }); assert.equal(rep.ok, true, JSON.stringify(rep.stopped || rep.steps))
+})
 rmSync(tmp, { recursive: true, force: true })
 if (!process.exitCode) process.stdout.write('installdev: ' + passed + ' tests passed\n')
+
+await t('T208 lock: a second install is refused while the first holds it, a dead holder is recovered', () => {
+  const h = join(tmp, 'lockhome'), a = I.acquireLock(h)
+  assert.ok(a.ok)
+  const b = I.acquireLock(h); assert.ok(!b.ok); assert.match(b.text, new RegExp('pid ' + process.pid)); assert.match(b.text, /Rerun after/)
+  a.release(); const c = I.acquireLock(h); assert.ok(c.ok); c.release()
+  writeFileSync(join(h, '.install-dev.lock'), JSON.stringify({ pid: 2 ** 22 + 12345, at: 'x' }))   // a pid that is not running
+  const d = I.acquireLock(h); assert.ok(d.ok, 'stale lock recovered'); d.release()
+  assert.ok(!existsSync(join(h, '.install-dev.lock')))
+})

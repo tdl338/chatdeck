@@ -3,7 +3,7 @@
 // Every outward step (push, PR, merge, release) needs the person's explicit "allow push", "allow pr", "allow release" (team.mjs checks before it starts).
 // The account for git and gh comes from `gh auth token --user <name>` for each command (GH_TOKEN); the global gh login is never switched.
 import { spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 
@@ -36,8 +36,9 @@ export const notesOf = (text, version) => { const m = new RegExp('^## ' + versio
 // against every denylist line, and every commit's author and committer email must be a listed author. Missing files: refused, with how to make them.
 // A refusal names the denylist LINE NUMBER and where it matched, never the matched text (this output ends up in logs).
 const dataDirOf = (opts = {}) => opts.dataDir || join(process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app'), 'chatdeck-data')
-export function loadGuard(dataDir) {
-  const deny = join(dataDir, 'release-denylist.txt'), cfg = join(dataDir, 'config.json')
+// The denylist alone (T211 item 9: the commit check needs no release_authors). { patterns } or { error }.
+export function loadDenylist(dataDir) {
+  const deny = join(dataDir, 'release-denylist.txt')
   if (!existsSync(deny)) return { error: 'no release denylist: create ' + deny + ' with one case-insensitive regular expression per line (client or person names that must never reach the public repository). The file stays outside the repository on purpose.' }
   const patterns = []
   const lines = readFileSync(deny, 'utf8').split('\n')
@@ -46,6 +47,12 @@ export function loadGuard(dataDir) {
     try { patterns.push({ line: i + 1, re: new RegExp(l, 'i') }) } catch { return { error: deny + ' line ' + (i + 1) + ' is not a valid regular expression' } }
   }
   if (!patterns.length) return { error: deny + ' has no patterns: an empty denylist guards nothing. Add one regular expression per line.' }
+  return { patterns }
+}
+export function loadGuard(dataDir) {
+  const cfg = join(dataDir, 'config.json')
+  const dl = loadDenylist(dataDir); if (dl.error) return dl
+  const patterns = dl.patterns
   let authors = null
   try { const c = JSON.parse(readFileSync(cfg, 'utf8')); if (Array.isArray(c.release_authors) && c.release_authors.length) authors = c.release_authors.map((x) => String(x).trim().toLowerCase()).filter(Boolean) } catch {}
   if (!authors || !authors.length) return { error: 'no allowed release authors: add "release_authors": ["you@example.com"] to ' + cfg + ' (the emails the release commits may be authored and committed with)' }
@@ -170,4 +177,26 @@ export function releaseText(version, r) {
   if (r.note) L.push(r.note)
   if (r.stopped) L.push(r.stopped)
   return L.join('\n')
+}
+
+// T211 item 9: the release denylist checked at commit time, in Chatdeck's own (public) repository. git(...) runs git in the repository;
+// text is the whole command (it holds the message); all: git commit -a (tracked changes against HEAD, not just the index).
+// Returns the places that match (never the words), or [].
+export function commitDenyHits(git, patterns, { text = '', all = false, messageFiles = [] } = {}) {
+  const hits = []
+  const scan = (where, t) => { for (const p of patterns) if (p.re.test(t)) hits.push('denylist line ' + p.line + ' matches in ' + where) }
+  scan('the commit command (its message)', text)
+  // T217: git commit -F <file>: the message file's text (a file over 1 MB is not read; a missing one is git's error to give)
+  let nm = 0
+  for (const f of messageFiles) { nm++; try { if (statSync(f).size <= 1048576) scan('message file number ' + nm + ' (git commit -F)', readFileSync(f, 'utf8')) } catch {} }
+  const diff = git('diff', '--no-color', '-U0', ...(all ? ['HEAD'] : ['--cached']))
+  if (diff.code === 0) {
+    let nfile = 0
+    for (const l of diff.out.split('\n')) {
+      if (l.startsWith('+++ ')) { nfile++; scan('a file name (file number ' + nfile + ' of git diff ' + (all ? 'HEAD' : '--cached') + ' --stat)', l.slice(6)) }
+      else if (l.startsWith('--- ')) continue
+      else if (l.startsWith('+')) scan('an added line in file number ' + nfile + ' of git diff ' + (all ? 'HEAD' : '--cached') + ' --stat', l.slice(1))
+    }
+  }
+  return [...new Set(hits)]
 }

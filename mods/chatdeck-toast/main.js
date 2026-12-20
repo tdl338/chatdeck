@@ -4,7 +4,7 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { props, closeOverlay, run, theme, agents, hc, checking, setShared, exec, appHome } from "herdr";
-import { rawDialog, parseDialog } from "./dialog.mjs"; // a copy of chatdeck/bin/dialog.mjs (a mod cannot import from another): what the terminal shows, when the prompt below can't be read
+import { rawDialog, looksLikeDialog, parseDialog } from "./dialog.mjs"; // a copy of chatdeck/bin/dialog.mjs (a mod cannot import from another): what the terminal shows, when the prompt below can't be read
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 
@@ -28,7 +28,7 @@ export default class ChatdeckToast extends View {
       if (!this.dialog) {
         this.dialog = rawDialog(text); // never just the title: show the terminal's own text
         // and note it for fixing (the log is chatdeck-data/logs/unhandled.jsonl, read with "team unhandled")
-        try { exec("node", [appHome().replace(/\\/g, "/") + "/mods/chatdeck/bin/team.mjs", "unhandled", "add", "toast-dialog-unreadable", this.dialog ? String(this.dialog.question).slice(0, 120) : "(empty screen)", JSON.stringify({ lines: text.split("\n").length })]).catch(() => {}); } catch {}
+        try { if (looksLikeDialog(text)) exec("node", [appHome().replace(/\\/g, "/") + "/mods/chatdeck/bin/team.mjs", "unhandled", "add", "toast-dialog-unreadable", this.dialog ? String(this.dialog.question).slice(0, 120) : "(empty screen)", JSON.stringify({ lines: text.split("\n").length })]).catch(() => {}); } catch {}
       }
       cx.notify();
     });

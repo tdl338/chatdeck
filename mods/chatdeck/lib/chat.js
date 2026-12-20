@@ -4,15 +4,20 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, TextareaState, Textarea, ScrollHandle, TextView } from "gpui-base";
 import { theme, props, agents, spaces, terminals, hc, run, checking, pickFiles, window, notify, settings, closeOverlay, watchFolder } from "herdr";
 import { loadCmds, cmdMenu, cmdRows, cmdModalView } from "./cmds.js";
+import { artifactsFold, readArtifacts, readTeamArtifacts } from "./artifacts.js";
 import { filterCmds, merge as mergeCmds } from "../bin/commands.mjs";
 import { useCx, sendMessage, sendingOf, clearSending, inTranscript, lastSentOf, overlaps, isPast, pastOf, resumePast, parseSuggestion, parseActivity, parseRelay } from "./common.js";
-import { S, setS, patchS, currentAddress, convos, isCoord, viewOf, transcriptPath, transcript, bridge, verdicts, send, keysTo, interrupt, screen, parseDialog, rawDialog, recordDialogMiss, noteStatus, answerDialog, noteDialog, resolvedElsewhere, setView, openConvo,
+import { S, setS, patchS, currentAddress, convos, isCoord, viewOf, transcriptPath, transcript, bridge, verdicts, send, keysTo, interrupt, screen, parseDialog, rawDialog, looksLikeDialog, recordDialogMiss, noteStatus, answerDialog, noteDialog, resolvedElsewhere, setView, openConvo,
   statusColor, statusWord, btn, iconBtn, ICON, effortName, mono, hhmm, isClaudeTerm, nameOf, digestFloats, dot, onScreen } from "./common.js";
 
 // Markdown drops anything shaped like an HTML tag, so placeholders such as "<answer>" or "<title>" in agents' and team
 // messages vanished ("team send reviewer \"\" --re R4"). Escape "<" outside code (fenced blocks, inline code spans),
 // where it already shows as written.
-const keepAngles = (md) => String(md ?? "").replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`|</g, (m) => (m === "<" ? "\\<" : m));
+// Bare web addresses become Markdown links so they can be clicked (trailing punctuation stays outside the link).
+const URL_RE = /https?:\/\/[^\s<>()\[\]`]+/g;
+const asLink = (u) => { const m = u.match(/[.,;:!?'"*_]+$/); const tail = m ? m[0] : ""; const url = tail ? u.slice(0, -tail.length) : u; return url ? "[" + url.replace(/[\\\[\]]/g, "\\$&") + "](" + url + ")" + tail : u; };
+const keepAngles = (md) => String(md ?? "").replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\)|<https?:\/\/[^\s>]+>|https?:\/\/[^\s<>()\[\]`]+|</g,
+  (m) => (m === "<" ? "\\<" : /^https?:/.test(m) ? asLink(m) : m));
 
 // Herdr stops a render that runs longer than about 50 ms and shows "This view could not be rendered". Long team
 // chats parsed and escaped every message on every frame, so text work is kept by its text (a reload of the log
@@ -28,7 +33,15 @@ const cached = (kind, text, f) => {
 };
 
 // Your own words as Markdown with every formatting character escaped: shown exactly as typed, each line break kept.
-const plainMd = (text) => String(text ?? "").replace(/\r\n?/g, "\n").replace(/([\\`*_{}\[\]()#+\-.!|<>~&])/g, "\\$1").replace(/([^\n])\n(?!\n)/g, "$1  \n");
+const escMd = (t) => t.replace(/([\\`*_{}\[\]()#+\-.!|<>~&])/g, "\\$1");
+const plainMd = (text) => String(text ?? "").replace(/\r\n?/g, "\n").split(/(https?:\/\/[^\s<>()\[\]`]+)/).map((p, i) => {
+  if (i % 2 === 0) return escMd(p);
+  const m = p.match(/[.,;:!?'"*_]+$/); const tail = m ? m[0] : ""; const url = tail ? p.slice(0, -tail.length) : p;
+  return url ? "[" + escMd(url) + "](" + url + ")" + escMd(tail) : escMd(p);
+}).join("").replace(/([^\n])\n(?!\n)/g, "$1  \n");
+
+// Links open in the system browser. open_url takes only absolute http(s) addresses, so anything else is ignored.
+const openLink = (url, cx) => { if (/^https?:\/\/[^\s]+$/i.test(String(url))) cx.open_url(String(url)); };
 
 const SLASH = [
   ["/rewind", "Pick a point in this chat to go back to"], ["/compact", "Summarize the chat to free up context"], ["/model", "Switch the model for this conversation"],
@@ -196,7 +209,7 @@ export class Chat extends View {
         const text = await screen(addr);
         let d = parseDialog(text);
         // A prompt the parser can't read still shows the terminal's text (never just "waiting for you"), and is saved once for fixing the parser.
-        if (!d) { d = rawDialog(text); const k = addr + ":" + (d ? d.question : ""); if (d && this.missKey !== k) { this.missKey = k; recordDialogMiss(addr, text, d.question); } }
+        if (!d) { d = rawDialog(text); const k = addr + ":" + (d ? d.question : ""); if (d && looksLikeDialog(text) && this.missKey !== k) { this.missKey = k; recordDialogMiss(addr, text, d.question); } }
         this.readingScreen = false;
         noteDialog(addr, d);
         if (addr === this.addr && JSON.stringify(d) !== JSON.stringify(this.dialog)) { this.dialog = d; cx.notify(); }
@@ -220,6 +233,14 @@ export class Chat extends View {
         this.path = path;
         if (path && !this.float) this.watchLog(cx, path);
         if (d?.session) this.verdicts = await verdicts(d.session);
+        // T189 (A35): what this session published, in the fold on top of the chat (in Coordination the team's list is drawn there instead).
+        if (!this.p.addr && !this.float && path && (this.arts?.addr !== addr || this.arts.upd !== d?.updated)) {
+          // A team's lead shows the team's list here too (where the person talks to it in full screen); any other session its own.
+          const lb = terminals().find((x) => x.address === addr)?.labels || {};
+          const team = lb.role === "lead" && lb.team ? lb.team : null;
+          const a = team ? await readTeamArtifacts(team, cx) : await readArtifacts([{ path }], cx);
+          if (addr === this.addr && a) this.arts = { addr, upd: d?.updated, items: a, team: Boolean(team), more: this.arts?.addr === addr ? this.arts.more : false };
+        }
         if (d && d.compactions != null && S("compactions", {})[addr] !== d.compactions) patchS("compactions", addr, d.compactions);
         if (grew && this.stick) this.toBottom = Math.max(this.toBottom, 2);
         // Seen: the latest item, while the chat is on screen in an active window.
@@ -447,7 +468,7 @@ export class Chat extends View {
     if (!open || !it.summary) return row;
     return v_flex().w_full().min_w(0).gap(8).child(row)
       .child(div().id("cmps-" + id).w_full().min_w(0).max_h(420).overflow_y_scroll().rounded(10).border(1).border_color(t.border).bg(t.surface).py(12).px(16)
-        .text_size(12.5).line_height(1.55).text_color(t.muted).child(TextView.markdown("cmpm-" + id, cached("ka", it.summary, keepAngles)).selectable(true)));
+        .text_size(12.5).line_height(1.55).text_color(t.muted).child(TextView.markdown("cmpm-" + id, cached("ka", it.summary, keepAngles)).selectable(true).on_link_click(openLink)));
   }
 
   toolLine(t, it) {
@@ -485,14 +506,14 @@ export class Chat extends View {
           .when(Boolean(s.re), (e) => e.child(tag("answers " + s.re, t.done)))
           .child(div().flex_1())
           .child(div().flex_none().font_family(mono).text_size(11).text_color(t.dim).child(it.ts ? hhmm(it.ts) : "")))
-        .child(div().px(14).py(10).min_w(0).text_size(13.5).line_height(1.55).text_color(t.foreground).child(TextView.markdown("rcm-" + it.id + "-" + i, cached("ka", s.body, keepAngles)).selectable(true)))
+        .child(div().px(14).py(10).min_w(0).text_size(13.5).line_height(1.55).text_color(t.foreground).child(TextView.markdown("rcm-" + it.id + "-" + i, cached("ka", s.body, keepAngles)).selectable(true).on_link_click(openLink)))
         .when(Boolean(s.note), (e) => e.child(div().px(14).pb(10).text_size(12).italic().text_color(t.dim).child(s.note)));
     }));
   }
 
   // Your own words, shown exactly as typed (no Markdown) but selectable like the agent's replies.
   plainText(id, text) {
-    return TextView.markdown(id, cached("plain", text, plainMd)).selectable(true);
+    return TextView.markdown(id, cached("plain", text, plainMd)).selectable(true).on_link_click(openLink);
   }
 
   // A message relayed by Herdr or a teammate arrives wrapped: who sent it, and the words inside.
@@ -720,11 +741,11 @@ export class Chat extends View {
           .when(showLive, (e) => e.child(div().flex_1().w(0).min_w(0).truncate().text_size(12.5).text_color(t.dim).child("· " + [lastTool.verb, lastTool.what].filter(Boolean).join(" "))))
           .when(!showLive, (e) => e.child(div().flex_1()))
           .child(div().flex_none().text_size(12).text_color(t.dim).child(narrow ? "Show" : "Show steps")));
-        if (lastText) body.push(div().w_full().max_w(720).min_w(0).overflow_hidden().text_size(14).line_height(1.6).text_color(t.foreground).child(TextView.markdown("md-" + lastText.id + turn.id, cached("ka", lastText.text, keepAngles)).selectable(true)));
+        if (lastText) body.push(div().w_full().max_w(720).min_w(0).overflow_hidden().text_size(14).line_height(1.6).text_color(t.foreground).child(TextView.markdown("md-" + lastText.id + turn.id, cached("ka", lastText.text, keepAngles)).selectable(true).on_link_click(openLink)));
       } else {
         if (s.count > 1 && this.openTurns.has(turn.id)) body.push(h_flex().id("hide-" + turn.id).gap(6).items_center().cursor_pointer().text_size(12).text_color(t.dim).on_click((_e, cx) => { this.openTurns.delete(turn.id); cx.notify(); }).child(svg(ICON("chevron-down")).size(12)).child("Hide steps"));
         turn.items.forEach((it, ii) => {
-          if (it.k === "text") body.push(div().w_full().max_w(720).min_w(0).overflow_hidden().text_size(14).line_height(1.6).text_color(t.foreground).child(TextView.markdown("md-" + turn.id + "-" + ii, cached("ka", it.text, keepAngles)).selectable(true)));
+          if (it.k === "text") body.push(div().w_full().max_w(720).min_w(0).overflow_hidden().text_size(14).line_height(1.6).text_color(t.foreground).child(TextView.markdown("md-" + turn.id + "-" + ii, cached("ka", it.text, keepAngles)).selectable(true).on_link_click(openLink)));
           else if (it.k === "tool") body.push(this.toolLine(t, it));
           else if (it.k === "checkpoint") body.push(h_flex().gap(10).items_center().text_size(11.5).text_color(t.dim)
             .child(div().flex_1().h(1).bg(t.border)).child(svg(ICON("rewind")).size(12)).child("Checkpoint" + (it.ts ? " · " + hhmm(it.ts) : ""))
@@ -770,8 +791,10 @@ export class Chat extends View {
     if (this.toBottom > 0 && rows.length && !turns.length) { this.scroll.scroll_to_item(0); this.toBottom = 0; }
     if (this.toBottom > 0 && rows.length) { this.scroll.scroll_to_item(rows.length); this.toBottom--; }
     const dg = this.digestCard(t);
+    const fold = this.arts?.addr === addr ? artifactsFold(t, "arts", this.arts.items, this.arts, { withWho: this.arts.team }) : null;
     return v_flex().id("chat").size_full().relative().bg(t.surface).rounded(12).border(1).border_color(t.border).overflow_hidden()
       .on_size_change((s, cx) => { const z = Number(settings().zoom) || 1; const w = Math.round(s.width / z); if (Math.abs(w - (this.w ?? 0)) > 2) { this.w = w; if (this.stick) this.toBottom = Math.max(this.toBottom, 3); cx.notify(); } })
+      .when(Boolean(fold), (e) => e.child(div().flex_none().w_full().max_w(760).self_center().px(pad).pt(10).child(fold)))
       .child(v_flex().id("chat-scroll").flex_1().min_h(0).w_full().overflow_y_scroll().track_scroll(this.scroll).pt(24).pb(8).gap(14)
         .on_scroll_wheel(() => { this.wheelAt = Date.now(); })
         .children(rows)

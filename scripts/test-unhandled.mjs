@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Tests for the unhandled-things log (mods/chatdeck/bin/unhandled.mjs), against a throwaway app home.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, statSync, writeFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'

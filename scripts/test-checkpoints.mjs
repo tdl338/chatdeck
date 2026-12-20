@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // B1: plan and checkpoints: storage, the CLI, task show, and the watchdog reminder (15 minutes or a commit since the last checkpoint).
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'

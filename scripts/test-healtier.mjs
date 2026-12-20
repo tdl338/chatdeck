@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Tests for self-heal risk tiers (bin/healtier.mjs): fixture branches for each class, the local-only auto-merge, and the tier_install switch.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync } from 'node:fs'
 import { join, dirname } from 'node:path'

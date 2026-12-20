@@ -6,6 +6,7 @@
 // says "Set model to …", a team member's chatdeck.model label is updated, so Coordination shows the new
 // model and "team resume" starts it with that model. Claude Code also saves the choice as the default for new
 // sessions; the popup switches only this conversation, so the default is put back as it was.
+import { hcSpawn } from './hcguard.mjs'
 import { readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -47,7 +48,7 @@ function restoreDefault() {
 // Sent as from no terminal, like the popup's own sends: from inside one (this runs in an hc terminal) hc wraps
 // the text in an <hc from=…> tag, and Claude Code would take "/model" as a chat message, not a command.
 const env = { ...process.env }; delete env.HC_TERMINAL_ID
-const sent = spawnSync('hc', ['send', addr, '/model ' + alias], { encoding: 'utf8', env })
+const sent = hcSpawn(['send', addr, '/model ' + alias], { env })
 if (sent.status !== 0) { console.error('could not send /model: ' + String(sent.stderr || sent.stdout).trim()); process.exit(1) }
 
 // A busy agent can take a long turn before it reads /model; give up after 30 minutes.

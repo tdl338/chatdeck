@@ -1,10 +1,12 @@
 // Shared by team.mjs and watchdog.mjs: a team's files (task board, questions for the person, held
 // commands, FYIs), the usage limits, and the permission rules proposed from what members ran.
+import { hcSpawn } from './hcguard.mjs'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, renameSync, existsSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, renameSync, existsSync, realpathSync, rmSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { appendLogLine, archiveLog as archiveLogIn, readLogSince } from './logarchive.mjs'
+import { asShaped } from './qshape.mjs'
 
 export const HOME = process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app')
 export const ROOT = join(HOME, 'chatdeck-data', 'teams')
@@ -19,15 +21,27 @@ export function codeStamp(files) {
   const stamp = files.map((f) => { try { const s = statSync(new URL(f, import.meta.url)); at = Math.max(at, s.mtimeMs); return s.size + '@' + Math.round(s.mtimeMs) } catch { return '-' } }).join(' ')
   return { stamp, at }
 }
-export const watchdogCode = () => codeStamp(['watchdog.mjs', 'teamkit.mjs', 'logarchive.mjs', 'wakes.mjs'])
+export const watchdogCode = () => codeStamp(['watchdog.mjs', 'teamkit.mjs', 'logarchive.mjs', 'wakes.mjs', 'compactrules.mjs', 'prices.mjs', 'relay.mjs'])
 // Everything the helper (helper.mjs) loads: when any of it changes, the helper starts again on the new code.
-export const HELPER_FILES = ['helper.mjs', 'helperjobs.mjs', 'helperworker.mjs', 'helperhooks.mjs', 'teamkit.mjs', 'logarchive.mjs', 'transcript.mjs', 'unhandled.mjs', 'history.mjs', 'running.mjs', 'taskgate.mjs', 'gaterules.mjs', 'statusline.mjs', 'provdb.mjs', 'provcapture.mjs', 'provsym.mjs', 'provworker.mjs', 'provwhy.mjs', 'provlink.mjs']
+export const HELPER_FILES = ['helper.mjs', 'helperjobs.mjs', 'helperworker.mjs', 'helperhooks.mjs', 'tokens.mjs', 'prices.mjs', 'teamkit.mjs', 'logarchive.mjs', 'transcript.mjs', 'unhandled.mjs', 'history.mjs', 'running.mjs', 'taskgate.mjs', 'gaterules.mjs', 'artifactcheck.mjs', 'statusline.mjs', 'provdb.mjs', 'provcapture.mjs', 'provsym.mjs', 'provworker.mjs', 'provwhy.mjs', 'provlink.mjs']
 export const helperCode = () => codeStamp(HELPER_FILES)
 
+// A call that does not answer in HC_TIMEOUT_MS is killed and counts as failed: a stuck hc must not freeze the watchdog
+// (T148: a watchdog blocked in one hc call stops beating, and nothing replaces a live terminal that only looks idle).
+export const HC_TIMEOUT_MS = 30000
 export function hc(args) {
-  const r = spawnSync('hc', args, { encoding: 'utf8' })
+  const r = hcSpawn(args, { timeout: HC_TIMEOUT_MS, killSignal: 'SIGKILL' })
   return { code: r.status ?? 1, stdout: r.stdout || '', stderr: r.stderr || '' }
 }
+// Is this terminal (a row of hc ls) one of this Herdr home's own? Chatdeck starts its watchdog, helper and tools with
+// --cwd <home>, and hc ls is shared by every home: a self-test or another install with a different HERDR_APP_HOME must
+// never find, kill or replace this home's terminal just because the name is the same (T148: that is how a test run killed
+// the real watchdog). No cwd in the row: older Herdr, taken as ours.
+const realOf = (p) => { try { return realpathSync(p) } catch { return resolve(String(p)) } }
+export const ownedHere = (t, home = HOME) => !t || !t.cwd || realOf(t.cwd) === realOf(home)
+// The shared watchdog beats every 20 s into watch.json. Older than this, with a live terminal, it is stuck or gone.
+export const BEAT_STALE_MS = Number(process.env.CHATDECK_BEAT_STALE_MS) || 120000
+export const beatAge = (S, at = Date.now()) => { const b = S && S.beat ? Date.parse(S.beat) : NaN; return Number.isFinite(b) ? at - b : Infinity }
 export const hcJson = (args) => { const r = hc([...args, '--json']); try { return JSON.parse(r.stdout) } catch { return null } }
 export const labelsOf = (t) => (t && (t.labels || (t.terminal && t.terminal.labels))) || {}
 
@@ -96,11 +110,13 @@ export function takeHeldReports(id) { const all = heldReportsOf(id); if (all.len
 // What makes a report urgent: a question, a blocker, an error, or something the lead must decide or hand out.
 export const URGENT_REPORT = /\?|\b(blocked|stuck|can'?t|cannot|unable|needs? (a |an |your |the )?(task|decision|answer|input|help|review|you)|decide|urgent|error|fail(ed|ing|s)?|broken|conflict|wrong)\b/i
 export const isRoutineReport = (text) => !URGENT_REPORT.test(String(text || ''))
+// A routine report waits this long while other members are still working; blocked, failed, question and person-relayed ones never wait. (T179 kept 5 minutes: item 2 batches more, it must not hold less.)
 export const REPORT_HOLD_MS = (Number(process.env.CHATDECK_REPORT_HOLD_MIN) || 5) * 60000
 
 // ---- Questions only the person can answer, collected by the lead ------------------------------
 export const questionsOf = (id) => readJson(teamFile(id, 'questions.json'), [])
-export function addQuestion(id, q) { const all = questionsOf(id); const n = all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1; const rec = { id: 'Q' + n, status: 'open', at: now(), ...q }; all.push(rec); writeJson(teamFile(id, 'questions.json'), all); return rec }
+// T226: every question is stored as a card or checklist; a writer that gives no style gets one here (first sentence = headline, rest under details).
+export function addQuestion(id, q) { const all = questionsOf(id); const n = all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1; const { converted, ...shaped } = asShaped(q); const rec = { id: 'Q' + n, status: 'open', at: now(), ...shaped }; all.push(rec); writeJson(teamFile(id, 'questions.json'), all); return rec }
 export function updateQuestion(id, qid, patch) { const all = questionsOf(id); const i = all.findIndex((x) => x.id.toLowerCase() === String(qid).toLowerCase()); if (i < 0) return null; all[i] = { ...all[i], ...patch }; writeJson(teamFile(id, 'questions.json'), all); return all[i] }
 /** Reversible questions whose deadline passed unanswered take their default: marked 'defaulted' with the default as the answer. Returns them. Irreversible ones stay open (see overdueQuestions). */
 export function sweepQuestions(id, t = Date.now()) {
@@ -111,6 +127,25 @@ export function sweepQuestions(id, t = Date.now()) {
   }
   return done
 }
+/** T105: the person's answers are recorded at once but reach the lead in ONE message, after no new answer came for the debounce (heal setting answer_debounce, seconds). A queued answer is 'answered' (not open), so the deadline default never fires for it. */
+export const ANSWER_DEBOUNCE_S = 30
+export const pendingAnswers = (id) => questionsOf(id).filter((q) => q.status === 'answered' && q.delivered === false)
+/** T190: the askers (askerOf names) that still have a question open. Their next answer may follow, so their queued ones keep the debounce; an asker not in this set has nothing left to wait for. */
+export const askersWithOpen = (id) => new Set(questionsOf(id).filter((q) => q.status === 'open').map(askerOf))
+/** Who a question's answer goes to (T108): the member that asked it, else the lead. */
+export const askerOf = (q) => (q.from && q.from !== 'lead' && q.from !== 'you' ? String(q.from) : 'lead')
+/** Queued answers that are due, per asker: { asker: [q...] }. Each asker's debounce runs on its own newest answer, so one member's answers do not wait for another's. */
+export function answerGroups(id, t = Date.now(), debounceMs = ANSWER_DEBOUNCE_S * 1000) {
+  const by = {}
+  for (const q of pendingAnswers(id)) (by[askerOf(q)] ||= []).push(q)
+  const due = {}, open = askersWithOpen(id)
+  for (const [who, list] of Object.entries(by)) if (!open.has(who) || t - Math.max(...list.map((q) => Date.parse(q.answeredAt) || 0)) >= debounceMs) due[who] = list
+  return due
+}
+/** All queued answers that are due (the groups of answerGroups, flattened). */
+export const answersDue = (id, t = Date.now(), debounceMs = ANSWER_DEBOUNCE_S * 1000) => Object.values(answerGroups(id, t, debounceMs)).flat()
+export const answerBatchText = (list, toAsker = false) => list.length === 1 ? 'Answer to ' + answerLine(list[0], toAsker) : list.length + ' answers from the person:\n' + list.map((q) => '- ' + answerLine(q, toAsker)).join('\n')
+const answerLine = (q, toAsker = false) => q.id + ' ("' + String(q.q).slice(0, 160) + '")' + (!toAsker && q.from && q.from !== 'lead' ? ', asked by ' + q.from : '') + ': ' + q.answer
 /** Defaulted questions the lead has not been told about yet (told is set once the message went out), so a failed send is tried again. */
 export const untoldDefaults = (id) => questionsOf(id).filter((q) => q.status === 'defaulted' && q.told === false)
 export const overdueQuestions = (id, t = Date.now()) => questionsOf(id).filter((q) => q.status === 'open' && q.deadline && Date.parse(q.deadline) <= t && q.reversible !== true)
@@ -134,6 +169,17 @@ export const NUDGE_CAP = 60 * 60000
 export const boardSig = (tasks) => { const c = { todo: 0, doing: 0, review: 0, blocked: 0, done: 0 }; for (const x of tasks || []) if (x.status in c) c[x.status]++; return Object.values(c).join('/') }
 /** The log line for an idle nudge, or null: one per idle state (n 1, the board changed since the last nudge); a back-off repeat of the same state is sent but not logged. */
 export const idleNudgeLogText = (n) => (n > 1 ? null : 'team idle: nudged the lead')
+/** R7 roster truth: what is pending while every member shows done or idle. Only work that has a name on it counts: todo/doing/review tasks with an owner, open requests (team send --expect) and answers queued for the lead.
+ *  Returns { items: [text], sig } (sig changes when the pending set changes, so the lead is told once per state), or null when nothing is pending. */
+export function pendingWork({ tasks = [], requests = [], answers = [] }, at = Date.now()) {
+  // a task locked by --not-before (task.not_before in the future) is not pending yet
+  const owned = tasks.filter((x) => ['todo', 'doing', 'review'].includes(x.status) && x.owner && !isLocked(x, at))
+  const reqs = requests.filter((r) => r.status === 'open')
+  const items = [...owned.map((x) => x.id + ' ' + String(x.title || '').slice(0, 50) + ' [' + x.owner + '] (' + x.status + ')'), ...reqs.map((r) => 'request ' + r.id + ' from ' + r.from + ' to ' + r.to + ' unanswered'), ...answers.map((q) => 'answer to ' + q.id + ' not delivered yet')]
+  return items.length ? { items, sig: items.join('|'), extras: items.slice(owned.length) } : null
+}
+/** The part of the pending list the idle nudge does not already list as tasks: open requests and undelivered answers, as one line (or ''). */
+export const pendingExtras = (p) => (p && p.extras.length ? p.extras.slice(0, 6).join('; ') + (p.extras.length > 6 ? '; and ' + (p.extras.length - 6) + ' more' : '') : '')
 export function idleNudgeDue({ t, idleSince, idle, last, sig, open, digestAt, changedAt }) {
   if (idleSince == null || t - idleSince < idle) return { due: false, why: 'not idle long enough' }
   const same = Boolean(last && last.sig === sig)
@@ -184,6 +230,7 @@ export function archiveDone(id, { olderMs = 0, t = Date.now(), dry = false } = {
     if (x.status !== 'done') continue
     if (t - doneTime(x) < olderMs) { kept.push({ id: x.id, why: 'finished less than ' + Math.round(olderMs / 3600e3) + ' hours ago' }); continue }
     if (wanted.has(String(x.id).toUpperCase())) { kept.push({ id: x.id, why: 'an open task comes after it' }); continue }
+    if (x.parent && open.some((o) => o.id === x.parent || o.id === x.root)) { kept.push({ id: x.id, why: 'its parent ' + x.parent + ' is still open' }); continue } // T220: the parent's done record attaches it
     move.push(x)
   }
   if (dry || !move.length) return { archived: move.map((x) => x.id), kept, dry }
@@ -209,6 +256,12 @@ export function addTask(id, t, by) {
   if (t.context && t.context.length) extra.context = t.context
   if (t.spec) extra.spec = t.spec
   if (t.request) extra.request = t.request
+  if (t.not_before) extra.not_before = t.not_before
+  if (t.read_only) extra.read_only = t.read_only
+  if (t.no_install) extra.no_install = true
+  if (t.fixes) extra.fixes = t.fixes
+  // T220: a subtask (child) row: its parent, the top task, who split it, and the plan step it came from. A child never installs (core 6).
+  if (t.parent) { extra.parent = String(t.parent).toUpperCase(); extra.root = String(t.root || t.parent).toUpperCase(); if (t.split_by) extra.split_by = t.split_by; if (t.step) extra.step = t.step; extra.no_install = true; if (t.base_branch) extra.base_branch = t.base_branch }
   const rec = { id: tid, title: cut, notes: t.notes || '', status: 'todo', owner: t.owner || null, after: t.after || null, ...extra, by, created: now(), updated: now(), history: [{ t: now(), by, what: 'added' + (t.owner ? ' for ' + t.owner : '') }] }
   b.tasks.push(rec); saveBoard(id, b); return rec
 }
@@ -229,9 +282,13 @@ export function orderTasks(id, ids, by) {
   want.forEach((x, i) => { const t = b.tasks.find((y) => y.id === x); t.rank = i + 1; t.history = [...(t.history || []), { t: now(), by, what: 'ordered ' + (i + 1) + ' of ' + want.length }].slice(-30) })
   saveBoard(id, b); return { order: [...b.tasks].sort(byRank).filter((t) => t.status !== 'done').map((t) => t.id) }
 }
-export function nextTaskFor(id, name) {
+/** T126: a task with a not_before time (ISO) is locked until then: next/take/start skip it (like an unfinished --after) and nobody is nagged about it. */
+export const isLocked = (t, at = Date.now()) => Boolean(t && t.not_before && Date.parse(t.not_before) > at)
+/** Todo tasks whose unlock time has come and whose owner (or the lead, when unowned) has not been told yet. */
+export const unlockedUntold = (id, at = Date.now()) => boardOf(id).tasks.filter((t) => t.status === 'todo' && t.not_before && Date.parse(t.not_before) <= at && !t.unlock_told)
+export function nextTaskFor(id, name, at = Date.now()) {
   const b = boardOf(id); const done = doneIdsOf(id, b.tasks)
-  const ready = b.tasks.filter((t) => t.status === 'todo' && (!t.after || done.has(t.after))).sort(byRank)
+  const ready = b.tasks.filter((t) => t.status === 'todo' && (!t.after || done.has(t.after)) && !isLocked(t, at)).sort(byRank)
   return ready.find((t) => t.owner === name) || ready.find((t) => !t.owner) || null
 }
 
@@ -301,8 +358,13 @@ export function proposeRules(info, transcriptPaths) {
 // ---- Structured task fields (A1) ---------------------------------------------------------------
 // The CLI's flags as task fields. Only the flags given are returned, so an edit changes just those.
 // done_when is "a|b|c" (an item may be a command); context is what contextFiles returns, stored as {path, lines}.
-export function taskFieldsFrom({ brief, doneWhen, spec, request, context } = {}) {
+export function taskFieldsFrom({ brief, doneWhen, spec, request, context, notBefore, readOnly, output, noInstall, fixes } = {}) {
   const f = {}
+  // T211 items 5 and 6: a read-only task (the gate refuses edits outside its one output file and git changes); a task that must not install.
+  if (readOnly) f.read_only = { output: output ? String(output) : null }
+  if (noInstall) f.no_install = true
+  if (fixes) f.fixes = String(fixes).toUpperCase() // T210: this task redoes or fixes an earlier one; stats counts it as rework of that task
+  if (notBefore !== undefined) f.not_before = notBefore
   if (brief !== undefined) f.brief = String(brief)
   if (doneWhen !== undefined) f.done_when = String(doneWhen).split('|').map((x) => x.trim()).filter(Boolean)
   if (spec !== undefined) f.spec = String(spec)
@@ -311,13 +373,19 @@ export function taskFieldsFrom({ brief, doneWhen, spec, request, context } = {})
   return f
 }
 // A task as text for people and agents (team task show): every field that is set, then the last history entries.
-export function taskText(t) {
-  const L = [t.id + '  ' + t.title + '  [' + t.status + ']' + (t.owner ? '  owner ' + t.owner : '') + (t.after ? '  after ' + t.after : '') + (t.request ? '  request ' + t.request : '')]
+export function taskText(t, tasks = null) {
+  const L = [t.id + '  ' + t.title + '  [' + t.status + ']' + (t.owner ? '  owner ' + t.owner : '') + (t.after ? '  after ' + t.after : '') + (t.request ? '  request ' + t.request : '') + (t.fixes ? '  fixes ' + t.fixes : '')]
+  if (t.parent) L.push('Subtask of ' + t.parent + (t.root && t.root !== t.parent ? ' (top task ' + t.root + ')' : '') + (t.step ? ', plan step ' + t.step : '') + (t.split_by ? ', split by ' + t.split_by : '') + ': its result goes to ' + t.parent + "'s owner, who accepts it and merges its branch")
+  if (t.base_branch) L.push('Branch: for code, branch from ' + t.base_branch + ' (' + t.parent + "'s branch): git switch -c <branch> " + t.base_branch + '; never squash or rebase it')
   if (t.brief) L.push('Brief: ' + t.brief)
+  if (t.not_before) L.push((isLocked(t) ? 'Locked until ' : 'Unlocked at ') + t.not_before)
   if (t.done_when && t.done_when.length) L.push('Done when:', ...t.done_when.map((x) => '  [ ] ' + x))
   if (t.spec) L.push('Spec: ' + t.spec)
+  if (t.read_only) L.push('Read-only: change nothing' + (t.read_only.output ? ' except ' + t.read_only.output : '') + ' (the team\'s specs and scout folders and temp folders stay writable); the gate refuses other edits and git commit/switch/stash/reset')
+  if (t.no_install) L.push('No install: another task installs this work; team install-dev and team ship are refused while this task is in your Doing. Report the branch and commit')
   if (t.context && t.context.length) L.push('Context: ' + t.context.map((c) => c.path + (c.lines ? ':' + c.lines : '')).join(', '))
-  L.push(...planLines(t))
+  L.push(...planLines(t, 3, tasks))
+  { const ks = (tasks || []).filter((k) => k.parent === t.id); if (ks.length) L.push('Subtasks (' + ks.filter((k) => k.status === 'done').length + '/' + ks.length + ' accepted; team task tree ' + t.id + '):', ...ks.map((k) => '  ' + k.id + '  [' + k.status + '] ' + (k.owner || 'anyone free') + (k.step ? ' (step ' + k.step + ')' : '') + '  ' + k.title)) }
   if (t.notes) L.push('Notes:', t.notes)
   if (t.result) L.push('Result: ' + t.result)
   if (t.interrupted) L.push('Interrupted: ' + String(t.interrupted.at).slice(0, 16).replace('T', ' ') + ' (owner ' + (t.interrupted.owner || t.owner) + ' lost its conversation; team resume ' + (t.interrupted.owner || t.owner) + ')')
@@ -352,6 +420,29 @@ export function addAsk(id, text, by) {
   const all = asksOf(id); const n = all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1
   const rec = { id: 'A' + n, text: String(text).trim(), by, at: now(), status: 'open' }
   all.push(rec); writeJson(teamFile(id, 'asks.json'), all); return rec
+}
+// T192 (A38): a lead's send that carries a person's correction. The A id it carries: --re A<n>, else an A<n> the text names
+// that was recorded within the window (newest first), else, when the lead marked it --correction, any A<n> it names (or
+// 'marked'). null: not a correction. A working member is stopped for it (team send --queue opts out).
+export const CORRECTION_WINDOW_MS = 15 * 60 * 1000
+// T204: a member's first brief is not a correction: it was started (or resumed) less than FIRST_BRIEF_MS ago and has had no
+// message since. Only --correction (marked) interrupts it then.
+export const FIRST_BRIEF_MS = 5 * 60 * 1000
+export function isFirstBrief(log, member, now = Date.now(), windowMs = FIRST_BRIEF_MS) {
+  let startAt = null
+  for (const e of log || []) if ((e.kind === 'start' || e.kind === 'resume') && e.to === member && e.t) startAt = Date.parse(e.t)
+  if (startAt == null || now - startAt > windowMs) return false
+  return !(log || []).some((e) => e.kind === 'msg' && e.to === member && e.t && Date.parse(e.t) > startAt)
+}
+export function correctionOf({ text = '', reAsk = null, marked = false, asks = [], now = Date.now(), windowMs = CORRECTION_WINDOW_MS, firstBrief = false } = {}) {
+  if (firstBrief && !marked) return null
+  if (reAsk) return String(reAsk).toUpperCase()
+  const named = new Set((String(text).match(/\bA\d+\b/g) || []))
+  const fresh = asks.filter((a) => named.has(a.id) && now - Date.parse(a.at) >= -60000 && now - Date.parse(a.at) <= windowMs).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+  if (fresh.length) return fresh[0].id
+  if (!marked) return null
+  const known = asks.find((a) => named.has(a.id))
+  return known ? known.id : 'marked'
 }
 // Progress of one ask: its tasks by status, and by stage once a task has one (B6 adds stages).
 export function askProgress(id, askId) {
@@ -450,9 +541,12 @@ export function addCheckpoint(id, tid, cp) {
 export const lastCheckpoint = (t) => (t && t.progress && t.progress.length ? t.progress[t.progress.length - 1] : null)
 export const stepsDone = (t) => new Set((t.progress || []).map((p) => p.step).filter((n) => Number.isInteger(n)))
 /** Plan with ticks, and the last checkpoints (newest last), as lines. */
-export function planLines(t, last = 3) {
+// T220 (A's step promotion): with the board's tasks, a step promoted with team task split --step n points at its child, and is ticked once the child is accepted.
+export const stepLink = (k) => ' -> ' + k.id + ' ' + (k.owner || 'anyone free') + ' (' + (k.status === 'done' ? 'accepted' : k.status) + ')'
+export function planLines(t, last = 3, tasks = null) {
   const L = [], ticked = stepsDone(t)
-  if (t.plan && t.plan.length) L.push('Plan:', ...t.plan.map((x, i) => '  [' + (ticked.has(i + 1) ? 'x' : ' ') + '] ' + (i + 1) + '. ' + x))
+  const kidOf = (n) => (tasks || []).filter((k) => k.parent === t.id && k.step === n).pop()
+  if (t.plan && t.plan.length) L.push('Plan:', ...t.plan.map((x, i) => { const k = kidOf(i + 1); return '  [' + (ticked.has(i + 1) || (k && k.status === 'done') ? 'x' : ' ') + '] ' + (i + 1) + '. ' + x + (k ? stepLink(k) : '') }))
   const cps = (t.progress || []).slice(-last)
   if (cps.length) L.push('Checkpoints (newest last):', ...cps.map((p) => '  ' + String(p.at).slice(5, 16).replace('T', ' ') + '  ' + p.done + (p.step ? ' (step ' + p.step + ')' : '') + (p.commit ? '  @' + String(p.commit).slice(0, 9) + (p.dirty ? '+dirty' : '') : '') + (p.next ? '  -> next: ' + p.next : '')))
   return L
@@ -511,4 +605,49 @@ export function interruptedTasks(id, live) {
     out.push({ task: t, owner: t.owner })
   }
   return out
+}
+
+// ---- A33 item 3: the scope round. A team is "open" once the person answered a question (or one took its default), a spec exists, the board has
+// (or had) tasks, the person said to skip it (team kickoff --skip), or it is the system team. Until then the lead's gate refuses edits outside
+// its specs, MCP calls, team start and team task add (reads stay allowed).
+export function scopeOpen(id) {
+  const info = teamInfo(id)
+  if (!info || info.system || info.scopeSkipped) return true
+  if (questionsOf(id).some((q) => q.status === 'answered' || q.status === 'defaulted')) return true
+  try { if (readdirSync(specsDirOf(id)).some((n) => /^scope/i.test(n))) return true } catch {} // a scope spec (specs/scope*.md), not any notes the lead drafts
+  return boardOf(id).tasks.length > 0 || readArchive(id).length > 0
+}
+export const SCOPE_LOCKED_TEXT = 'this team has no answered scope round yet. Ask it first: team kickoff <kind> (investigate, audit, build, design, tickets; team kickoff --list shows the questions) and end your turn; it opens when the person answers (or a reversible question takes its default), or when a scope spec (specs/scope*.md) is written. The person said to skip it? team kickoff --skip "<their words>". Reads stay allowed.'
+
+// A self-test (team selftest) that dies before its cleanup runs (a kill, a crash: its checks run in one synchronous
+// stretch, so a signal cannot reach its cleanup) leaves its throwaway team, its live terminals and its temp folder
+// behind. This sweeps them: a team folder named selftest-<id> older than maxAgeMs gets its live terminals (named
+// selftest-<id>-…) killed, its temp folder (chatdeck-selftest-<id>) removed, and then the team folder itself.
+// Only a folder whose team.json marks it as a self-test (selftest: true, or the name 'Self-test' and the goal of
+// team selftest) is touched; a real team named 'Selftest …' is never swept. Returns what it swept (or would, with dry).
+export const SELFTEST_MAX_AGE_MS = 60 * 60000
+export function sweepSelftestLeaks({ root = ROOT, tmp = tmpdir(), t = Date.now(), maxAgeMs = SELFTEST_MAX_AGE_MS, dry = false,
+  live = () => (hcJson(['ls']) || {}).terminals || [], kill = (address) => hc(['kill', address]) } = {}) {
+  const swept = []
+  let names = []
+  try { names = readdirSync(root).filter((d) => /^selftest-[a-z0-9]+$/.test(d)) } catch { return swept }
+  for (const d of names) {
+    const dir = join(root, d)
+    // Only a team that says it is a self-test: a real team the person named 'Selftest …' has neither of these.
+    // Teams made before the marker (selftest: true) match by name and goal, the way team selftest made them.
+    const tj = readJson(join(dir, 'team.json'), null)
+    if (!tj || !(tj.selftest === true || (tj.name === 'Self-test' && tj.goal === 'check the team machinery'))) continue
+    const started = Date.parse(tj.started || '')
+    if (!Number.isFinite(started) || t - started < maxAgeMs) continue
+    const terminals = live().filter((x) => x.state === 'live' && typeof x.name === 'string' && x.name.startsWith(d + '-')).map((x) => x.address)
+    const temp = join(tmp, 'chatdeck-' + d)
+    const rec = { team: d, ageMin: Math.round((t - started) / 60000), terminals, temp: existsSync(temp) ? temp : null }
+    if (!dry) {
+      for (const a of terminals) kill(a)
+      rmSync(temp, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
+    }
+    swept.push(rec)
+  }
+  return swept
 }

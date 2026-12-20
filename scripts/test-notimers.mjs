@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Herdr's runtime has no setTimeout / setInterval (use cx.timer.after / cx.timer.every / cx.sleep); node has them, so other tests never notice.
 // Fails when a mod file that runs inside Herdr (lib/*.js, main) calls one. bin/*.mjs run under node and may use them.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'

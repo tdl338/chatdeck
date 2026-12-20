@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // B8: release and install-dev journal each step; run again after a stop and they continue after the last finished step.
 // Fake gh and git push (the injected `run`), a temp repository, a temp install; a process killed mid-install for the install-dev case.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, chmodSync, cpSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -82,7 +83,7 @@ await t('install-dev killed after the copy: run again, it continues at the check
   assert.equal(backups(), 1)
   const r2 = spawnSync('node', [script, repo, home], { encoding: 'utf8', env }); assert.equal(r2.status, 0, r2.stderr); const o = JSON.parse(r2.stdout)
   assert.equal(o.ok, true); assert.equal(o.resumed, true); assert.deepEqual(o.steps.filter((s) => /earlier run/.test(s.detail)).map((s) => s.step), ['tests', 'files', 'dry run', 'backup', 'copy'])
-  assert.equal(o.steps.at(-1).step, 'check'); assert.equal(backups(), 1, 'no second backup')
+  assert.deepEqual(o.steps.slice(-2).map((s) => s.step), ['check', 'smoke']); assert.equal(backups(), 1, 'no second backup')
 })
 await t('a failed check rolls back and forgets backup and copy, so a rerun does them again', () => {
   const repo = mkRepo('inst2'); sh(repo, 'switch', '-q', '-c', 'feat/y'); write(repo, 'mods/chatdeck/bin/a.mjs', 'a3\n'); sh(repo, 'commit', '-qam', 'y')

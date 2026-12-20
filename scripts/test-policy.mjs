@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Tests for standing authorizations (bin/policy.mjs, the gate's use of them, team policy, team install-dev under a policy) and for team ask's required fields and defaults.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync, chmodSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
@@ -9,6 +10,8 @@ import { spawnSync } from 'node:child_process'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'mods', 'chatdeck', 'bin')
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'policy-test-'))), app = join(tmp, '.config', 'herdr-app')
 process.env.HERDR_APP_HOME = app
+// Never start (or touch) a watchdog, helper or tool in the real Herdr: hc ls is shared by every home (T148: this test killed the real watchdog).
+Object.assign(process.env, { CHATDECK_NO_WATCHDOG: '1', CHATDECK_NO_HELPER: '1', CHATDECK_NO_TOOLS: '1' })
 const P = await import(pathToFileURL(join(root, 'policy.mjs')).href)
 const R = await import(pathToFileURL(join(root, 'gaterules.mjs')).href)
 const G = await import(pathToFileURL(join(root, 'taskgate.mjs')).href)
@@ -59,6 +62,60 @@ await t('the real gate: a use is allowed and logged to policy-uses.jsonl and the
   assert.equal(gate('cp x ' + target).code, 0); assert.equal(gate('cp x ' + other).code, 2); assert.equal(gate('cp x ' + target + ' && git push').code, 2); assert.equal(P.usesOf(app).length, 1, 'a use in a command another rule refused is not logged'); assert.equal(gate('git push').code, 2)
   const uses = P.usesOf(app); assert.equal(uses.length, 1); assert.deepEqual([uses[0].policy, uses[0].kind, uses[0].team, uses[0].member, uses[0].via], ['P1', 'install', 'gp', 'm', 'gate']); assert.match(readFileSync(join(td, 'log.jsonl'), 'utf8'), /standing authorization P1 \(install\) let install of /)
 })
+const gp = () => { const td = join(app, 'chatdeck-data', 'teams', 'gp'); mkdirSync(td, { recursive: true }); writeFileSync(join(td, 'team.json'), JSON.stringify({ name: 'G', cwd: tmp })); writeFileSync(join(td, 'board.json'), JSON.stringify({ tasks: [{ id: 'T1', title: 'x', status: 'doing', owner: 'm', created: new Date().toISOString(), updated: new Date().toISOString() }] })); return td }
+const gateAs = (command) => G.runGate(['--team', 'gp', '--name', 'm'], { tool_name: 'Bash', tool_input: { command }, cwd: tmp }, { ...process.env, HERDR_APP_HOME: app, HC_TERMINAL_ID: '' }, tmp)
+await t('R9: "allow push once" opens the kind for one use, then the gate records the forbid and logs it; plain "allow" stays open', async () => {
+  reset(); const td = gp(), dec = join(td, 'decisions.json')
+  assert.equal(R.parseDecision('allow push once (release 0.1.23)').once, true); assert.equal(R.parseDecision('allow push').once, false); assert.equal(R.parseDecision('allow push once').note, ''); assert.equal(R.parseDecision('forbid push once').once, false)
+  writeFileSync(dec, JSON.stringify([{ id: 'D1', text: 'allow push once' }])); assert.deepEqual([...R.onceKinds(JSON.parse(readFileSync(dec, 'utf8')))], ['push'])
+  assert.equal((await gateAs('git push origin x')).code, 0, 'the first use goes through')
+  const after = JSON.parse(readFileSync(dec, 'utf8')); assert.equal(after.length, 2); assert.match(after[1].text, /^forbid push -- once used by m/); assert.equal(R.allowedKinds(after).has('push'), false)
+  assert.equal((await gateAs('git push origin x')).code, 2, 'the second use is refused'); assert.match(readFileSync(join(td, 'log.jsonl'), 'utf8'), /push closed \(the one-time allow was used by m\)/)
+  writeFileSync(dec, JSON.stringify([{ id: 'D1', text: 'allow push' }])); assert.equal((await gateAs('git push o x')).code, 0); assert.equal((await gateAs('git push o x')).code, 0, 'a plain allow is not consumed'); assert.equal(JSON.parse(readFileSync(dec, 'utf8')).length, 1)
+  writeFileSync(dec, JSON.stringify([{ id: 'D1', text: 'allow push once' }, { id: 'D2', text: 'allow pr' }])); assert.equal((await gateAs('gh pr create')).code, 0); assert.equal(JSON.parse(readFileSync(dec, 'utf8')).length, 2, 'using pr does not spend the one-time push')
+})
+const gateTool = (argv, tool_name, tool_input) => G.runGate(['--team', 'gp', ...argv], { tool_name, tool_input, cwd: tmp }, { ...process.env, HERDR_APP_HOME: app, HC_TERMINAL_ID: '' }, tmp)
+const asLead = (tool, ti) => gateTool(['--name', 'lead', '--reads-only'], tool, ti), asMember = (tool, ti) => gateTool(['--name', 'm'], tool, ti)
+await t('R9: a data-file policy covers config.json only (release-denylist.txt is not an option), with no conditions, and nothing else in chatdeck-data', async () => {
+  reset(); gp(); const data = join(app, 'chatdeck-data'), cfg = join(data, 'config.json'); writeFileSync(cfg, JSON.stringify({ release_authors: ['a@b.c'], other: 1 }))
+  assert.equal((await asLead('Write', { file_path: cfg, content: '{"release_authors":["a@b.c"],"other":2}' })).code, 2, 'without a policy: refused')
+  assert.throws(() => P.addPolicy(pf, { kind: 'install', dataFile: 'release-denylist.txt', team: 'gp', by: 'lead', home: HOME, appHome: app }), /must be one of config\.json/)
+  assert.throws(() => P.addPolicy(pf, { kind: 'install', dataFile: 'decisions.json', team: 'gp', by: 'lead', home: HOME, appHome: app }), /must be one of/)
+  assert.throws(() => P.addPolicy(pf, { kind: 'install', dataFile: 'config.json', conditions: ['tests-green'], team: 'gp', by: 'lead', home: HOME, appHome: app }), /no conditions/)
+  assert.throws(() => P.addPolicy(pf, { kind: 'rm', dataFile: 'config.json', team: 'gp', by: 'lead', home: HOME, appHome: app }), /install only/)
+  const p = P.addPolicy(pf, { kind: 'install', dataFile: 'config.json', team: 'gp', by: 'lead', home: HOME, appHome: app }); assert.deepEqual(p.scope, { team: 'gp', dataFile: 'config.json' })
+  assert.equal((await asLead('Write', { file_path: cfg, content: '{"release_authors":["a@b.c"],"other":2}' })).code, 0)
+  for (const f of [join(data, 'release-denylist.txt'), join(data, 'teams', 'gp', 'decisions.json'), join(data, 'sub', 'config.json'), join(app, 'mods', 'chatdeck', 'main.js')]) assert.equal((await asLead('Write', { file_path: f, content: '{}' })).code, 2, f)
+  // a stale policy file that names the denylist covers nothing
+  writeFileSync(pf, JSON.stringify([{ ...p, id: 'P9', scope: { team: 'gp', dataFile: 'release-denylist.txt' } }])); assert.equal((await asLead('Write', { file_path: join(data, 'release-denylist.txt'), content: 'x' })).code, 2)
+  assert.equal(P.usesOf(app).length, 1, 'only the covered write is logged')
+})
+await t('R9: a data-file policy applies to the lead only: a member or helper is refused', async () => {
+  reset(); gp(); const cfg = join(app, 'chatdeck-data', 'config.json'); writeFileSync(cfg, '{"other":1}')
+  P.addPolicy(pf, { kind: 'install', dataFile: 'config.json', team: 'gp', by: 'lead', home: HOME, appHome: app })
+  assert.equal((await asLead('Write', { file_path: cfg, content: '{"other":2}' })).code, 0)
+  assert.equal((await asMember('Write', { file_path: cfg, content: '{"other":2}' })).code, 2); assert.equal((await asMember('Edit', { file_path: cfg, old_string: '1', new_string: '3' })).code, 2)
+  assert.equal(P.usesOf(app).length, 1)
+})
+await t('R9: a write to config.json that changes release_authors is refused even under the policy (Write, Edit, MultiEdit, shell, bad JSON)', async () => {
+  reset(); gp(); const cfg = join(app, 'chatdeck-data', 'config.json'), orig = '{\n  "release_authors": ["a@b.c"],\n  "other": 1\n}\n'; writeFileSync(cfg, orig)
+  P.addPolicy(pf, { kind: 'install', dataFile: 'config.json', team: 'gp', by: 'lead', home: HOME, appHome: app })
+  const no = async (tool, ti, why) => assert.equal((await asLead(tool, ti)).code, 2, why), yes = async (tool, ti, why) => assert.equal((await asLead(tool, ti)).code, 0, why)
+  await no('Write', { file_path: cfg, content: '{"release_authors":[],"other":1}' }, 'emptied'); await no('Write', { file_path: cfg, content: '{"release_authors":["x@y.z"],"other":1}' }, 'changed'); await no('Write', { file_path: cfg, content: '{"other":1}' }, 'removed'); await no('Write', { file_path: cfg, content: '{"release_authors":["a@b.c"],' }, 'not JSON')
+  await no('Edit', { file_path: cfg, old_string: '"a@b.c"', new_string: '"x@y.z"' }, 'edit of the authors'); await no('Edit', { file_path: cfg, old_string: 'not there', new_string: 'x' }, 'unfindable edit'); await no('MultiEdit', { file_path: cfg, edits: [{ old_string: '"other": 1', new_string: '"other": 2' }, { old_string: '"a@b.c"', new_string: '"x@y.z"' }] }, 'second edit changes the authors')
+  await no('Bash', { command: 'echo {} > ' + cfg }, 'a shell write cannot be checked')
+  await yes('Edit', { file_path: cfg, old_string: '"other": 1', new_string: '"other": 2' }, 'an unrelated edit'); await yes('MultiEdit', { file_path: cfg, edits: [{ old_string: '"other": 1', new_string: '"other": 2' }] }, 'unrelated multiedit'); await yes('Write', { file_path: cfg, content: '{"release_authors":["a@b.c"],"other":9,"new":true}' }, 'an unrelated write')
+  rmSync(cfg); await yes('Write', { file_path: cfg, content: '{"other":1}' }, 'a new file without authors'); await no('Write', { file_path: cfg, content: '{"release_authors":["x@y.z"]}' }, 'a new file that sets the authors')
+  assert.equal(P.usesOf(app).length, 4, 'only the allowed writes are logged')
+})
+await t('R9: allow <kind> once is spent by every once-kind the command hits, and only those', async () => {
+  reset(); const td = gp(), dec = join(td, 'decisions.json')
+  writeFileSync(dec, JSON.stringify([{ id: 'D1', text: 'allow push, pr once' }])); assert.equal((await gateAs('git push o x && gh pr create')).code, 0)
+  let all = JSON.parse(readFileSync(dec, 'utf8')); assert.equal(all.length, 2); assert.match(all[1].text, /^forbid push, pr -- once used by m/); assert.equal(R.allowedKinds(all).size, 0)
+  assert.match(readFileSync(join(td, 'log.jsonl'), 'utf8'), /push, pr closed \(the one-time allow/)
+  writeFileSync(dec, JSON.stringify([{ id: 'D1', text: 'allow push, pr once' }])); assert.equal((await gateAs('git push o x')).code, 0); all = JSON.parse(readFileSync(dec, 'utf8')); assert.match(all[1].text, /^forbid push -- once/); assert.deepEqual([...R.allowedKinds(all)], ['pr'], 'pr is still open')
+  assert.equal((await gateAs('gh pr create')).code, 0); assert.equal(R.allowedKinds(JSON.parse(readFileSync(dec, 'utf8'))).size, 0)
+})
 const team = (cwd, ...a) => spawnSync('node', [join(root, 'team.mjs'), ...a], { cwd, env: { ...process.env, HERDR_APP_HOME: app, CHATDECK_TEAM: 'tm', HC_TERMINAL_ID: '' }, encoding: 'utf8' })
 await t('team policy: add, list, revoke; push is refused; propose prints the ask and enables nothing', () => {
   reset(); const td = join(app, 'chatdeck-data', 'teams', 'tm'); mkdirSync(td, { recursive: true }); writeFileSync(join(td, 'team.json'), JSON.stringify({ name: 'T', cwd: tmp }))
@@ -92,9 +149,9 @@ await t('team install-dev under a policy: no decision needed, the ban is not wri
   mkdirSync(join(app, 'mods/chatdeck'), { recursive: true }); writeFileSync(join(app, 'mods/chatdeck/mod.json'), '{"version":"1"}\n'); writeFileSync(join(app, 'mods/chatdeck/a.mjs'), 'a1\n')
   const env = { ...process.env, HERDR_APP_HOME: app, CHATDECK_TEAM: 'tm', HC_TERMINAL_ID: '', HERDR_APP_BIN: bin }, run = (...a) => spawnSync('node', [join(root, 'team.mjs'), ...a], { cwd: repo, env, encoding: 'utf8' })
   const decisions = join(app, 'chatdeck-data', 'teams', 'tm', 'decisions.json'); rmSync(decisions, { force: true }); reset()
-  assert.match(run('install-dev', 'feat/p').stderr, /needs the person's permission for install/)
+  { const r = run('install-dev', 'feat/p'); assert.equal(r.status, 2); assert.match(r.stdout, /NOT INSTALLED/); assert.equal(readFileSync(join(app, 'mods/chatdeck/a.mjs'), 'utf8'), 'a1\n') }
   assert.equal(run('policy', 'add', 'install', '--branch', 'feat/*', '--if', 'tests-green,backup-made').status, 0)
-  assert.match(run('install-dev', 'feat/p', '--skip-tests').stderr, /needs the person's permission/); assert.match(run('install-dev', 'feat/p', '--force').stderr, /needs the person's permission/); assert.match(run('install-dev', 'hotfix/q').stderr, /needs the person's permission/)
+  assert.match(run('install-dev', 'feat/p', '--skip-tests').stderr, /needs the person's permission/); assert.match(run('install-dev', 'feat/p', '--force').stderr, /needs the person's permission/); { const h = run('install-dev', 'hotfix/q'); assert.equal(h.status, 2); assert.match(h.stdout, /NOT INSTALLED.*covering hotfix\/q/s) }
   const ok = run('install-dev', 'feat/p'); assert.equal(ok.status, 0, ok.stdout + ok.stderr); assert.equal(readFileSync(join(app, 'mods/chatdeck/a.mjs'), 'utf8'), 'a2\n'); assert.ok(!existsSync(decisions), 'no ban decision: the policy stands')
   assert.deepEqual(P.usesOf(app).map((u) => [u.policy, u.via, u.branch]), [['P1', 'install-dev', 'feat/p']])
 })

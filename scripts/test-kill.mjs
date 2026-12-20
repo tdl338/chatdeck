@@ -2,6 +2,7 @@
 // The kill test (spec stream B, done_when): a fake member on a task makes a commit and an uncommitted edit, checkpoints, and is stopped.
 // Resume (conversation gone) and handoff both get the branch, the uncommitted edit and the next step in the brief; the snapshot brings
 // the uncommitted edit back when the tree was lost too. Everything runs in a temp home with a fake Herdr and a temp git repository.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'

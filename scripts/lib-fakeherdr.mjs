@@ -20,9 +20,10 @@ const S = () => { try { return JSON.parse(fs.readFileSync(st, 'utf8')) } catch {
 const W = (s) => fs.writeFileSync(st, JSON.stringify(s))
 const say = (o) => process.stdout.write(JSON.stringify(o) + '\\n')
 const cmd = a[0], s = S()
-if (cmd === 'ls') say({ terminals: s.terminals.map((t) => ({ address: t.address, name: t.name, state: t.state, status: t.status })) })
+if (cmd === 'ls') say({ terminals: s.terminals.map((t) => ({ address: t.address, name: t.name, state: t.state, status: t.status, cwd: t.cwd })) })
 else if (cmd === 'get') { const t = s.terminals.find((x) => x.address === a[1]); if (t) say({ terminal: t, ...t }); else { process.stderr.write('no such terminal\\n'); process.exit(1) } }
 else if (cmd === 'kill') { s.terminals = s.terminals.filter((x) => x.address !== a[1]); W(s); say({}) }
+else if (cmd === 'label') { const t = s.terminals.find((x) => x.address === a[1]); if (t) { for (const kv of a.slice(2)) { const [k, ...v] = kv.split('='); t.labels = t.labels || {}; t.labels[k] = v.join('=') } W(s) } say({}) }
 else if (cmd === 'run') {
   const labels = {}; let cwd = null, name = null, i = 1
   for (; i < a.length && a[i] !== '--'; i++) { if (a[i] === '--label') { const [k, ...v] = a[++i].split('='); labels[k] = v.join('=') } else if (a[i] === '--cwd') cwd = a[++i]; else if (a[i] === '--name') name = a[++i] }
@@ -30,6 +31,17 @@ else if (cmd === 'run') {
   s.terminals.push({ address, name, state: 'live', status: 'idle', labels, cwd, argv }); W(s); say({ address, terminal: { address } })
 } else say({})
 `
+/** For tests that do not need a whole world but spawn code that may call hc: puts the fake hc first on PATH of THIS process (and so of
+ *  every child that inherits process.env), points it at <dir>, and drops the session's HC_ variables (a live HC_TERMINAL_ID
+ *  would make the code ask the real Herdr about the developer's own terminal). Returns the env additions. */
+export function useFakeHc(dir) {
+  mkdirSync(dir, { recursive: true })
+  const fakeBin = join(dir, 'fakebin'); mkdirSync(fakeBin, { recursive: true })
+  writeFileSync(join(fakeBin, 'hc'), FAKE_HC); chmodSync(join(fakeBin, 'hc'), 0o755)
+  for (const k of Object.keys(process.env)) if (/^HC_/.test(k)) delete process.env[k]
+  const add = { PATH: fakeBin + ':' + process.env.PATH, FAKE_HERDR_STATE: join(dir, 'herdr-state.json'), FAKE_HERDR_LOG: join(dir, 'hc-calls.log') }
+  Object.assign(process.env, add); return add
+}
 export function makeWorld({ team = 'chatdeck', members = [] } = {}) {
   for (const k of Object.keys(process.env)) if (/^(CHATDECK|HC|HERDR)_/.test(k)) delete process.env[k]
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'resume-')))
@@ -40,7 +52,7 @@ export function makeWorld({ team = 'chatdeck', members = [] } = {}) {
   const fakeBin = join(home, 'bin'); mkdirSync(fakeBin, { recursive: true })
   writeFileSync(join(fakeBin, 'hc'), FAKE_HC); chmodSync(join(fakeBin, 'hc'), 0o755)
   const stateFile = join(home, 'herdr-state.json'), logFile = join(home, 'hc-calls.log')
-  const env = { ...process.env, HERDR_APP_HOME: app, PATH: fakeBin + ':' + process.env.PATH, FAKE_HERDR_STATE: stateFile, FAKE_HERDR_LOG: logFile, CHATDECK_NO_WATCHDOG: '1', CHATDECK_NO_HELPER: '1', CHATDECK_NO_TOOLS: '1', CHATDECK_JEV: 'off', CHATDECK_RESUME_GAP_S: '0', CHATDECK_SPAWN_WAIT_MS: '0' }
+  const env = { ...process.env, HERDR_APP_HOME: app, PATH: fakeBin + ':' + process.env.PATH, FAKE_HERDR_STATE: stateFile, FAKE_HERDR_LOG: logFile, CHATDECK_NO_WATCHDOG: '1', CHATDECK_NO_HELPER: '1', CHATDECK_NO_TOOLS: '1', CHATDECK_JEV: 'off', CHATDECK_COUNT_TOKENS: 'off', ANTHROPIC_API_KEY: '', CHATDECK_ANTHROPIC_KEY: '', CHATDECK_RESUME_GAP_S: '0', CHATDECK_SPAWN_WAIT_MS: '0' }
   const dir = join(app, 'chatdeck-data', 'teams', team)
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'team.json'), JSON.stringify({ id: team, name: 'Test team', goal: 'test', cwd: home, started: '2026-12-11T00:00:00Z' }))
@@ -55,9 +67,9 @@ export function makeWorld({ team = 'chatdeck', members = [] } = {}) {
     log: () => existsSync(join(dir, 'log.jsonl')) ? readFileSync(join(dir, 'log.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [],
     terminal: (address) => state().terminals.find((t) => t.address === address),
     /** A live member terminal in the fake Herdr. */
-    addMember(name, { role = 'implementer', cwd = home, session = null, model = 'sonnet', effort = 'medium' } = {}) {
+    addMember(name, { role = 'implementer', cwd = home, session = null, model = 'sonnet', effort = 'medium', life = null, starter = null } = {}) {
       const s = state(); s.n = (s.n || 10) + 1; const address = 't' + s.n
-      const labels = { team, role, 'chatdeck.name': name, 'chatdeck.model': model, 'chatdeck.effort': effort, 'chatdeck.gate': '1', ...(session ? { 'chatdeck.session': session } : {}) }
+      const labels = { team, role, 'chatdeck.name': name, 'chatdeck.model': model, 'chatdeck.effort': effort, 'chatdeck.gate': '1', ...(session ? { 'chatdeck.session': session } : {}), ...(life ? { life } : {}), ...(starter ? { 'chatdeck.starter': starter } : {}) }
       s.terminals.push({ address, name: team + '-' + name, state: 'live', status: 'idle', labels, cwd }); w.writeState(s); return address
     },
   }

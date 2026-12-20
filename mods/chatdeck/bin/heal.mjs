@@ -28,6 +28,7 @@
 // at most max_per_day sessions in 24 h; a cool-down after a failed one; memory not low (the guard's level); the item has attempts left.
 // Developer mode only (bin/devmode.mjs, `team dev on`): every command here refuses without it and the daemon stops when it goes off.
 // CHATDECK_HEAL_DIR moves the files (tests); CHATDECK_HEAL_QUIET=1 silences notifications.
+import { hcSpawn } from './hcguard.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, statSync, rmSync, appendFileSync, mkdtempSync, openSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
@@ -54,7 +55,7 @@ export const DEFAULTS = {
   repo: null,                       // the Chatdeck git repository; null = look in the usual places
   base: null,                       // the branch fixes start from; null = main, else the repository current branch
   min_count: 3,                     // sightings before an ordinary item is worth a fix
-  eager_kinds: ['transcript-record', 'transcript-block', 'tool-unknown', 'dialog-unreadable', 'toast-dialog-unreadable'], // one sighting is enough (what an update of Claude Code causes, or a prompt you could not read)
+  eager_kinds: ['transcript-record', 'transcript-block', 'tool-unknown', 'dialog-unreadable', 'toast-dialog-unreadable', 'render-error'], // one sighting is enough (what an update of Claude Code causes, or a prompt you could not read)
   ignore_kinds: ['tool-manifest'],  // never fixed in Chatdeck's code (a manifest of yours that was rejected)
   max_per_day: 3,                   // fix sessions started in 24 h, automatic ones (a session takes a whole batch of one kind)
   batch_size: 10,                   // items of one kind that one session handles together
@@ -71,6 +72,8 @@ export const DEFAULTS = {
   tier_merge: true,                 // a LOW-tier branch (only adds names to known.mjs, with a test and a changelog line) whose tests pass is merged into the LOCAL branch heal/auto: never main, never a remote
   auto_resume: false,               // OFF: after a restart the watchdog only tells the lead which tasks were interrupted; on, it resumes their members itself. Turn on with: team heal set auto_resume=on
   idle_close: false,                // OFF: the watchdog only lists idle members that could close (one line to the lead) and stops nobody; on, they close after a 30-min countdown unless kept (clear cases at once). Turn on with: team heal set idle_close=on
+  answer_debounce: 30,              // seconds: the person's answers to questions reach the lead in ONE message once no new answer came for this long (0 = at once, on the next watchdog look). team heal set answer_debounce=60
+  member_helpers: 2,                // T136: how many short helpers a member may have live at once (the ones it started with team start --helper short)
   tier_install: false,              // OFF: also install such a branch with team install-dev (tested, backed up, rolls back by itself). Turn on with: team heal set tier_install=on
 }
 
@@ -208,7 +211,7 @@ const DENY = ['Bash(git push:*)', 'Bash(gh:*)', 'Bash(curl:*)', 'WebFetch', 'Web
 const teamFile = () => join(dataDir(), 'teams', SYSTEM_TEAM, 'team.json')
 const memberName = (run) => 'fix-' + (run.items.length > 1 ? slug(run.kind, 12) + '-x' + run.items.length : slug(run.key, 14)) + '-' + run.id.slice(-4)
 function teamCmd(args) { const r = spawnSync(process.execPath, [join(HERE, 'team.mjs'), ...args], { encoding: 'utf8', timeout: 120000, env: process.env }); return { code: r.status ?? 1, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() } }
-const hcOut = (args) => { const r = spawnSync('hc', args, { encoding: 'utf8', timeout: 30000 }); return { code: r.status ?? 1, out: r.stdout || '' } }
+const hcOut = (args) => { const r = hcSpawn(args, { timeout: 30000 }); return { code: r.status ?? 1, out: r.stdout || '' } }
 export const driver = {
   // The system team must exist before a member can join it. Made without a lead: nobody has asked for one yet (the System row can start it).
   ensureTeam(repo) {

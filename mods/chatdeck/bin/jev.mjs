@@ -103,8 +103,9 @@ export function readScore(a) {
 }
 
 // What an idle member would carry into a new task (the reuse question): a conversation this big is slow and costly to keep.
-export const LARGE_CONTEXT_KB = 4096, LARGE_CONTEXT_TURNS = 80
-export const largeContext = (c) => Boolean(c) && (c.kb >= LARGE_CONTEXT_KB || (c.turns != null && c.turns >= LARGE_CONTEXT_TURNS))
+// Large and stale: by real tokens (the member's status JSON, T212) when known, else by the transcript size; many turns count either way.
+export const LARGE_CONTEXT_KB = 4096, LARGE_CONTEXT_TURNS = 80, LARGE_CONTEXT_TOKENS = 150000
+export const largeContext = (c) => Boolean(c) && ((c.tokens != null ? c.tokens >= LARGE_CONTEXT_TOKENS : c.kb >= LARGE_CONTEXT_KB) || (c.turns != null && c.turns >= LARGE_CONTEXT_TURNS))
 /** How many of these files (repo-relative paths) the task text names, by path or by file name. */
 export function taskOverlap(files, text) { const t = String(text || '').replace(/\\/g, '/'); return files.filter((f) => t.includes(f) || t.includes(f.split('/').pop())).length }
 

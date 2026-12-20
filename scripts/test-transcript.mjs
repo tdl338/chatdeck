@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Tests that Claude Code's bookkeeping records and API-run blocks are known and ignored (not logged as unhandled).
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -36,6 +37,8 @@ const cases = [
   ['isolation-latch', rec({ type: 'isolation-latch', side: 'main', sessionId: 's1' })],
   ['api-request-shape', rec({ type: 'api-request-shape', sessionId: 's1', shapeHash: 'abc', timestamp: '2026-12-08T10:00:00Z', version: '2.1', shape: {} })],
   ['file-history-delta', rec({ type: 'file-history-delta', messageId: 'm1', snapshotMessageId: 'm0', trackingPath: 'a.txt', backup: 'b', timestamp: '2026-12-08T10:00:00Z' })],
+  ['call-started', rec({ type: 'call-started', sessionId: 's1', timestamp: '2026-12-18T19:01:00Z', toolUseId: 't1', name: 'Bash', input: {}, promptUuid: 'p', lastRowUuid: 'l' })],
+  ['cost-state', rec({ type: 'cost-state', sessionId: 's1', totalCostUSD: 1.5, totalAPIDuration: 10, totalAPIDurationWithoutRetries: 9, totalToolDuration: 3, totalLinesAdded: 4, totalLinesRemoved: 1 })],
 ]
 for (const [name, line] of cases) {
   writeFileSync(f, [line, user].join('\n') + '\n')
@@ -48,4 +51,11 @@ for (const [name, line] of cases) {
 writeFileSync(f, rec({ type: 'brand-new-record', timestamp: '2026-12-08T10:00:02Z' }) + '\n')
 readTranscript([f])
 assert.ok(/brand-new-record/.test(logged()))
+// tools that were logged as unknown now have a label and are not logged
+for (const [name, input] of [['TaskStop', { task_id: 'b1' }], ['ToolSearch', { query: 'select:X' }], ['bash', { command: 'ls' }], ['bash_placeholder', {}], ['Skill', { skill: 'x' }], ['Monitor', { command: 'c', description: 'd', timeout_ms: 1 }]]) {
+  writeFileSync(f, [asst({ type: 'tool_use', id: 'tu_' + name, name, input }), user].join('\n') + '\n')
+  const out = JSON.parse(readTranscript([f]))
+  assert.ok(out.items.length >= 1, name)
+  assert.ok(!logged().includes('"' + name + '"') && !logged().includes('\t' + name), name + ' logged as unknown')
+}
 console.log(cases.length + 1 + ' passed')

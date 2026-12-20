@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Tests for permission decisions and the log (C3): allow/forbid go to decisions.json, the log gets one line per actual change of state (none for a repeat,
 // and the automatic re-ban after install-dev counts only when it changes something), plain decisions are logged as before, and the permissions line.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'

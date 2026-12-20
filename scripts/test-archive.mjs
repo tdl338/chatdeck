@@ -2,6 +2,7 @@
 // Tests for the task id counter and the board archive (bin/teamkit.mjs, team board archive, team task show): ids are never reused after a remove or an
 // archive, an old board without the counter loads and gets it from the highest id ever seen (board, archive, log), done tasks leave the board but
 // team task show still finds them, a done task an open one comes after stays, and the stats and the `after` check count archived tasks.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,6 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'mods', 'chatdeck', 'bin')
 const home = mkdtempSync(join(tmpdir(), 'archive-')); process.env.HERDR_APP_HOME = home
+// Never start (or touch) a watchdog, helper or tool in the real Herdr: hc ls is shared by every home (T148).
+const NO_LIVE = { CHATDECK_NO_WATCHDOG: '1', CHATDECK_NO_HELPER: '1', CHATDECK_NO_TOOLS: '1' }
 const K = await import(pathToFileURL(join(bin, 'teamkit.mjs')).href)
 const S = await import(pathToFileURL(join(bin, 'stats.mjs')).href)
 let passed = 0
@@ -22,7 +25,7 @@ function fixture(id, tasks, { log = [], extra = {} } = {}) {
   writeFileSync(join(td(id), 'board.json'), JSON.stringify({ tasks, ...extra }, null, 2))
   writeFileSync(join(td(id), 'log.jsonl'), log.map((e) => JSON.stringify(e)).join('\n') + (log.length ? '\n' : ''))
 }
-const team = (id, ...args) => { const r = spawnSync('node', [join(bin, 'team.mjs'), '--team', id, ...args], { encoding: 'utf8', env: { ...process.env, HERDR_APP_HOME: home, HC_TERMINAL_ID: '', CHATDECK_TEAM: '' } }); return { code: r.status, out: r.stdout, err: r.stderr, json: (() => { try { return JSON.parse(r.stdout) } catch { return null } })() } }
+const team = (id, ...args) => { const r = spawnSync('node', [join(bin, 'team.mjs'), '--team', id, ...args], { encoding: 'utf8', env: { ...process.env, HERDR_APP_HOME: home, HC_TERMINAL_ID: '', CHATDECK_TEAM: '', ...NO_LIVE } }); return { code: r.status, out: r.stdout, err: r.stderr, json: (() => { try { return JSON.parse(r.stdout) } catch { return null } })() } }
 const ids = (id) => K.boardOf(id).tasks.map((x) => x.id)
 
 await t('an old board (no counter, a task removed earlier) gets the counter from the log, and a removed id is not given out again', () => {

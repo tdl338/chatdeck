@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // B3: a stopped member keeps its record and can be resumed by name, in its own conversation and worktree.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'

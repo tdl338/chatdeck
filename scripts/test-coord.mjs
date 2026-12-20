@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Tests for the coordination fixes: work sent to a member with nothing on the board becomes a task, a failed delivery is loud, team task add refuses stray flags
 // and finds --context files from the team folder, an empty board does not make the gate ask the lead, and git reaches the private repository as the configured gh account.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, realpathSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -20,7 +21,7 @@ case "$1" in
   *) echo '{}' ;;
 esac
 `); chmodSync(join(bin, 'hc'), 0o755)
-const env = { ...process.env, HERDR_APP_HOME: app, PATH: bin + ':' + process.env.PATH, HC_TERMINAL_ID: '', CHATDECK_NO_WATCHDOG: '1', FAKE_HC_LOG: join(tmp, 'hc.log'), CHATDECK_JEV: 'off' }
+const env = { ...process.env, HERDR_APP_HOME: app, PATH: bin + ':' + process.env.PATH, HC_TERMINAL_ID: '', CHATDECK_FAKE_HC: '1', CHATDECK_NO_WATCHDOG: '1', FAKE_HC_LOG: join(tmp, 'hc.log'), CHATDECK_JEV: 'off' }
 delete env.CHATDECK_TEAM
 const team = (...a) => { const r = spawnSync('node', [join(ROOT, 'team.mjs'), ...a, '--team', 'tt'], { encoding: 'utf8', env, cwd: tmp }); return { code: r.status, out: r.stdout, err: r.stderr } }
 const board = () => JSON.parse(readFileSync(join(td, 'board.json'), 'utf8')).tasks

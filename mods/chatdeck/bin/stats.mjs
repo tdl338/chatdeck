@@ -10,12 +10,15 @@
 // Two baselines for routing: everything on the team's lead model, and everything on one fixed Opus (OPUS_BASELINE), so teams with an Opus lead and
 // teams with a Sonnet lead and an Opus worker compare; a saving can be negative (more spent than the baseline would have).
 // Pure parts (parseTranscript, windowMetrics, ...) are exported and tested in scripts/test-stats.mjs.
+import { routingOf, routingLine } from './relay.mjs'
 import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, writeFileSync, renameSync, realpathSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { priceOf, usageCost } from './prices.mjs'
+import { priceOf, usageCost, tierOf } from './prices.mjs'
 import { outcomeOf, statsOf } from './jev.mjs'
+import { reviewedOf, reworkOf, reuseCounts, reworkLines } from './rework.mjs'
+import { parentOf } from './subtasks.mjs'
 import { rollup, rollupText, parseLines, CANDIDATE_MIN } from './approvals.mjs'
 
 export const AWAY_MIN = 10        // a gap before the person's next message longer than this is "away", not person time
@@ -110,15 +113,18 @@ export function windowsOf({ from, to, by = 'week', markers = [] }) {
  */
 export function windowMetrics(win, { tasks, convs, log = [], boardTasks = [], leadModel = null, git = null }) {
   const inWin = (t) => t >= win.from && t < win.to
-  const done = tasks.filter((t) => inWin(t.doneAt))
+  const inTime = tasks.filter((t) => inWin(t.doneAt))
+  let done = inTime.filter((t) => !t.system) // rule 1: resume/restart notices are not tasks
   let cost = 0, frontier = 0, opus = 0, unpriced = 0, read = 0, write = 0, other = 0
   const tok = { in: 0, out: 0, cr: 0, cw: 0 }, byModel = {}
+  const tier = { turns: 0, over_turns: 0, cost: 0, over_cost: 0, extra: 0, models: {} } // T212: models priced by prompt length (Haiku 5.5: over 100k tokens every request costs 5x)
   const perTask = new Map(done.map((t) => [t.id, 0]))
   for (const cv of convs) for (const m of cv.data.msgs) {
     if (!inWin(m[0])) continue
     const c = msgCost(m); if (c == null) { unpriced++; continue }
     cost += c; tok.in += m[2]; tok.out += m[3]; tok.cr += m[4]; tok.cw += m[5] + m[6]
     const b = byModel[m[1]] || (byModel[m[1]] = { cost: 0, in: 0, out: 0, cr: 0, cw: 0 }); b.cost += c; b.in += m[2]; b.out += m[3]; b.cr += m[4]; b.cw += m[5] + m[6]
+    { const tl = tierOf(m[1]); if (tl) { tier.turns++; tier.cost += c; tier.models[short(m[1])] = true; if (m[2] + m[4] + m[5] + m[6] > tl.tokens) { tier.over_turns++; tier.over_cost += c; tier.extra += c - (usageCost(m[1], { input: m[2], output: m[3], cacheRead: m[4], cacheWrite5: m[5], cacheWrite1h: m[6] }, true) || 0) } } }
     if (m[7] === 'r') read += c; else if (m[7] === 'w') write += c; else other += c
     const lm = cv.leadModel || leadModel // the roll-up carries each team's own lead model on its conversations
     if (lm) { const f = msgCost(m, lm); frontier += f == null ? c : f } else frontier += c
@@ -126,7 +132,16 @@ export function windowMetrics(win, { tasks, convs, log = [], boardTasks = [], le
   }
   // a task's own cost: its owner's messages while it was in Doing (the gate keeps one task in Doing per member)
   for (const t of done) { let c = 0; for (const cv of convs) if (cv.member === t.owner) for (const m of cv.data.msgs) if (m[0] >= t.startAt && m[0] <= t.doneAt) c += msgCost(m) || 0; perTask.set(t.id, c) }
-  const taskCosts = [...perTask.values()].filter((c) => c > 0)
+  // T220 core 5: subtasks roll up to their root. n counts roots only; a child's cost goes to its root (when the root is counted in this window);
+  // a child sent back counts in child_rework_pct (rework stays where it happened).
+  const kids = done.filter((t) => t.parent)
+  done = done.filter((t) => !t.parent)
+  const rootIds = new Set(done.map((t) => t.id))
+  for (const k of kids) { const r = rootIds.has(k.root) ? k.root : rootIds.has(k.parent) ? k.parent : null; if (r) perTask.set(r, (perTask.get(r) || 0) + (perTask.get(k.id) || 0)) }
+  done = done.filter((t) => t.code !== false || (perTask.get(t.id) || 0) >= EMPTY_TASK_USD) // rule 2: no commits, no files and near-zero cost is not a task either
+  const excluded = inTime.length - kids.length - done.length
+  const noCode = done.filter((t) => t.code === false).length // research, reviews, installs: cost but no lines
+  const taskCosts = done.map((t) => perTask.get(t.id)).filter((c) => c > 0)
   // time
   let personMs = 0, awayMs = 0, personMsgs = 0, words = 0, agentMs = 0, waitMs = 0
   const spans = []
@@ -142,17 +157,20 @@ export function windowMetrics(win, { tasks, convs, log = [], boardTasks = [], le
   const answered = new Map(log.filter((e) => e.kind === 'answer' && e.question).map((e) => [e.question, Date.parse(e.t)]))
   let askMs = 0, asks = 0
   for (const e of log) { if (e.kind !== 'ask') continue; const t = Date.parse(e.t); if (!inWin(t)) continue; asks++; const end = answered.get(e.question); askMs += Math.max(0, Math.min(end || win.to, t + ASK_CAP_MIN * 60000) - t) }
-  const rework = done.filter((t) => t.outcome !== 'done').length
+  const rw = reworkOf({ done, inTime: inTime.filter((t) => !t.parent), boardTasks, win }), ru = reuseCounts(log, win) // T210: only a send-back is rework; reuse over worker starts
   const per = (x) => (n ? x / n : null)
   return {
-    from: win.from, to: win.to, label: win.label, tasks: n, thin: n < THIN_TASKS,
+    from: win.from, to: win.to, label: win.label, tasks: n, thin: n < THIN_TASKS, excluded_tasks: excluded, no_code_tasks: noCode, no_code_pct: n ? Math.round(100 * noCode / n) : null,
     cost: round(cost), cost_per_task: per(cost) == null ? null : round(per(cost)), cost_per_task_median: taskCosts.length ? round(median(taskCosts)) : null, tasks_costed: taskCosts.length,
     tokens: tok, by_model: byModel, unpriced_messages: unpriced,
+    tier: { models: Object.keys(tier.models), turns: tier.turns, over_turns: tier.over_turns, over_turns_pct: tier.turns ? Math.round(1000 * tier.over_turns / tier.turns) / 10 : null, cost: round(tier.cost), over_cost: round(tier.over_cost), over_cost_share_pct: cost > 0 ? Math.round(1000 * tier.over_cost / cost) / 10 : null, extra: round(tier.extra) },
     frontier_cost: round(frontier), routing_saving: round(frontier - cost), routing_saving_pct: frontier > 0 ? Math.round(100 * (frontier - cost) / frontier) : null,
     opus_cost: round(opus), opus_saving: round(opus - cost), opus_saving_pct: opus > 0 ? Math.round(100 * (opus - cost) / opus) : null, // negative when more was spent than all-on-Opus would have
     read_share_pct: cost > 0 ? Math.round(100 * read / cost) : null, write_share_pct: cost > 0 ? Math.round(100 * write / cost) : null, other_share_pct: cost > 0 ? Math.round(100 * other / cost) : null,
-    rework_pct: n ? Math.round(100 * rework / n) : null, reuse_pct: starts.length ? Math.round(100 * jev.reused / starts.length) : null, jev_fallback_pct: jev.jev_picks ? Math.round(100 * jev.fallbacks / jev.jev_picks) : null,
-    ...(git ? { commits: git.commits, lines: git.lines, tests_added: git.testsAdded, cost_per_1k_lines: git.lines > 0 ? round(cost / (git.lines / 1000)) : null } : {}),
+    routing: routingOf(log, win.from, win.to),
+    subtasks: kids.length, child_rejected: kids.filter((k) => k.outcome === 'rejected').length, child_rework_pct: kids.length ? Math.round(100 * kids.filter((k) => k.outcome === 'rejected').length / kids.length) : null,
+    rework: rw, reuse: ru, rework_pct: rw.rework_pct, reuse_pct: ru.reuse_pct, jev_fallback_pct: jev.jev_picks ? Math.round(100 * jev.fallbacks / jev.jev_picks) : null,
+    ...(git ? { commits: git.commits, lines: git.lines, tests_added: git.testsAdded, cost_per_1k_lines: git.lines > 0 ? round(cost / (git.lines / 1000)) : null, lines_per_task: n ? Math.round(git.lines / n) : null } : {}),
     person_min: round(mins(personMs)), person_min_per_task: per(personMs) == null ? null : round(mins(personMs) / n), away_min: round(mins(awayMs)), person_msgs: personMsgs, person_words: words,
     agent_min: round(mins(agentMs)), agent_min_per_task: per(agentMs) == null ? null : round(mins(agentMs) / n), parallelism: wall > 0 ? round(agentMs / wall) : null, waiting_for_person_min: round(mins(waitMs)),
     questions: asks, question_wait_min: round(mins(askMs)), question_wait_min_per_task: per(askMs) == null ? null : round(mins(askMs) / n),
@@ -205,6 +223,12 @@ export function loadConvs(team, list, memo = null) { // memo: a long-running cal
 /** Completed tasks (status done) with when they started and finished and how they ended. */
 /** The tasks team board archive moved off the board (the file is one JSON task per line). */
 export function archivedTasks(team) { try { return readFileSync(join(teamDir(team), 'board-archive.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { return [] } }
+/** Rule 1: a resume/restart notice the harness files as a task ("From you: You were stopped and are resumed now...") is not work. */
+export const SYSTEM_TASK_RE = /^From you: (you were (stopped|restarted|interrupted|resumed)|you are (resumed|restarted)|carry on|resume)/i
+export const isSystemTask = (t) => SYSTEM_TASK_RE.test(String(t.title || '').trim())
+/** A task left code behind when it recorded a commit or changed files. */
+export const hasCode = (t) => Boolean((t.commits && t.commits.length) || (t.done && t.done.commit) || (t.done && t.done.files && t.done.files.length))
+export const EMPTY_TASK_USD = 0.05 // Rule 2: no commits, no files and a cost under this is an empty task (a no-op or an ack)
 export function completedTasks(boardTasks) {
   const out = []
   for (const t of boardTasks) {
@@ -213,7 +237,8 @@ export function completedTasks(boardTasks) {
     const doneAt = Date.parse((h.filter((x) => /^(done|accepted)/.test(x.what)).pop() || {}).t || t.updated || '') || null
     const startAt = Date.parse((h.filter((x) => /^(taken|given to|added by .* for itself)/.test(x.what)).pop() || {}).t || t.created || '') || null
     if (!doneAt) continue
-    out.push({ id: t.id, owner: t.owner, doneAt, startAt: startAt || doneAt, outcome: outcomeOf(t) })
+    const parent = parentOf(t)
+    out.push({ id: t.id, owner: t.owner, doneAt, startAt: startAt || doneAt, outcome: outcomeOf(t), system: isSystemTask(t), code: hasCode(t), reviewed: reviewedOf(t), ...(parent ? { parent, root: t.root || parent } : {}) })
   }
   return out
 }
@@ -335,7 +360,7 @@ export function collectAll(opts = {}) {
 export function approvalsOf(team, { days = 7, now = Date.now(), min = CANDIDATE_MIN } = {}) {
   let entries = []; try { entries = parseLines(readFileSync(join(HOME, 'chatdeck-data', 'approvals.jsonl'), 'utf8')) } catch {}
   const from = now - days * 86400000, ids = team === ALL ? teamIds() : [team]
-  let tasks = 0; for (const id of ids) tasks += completedTasks([...(readJson(join(teamDir(id), 'board.json'), { tasks: [] }).tasks || []), ...archivedTasks(id)]).filter((t) => t.doneAt >= from && t.doneAt < now + 1).length
+  let tasks = 0; for (const id of ids) tasks += completedTasks([...(readJson(join(teamDir(id), 'board.json'), { tasks: [] }).tasks || []), ...archivedTasks(id)]).filter((t) => !t.parent && t.doneAt >= from && t.doneAt < now + 1).length
   const r = { ...rollup(entries, { from, to: now + 1, team: team === ALL ? null : team, tasks, min }), days, at: new Date(now).toISOString() }
   try { writeJson(join(statsDir(team), 'approvals.json'), r) } catch {}
   return r
@@ -352,12 +377,19 @@ export function periodAt(team, markerA, markerB, now = Date.now(), markers = mar
 const fmt$ = (x) => (x == null ? '-' : (x < 0 ? '-$' : '$') + (Math.abs(x) >= 100 ? Math.abs(x).toFixed(0) : Math.abs(x).toFixed(2))) // a negative saving reads -$0.50, not $-0.50
 const fmtN = (x, d = 1) => (x == null ? '-' : String(Math.round(x * 10 ** d) / 10 ** d))
 const day = (ms) => new Date(ms).toISOString().slice(0, 10)
+/** The price-line row: how many turns of a model priced by prompt length ran over the line, what they cost, and how much of that was the extra. */
+export const tierLine = (t) => '  ' + t.models.join(', ') + ' over its price line (' + (t.models.length ? Math.round((tierOf(t.models[0].startsWith('claude-') ? t.models[0] : 'claude-' + t.models[0]) || { tokens: 0 }).tokens / 1000) : 0) + 'k tokens): ' + t.over_turns + ' of ' + t.turns + ' turns (' + fmtN(t.over_turns_pct) + '%), ' + fmt$(t.over_cost) + ' = ' + fmtN(t.over_cost_share_pct) + '% of all spend, ' + fmt$(t.extra) + ' of it the higher price'
 export function rowLines(r) {
   return [
     r.label + '  ' + r.tasks + ' task' + (r.tasks === 1 ? '' : 's') + (r.thin ? '  (thin: fewer than ' + THIN_TASKS + ')' : ''),
-    '  cost ' + fmt$(r.cost) + ', per task ' + fmt$(r.cost_per_task) + ' (median ' + fmt$(r.cost_per_task_median) + ' over ' + r.tasks_costed + ')' + (r.cost_per_1k_lines != null ? ', per 1k changed lines ' + fmt$(r.cost_per_1k_lines) : ''),
+    '  cost ' + fmt$(r.cost) + ', per task ' + fmt$(r.cost_per_task) + ' (median ' + fmt$(r.cost_per_task_median) + ' over ' + r.tasks_costed + ')' + (r.cost_per_1k_lines != null ? ', per 1k changed lines ' + fmt$(r.cost_per_1k_lines) + ', ' + fmtN(r.lines_per_task, 0) + ' lines/task' : ''),
+    '  no code in ' + fmtN(r.no_code_pct, 0) + '% of tasks (research, reviews, installs add cost, no lines)' + (r.excluded_tasks ? '; ' + r.excluded_tasks + ' system/empty left out' : ''),
     '  all on the lead\'s model: ' + fmt$(r.frontier_cost) + ' -> routing saves ' + fmt$(r.routing_saving) + (r.routing_saving_pct != null ? ' (' + r.routing_saving_pct + '%)' : '') + ' | all on ' + OPUS_BASELINE.replace(/^claude-/, '') + ': ' + fmt$(r.opus_cost) + ' -> saves ' + fmt$(r.opus_saving) + (r.opus_saving_pct != null ? ' (' + r.opus_saving_pct + '%)' : '') + ' | spend: read/search ' + fmtN(r.read_share_pct, 0) + '%, editing ' + fmtN(r.write_share_pct, 0) + '%, running and talking ' + fmtN(r.other_share_pct, 0) + '%',
     '  rework ' + fmtN(r.rework_pct, 0) + '% | reuse ' + fmtN(r.reuse_pct, 0) + '% | Jev fell back ' + fmtN(r.jev_fallback_pct, 0) + '%' + (r.commits != null ? ' | ' + r.commits + ' commits, ' + r.lines + ' lines changed, ' + r.tests_added + ' tests added' : ''),
+    ...(r.rework && r.reuse ? reworkLines(r.rework, r.reuse) : []),
+    ...(r.subtasks ? ['  subtasks: ' + r.subtasks + ' done, rolled into their top tasks; ' + r.child_rejected + ' sent back (' + r.child_rework_pct + '%)'] : []),
+    ...(r.tier && r.tier.turns ? [tierLine(r.tier)] : []),
+    routingLine(r.routing),
     '  person ' + fmtN(r.person_min) + ' min (' + fmtN(r.person_min_per_task) + '/task, ' + r.person_msgs + ' messages, ' + r.person_words + ' words, away ' + fmtN(r.away_min, 0) + ') | agents ' + fmtN(r.agent_min) + ' min (' + fmtN(r.agent_min_per_task) + '/task), parallelism ' + fmtN(r.parallelism) + ', waiting for the person ' + fmtN(r.waiting_for_person_min) + ' min | ' + r.questions + ' question' + (r.questions === 1 ? '' : 's') + ' to the person waited ' + fmtN(r.question_wait_min, 0) + ' min',
   ]
 }

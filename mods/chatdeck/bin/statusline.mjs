@@ -9,6 +9,7 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync, realpathSync } from
 import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { memberContext, tierStatus } from './tokens.mjs'
 
 export function saveStatus(input, env = process.env) {
   let data
@@ -31,7 +32,8 @@ export function saveStatus(input, env = process.env) {
   if (env.CHATDECK_STATUSLINE_TEXT === '1') {
     const m = data.model && data.model.display_name
     const ctx = data.context_window && data.context_window.used_percentage
-    return [m, ctx != null ? 'ctx ' + Math.round(ctx) + '%' : null].filter(Boolean).join(' · ')
+    const mc = memberContext(data), ts = mc ? tierStatus(data.model && (data.model.id || data.model.display_name), mc.tokens) : null // a model priced by prompt length: say where it stands (T212)
+    return [m, ctx != null ? 'ctx ' + Math.round(ctx) + '%' : null, ts && (ts.over || ts.near) ? (ts.over ? 'OVER ' : 'near ') + Math.round(ts.line / 1000) + 'k line (' + ts.factor + 'x)' : null].filter(Boolean).join(' · ')
   }
   return ''
 }

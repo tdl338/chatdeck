@@ -3,6 +3,9 @@
 // the outcome, who decided, the team and member, and for a permission prompt how long it waited.
 //   { t, ev: 'answer', team, member, tool, cls, outcome: allow | allow-always | deny | other | resolved, by: person | terminal, waitMs }   a permission prompt in a chat card
 //   { t, ev: 'gate',   team, member, tool, cls, rule: push|pr|release|install|rm, outcome: deny | ask | allow, by: rule | policy | decision }  the task-board gate's fixed rules
+//   { t, ev: 'seen',    team, member, kind, tool }   the watchdog first saw a member stopped on a prompt in its terminal (any terminal, not only one open in the chat view)
+//   { t, ev: 'blocked', team, member, kind, tool, waitMs, by: 'terminal' }   that stop ended (answered there, or by auto mode; who is not visible to the watchdog)
+//   kind: permission | startup (trust or MCP prompt before the first turn) | question | other. tool: the tool word of the prompt text, never its command or folder.
 // Rollups (rollup) and suggestions (candidates) only ever SUGGEST: nothing is added to anyone's rules.
 
 export const CANDIDATE_MIN = 5 // approvals of a class, none ever denied, before it is suggested
@@ -145,3 +148,30 @@ export function rollupText(r, { days = 7 } = {}) {
   return L.join('\n')
 }
 export const parseLines = (text) => String(text || '').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean)
+
+/** What kind of stop a watchdog status is. */
+export const blockKind = (kind) => /startup/i.test(kind || '') ? 'startup' : /permission/i.test(kind || '') ? 'permission' : /question|ask/i.test(kind || '') ? 'question' : 'other'
+/** The tool word of a status message such as "Claude needs your permission to use Bash": just that word, never a command or a path. */
+export const blockTool = (msg) => { const m = /\buse\s+([A-Za-z_][\w-]{0,19})/.exec(String(msg || '')); return m ? m[1] : 'unknown' }
+/** Blocked-member tracker for the watchdog: seen() each tick a member is stopped, clear() each tick it is not. log(entry) gets `seen` once per stop and `blocked` (with waitMs) when it ends. */
+export function blockTracker(log, now = Date.now) {
+  const open = new Map()
+  return {
+    seen(member, kind, msg) { if (open.has(member)) return; const e = { kind: blockKind(kind), tool: blockTool(msg) }; open.set(member, { ...e, at: now() }); log({ ev: 'seen', member: member.split('/').pop(), ...e }) },
+    clear(member) { const c = open.get(member); if (!c) return; open.delete(member); log({ ev: 'blocked', member: member.split('/').pop(), kind: c.kind, tool: c.tool, waitMs: now() - c.at, by: 'terminal' }) },
+    open: () => open.size,
+  }
+}
+/** Summary of seen/blocked entries: per kind and tool: count, median and max wait; and the share of stops the person could not have skipped (all of them: only they answer). */
+export function promptsRollup(entries, { from = 0, team = null } = {}) {
+  const win = entries.filter((e) => (e.ev === 'seen' || e.ev === 'blocked') && (!team || e.team === team) && Date.parse(e.t) >= from)
+  const ended = win.filter((e) => e.ev === 'blocked'), by = {}
+  for (const e of ended) { const k = e.kind + (e.tool && e.tool !== 'unknown' ? ':' + e.tool : ''); (by[k] = by[k] || []).push(e.waitMs) }
+  const rows = Object.entries(by).map(([k, w]) => ({ what: k, n: w.length, median_s: Math.round(med(w) / 100) / 10, max_s: Math.round(Math.max(...w.filter((x) => typeof x === 'number'), 0) / 100) / 10 })).sort((a, b) => b.n - a.n)
+  const members = {}; for (const e of win.filter((x) => x.ev === 'seen')) members[e.member] = (members[e.member] || 0) + 1
+  return { seen: win.filter((e) => e.ev === 'seen').length, ended: ended.length, still_open: Math.max(0, win.filter((e) => e.ev === 'seen').length - ended.length), rows, members }
+}
+export function promptsText(r, label) {
+  if (!r.seen) return 'Prompts (' + label + '): none recorded yet. The watchdog logs every stop of a member on a prompt from now on.'
+  return ['Prompts (' + label + '): ' + r.seen + ' stops (' + r.ended + ' ended, ' + r.still_open + ' open)', ...r.rows.map((x) => '  ' + x.what + ': ' + x.n + ', median wait ' + x.median_s + ' s, longest ' + x.max_s + ' s'), '  by member: ' + (Object.entries(r.members).map(([m, n]) => m + ' ' + n).join(', ') || 'none'), '  Wait is measured at the watchdog\'s 20 s tick; who answered is not visible there (the person in the terminal, or auto mode).'].join('\n')
+}

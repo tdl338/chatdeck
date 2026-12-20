@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // B9: the lead's state after a compaction: open asks with their tasks, interrupted and in-review tasks, installed-not-released, questions for the
 // person and the active standing authorizations. A member's brief is unchanged.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'

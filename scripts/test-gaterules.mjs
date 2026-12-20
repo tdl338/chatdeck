@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Tests for the task-board gate's fixed rules (bin/gaterules.mjs, wired into bin/taskgate.mjs).
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
@@ -73,7 +74,7 @@ await t('C2: a decision with a note counts by its start (allow, forbid, every ki
   assert.equal(A('allow all (they trust the team today)'), 'install,pr,push,release,rm'); assert.equal(A('allow all', 'forbid release, push -- after release 0.1.23'), 'install,pr,rm'); assert.equal(A('allow install', 'forbid install -- after install-dev feat/x'), '')
   assert.equal(A('allow install\n\nContext: a.md'), 'install'); assert.equal(A('allow install -- once'), 'install'); assert.equal(A('forbid install (not now)'), '')
   for (const no of ['allow installation', 'allow nothing', 'allow', 'allow the install', "don't allow push", 'Release v1 is fine', 'allow install-dev on friday', 'allowed push']) assert.equal(A(no), '', no)
-  assert.deepEqual(R.parseDecision('allow install (any explanation)'), { verb: 'allow', kinds: ['install'], note: 'any explanation' }); assert.equal(R.parseDecision('hello'), null)
+  assert.deepEqual(R.parseDecision('allow install (any explanation)'), { verb: 'allow', kinds: ['install'], once: false, note: 'any explanation' }); assert.equal(R.parseDecision('hello'), null)
 })
 await t('the gate refuses before looking at the board, tells how to allow it, and a decision lifts it', () => {
   const team = 'tg', d = join(process.env.HERDR_APP_HOME, 'chatdeck-data', 'teams', team); mkdirSync(d, { recursive: true })
@@ -133,5 +134,36 @@ await t('T70: gh read-only (release list/view, pr list/view, api GET) passes; wr
     assert.equal(kind(c), 'release:deny', c)
   assert.equal(kind('gh pr create'), 'pr:deny'); assert.equal(kind('gh pr merge 3'), 'pr:deny'); assert.equal(kind('echo ok; gh release list; gh release create v1'), 'release:deny')
 })
+await t('T180 (b): a > inside quotes or in the body of a script-interpreter heredoc is not a redirect (real redirects still are)', () => {
+  const AH = HOME + '/.config/herdr-app', cwd = { ...ctx(), cwd: AH + '/mods/chatdeck' } // inside the installed folder: a wrongly read "20" would resolve under it
+  const k = (c) => { const r = R.checkRules('Bash', { command: c }, cwd); return r ? r.kind + ':' + r.action : null }
+  for (const c of ["grep -c '>20' " + AH + '/log', 'grep -c ">20" ' + AH + '/log', "echo 'a >b' " + AH + '/x', 'echo a\\>b ' + AH + '/x', "python3 -c 'print(1>2)' " + AH + '/x',
+    "python3 - <<'E'\nrows = [r for r in open('" + AH + "/log') if len(r)>20]\nprint(len(rows) > 3)\nE", "node - <<'E'\nif (a >20) console.log(1)\nE"])
+    assert.equal(k(c), null, c)
+  for (const c of ['echo x > ' + AH + '/f', 'echo x >"' + AH + '/f"', 'echo x 2>' + AH + '/f', "echo 'a>b' > " + AH + '/f', "python3 - <<'E' > " + AH + "/f\nprint(1>2)\nE", "bash - <<'E'\necho x > " + AH + "/f\nE"])
+    assert.equal(k(c), 'install:deny', c)
+})
+await t('T180 (a): VAR=path and a for loop over literal names are read; an unresolvable variable still asks', () => {
+  const S = '/private/tmp/claude-1/s/1/scratchpad'
+  for (const c of ['S=' + S + '; rm -rf $S/x', 'S=' + S + '; for f in a b; do rm -r $S/$f.moved; done', 'cd / && S=' + S + '; for f in a.txt b-c; do rm -r "$S/$f"; done', 'D=$(mktemp -d); rm -rf $D/src', 'for f in x y; do rm -rf /tmp/z/$f; done'])
+    assert.equal(kind(c), null, c)
+  for (const c of ['rm -rf $D/src', 'for f in $(ls); do rm -r /tmp/z/$f; done', 'for f in *; do rm -r /tmp/z/$f; done', 'for f in ../../x; do rm -r /tmp/z/$f; done', 'S=' + S + '; for f in a ../../../../../../etc; do rm -r $S/$f; done', 'for f in a b; do rm -rf $X/$f; done', 'S=' + S + '; rm -rf $S/../../../../../../x', 'TMPDIR=/Users/other; rm -rf $TMPDIR/p', 'for f in a; do rm -rf /Users/other/$f; done'])
+    assert.equal(kind(c), 'rm:ask', c)
+})
+await t('T180 (c): a team function wrapper is the team CLI (team branches --prune is seen through it)', () => {
+  const w = 't(){ node ' + HOME + '/.config/herdr-app/mods/chatdeck/bin/team.mjs "$@"; }; '
+  assert.equal(kind(w + 't board'), null); assert.equal(kind(w + 't branches --prune'), 'rm:ask'); assert.equal(kind(w + 't branches --prune --dry'), null)
+  assert.deepEqual([...R.teamFunctions(w + 't board; node x.js')], ['t']); assert.equal(R.teamFunctions('t(){ node a.js "$@"; }').size, 0)
+})
 rmSync(home0, { recursive: true, force: true })
 if (!process.exitCode) process.stdout.write('gaterules: ' + passed + ' tests passed\n')
+await t('R1: "approve release A<n>" is one pending approval, "spent release A<n>" closes it, and it is no allow decision', () => {
+  assert.deepEqual(R.parseReleaseApproval('approve release A14 -- Q15'), { verb: 'approve', request: 'A14' })
+  assert.equal(R.parseReleaseApproval('approve release'), null); assert.equal(R.parseReleaseApproval('allow release'), null)
+  assert.equal(R.parseDecision('approve release A14'), null)
+  const d = (...x) => x.map((text) => ({ text }))
+  assert.deepEqual(R.pendingReleaseApprovals(d('approve release A14')), ['A14'])
+  assert.deepEqual(R.pendingReleaseApprovals(d('approve release A14', 'spent release A14 -- after release 0.1.23')), [])
+  assert.deepEqual(R.pendingReleaseApprovals(d('approve release A14', 'spent release A14', 'approve release A14', 'approve release A15')), ['A14', 'A15'])
+  assert.equal(R.allowedKinds(d('approve release A14')).size, 0, 'opens nothing by itself')
+})

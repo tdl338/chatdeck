@@ -196,6 +196,16 @@
                   "part": "hub"
                 }
               }
+            },
+            {
+              "id": "dash",
+              "type": "block",
+              "content": {
+                "mod": "chatdeck",
+                "props": {
+                  "part": "dash"
+                }
+              }
             }
           ]
         }

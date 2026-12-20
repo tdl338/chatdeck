@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // B2: snapshots of uncommitted work never touch the branch, the index or the shared stash; restore puts them back.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'

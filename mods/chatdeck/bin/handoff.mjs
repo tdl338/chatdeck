@@ -26,7 +26,7 @@ export function resumeBrief(teamId, task, { cwd, restore = true, member = '' } =
   if (task.brief) L.push('Brief: ' + task.brief)
   if (task.done_when && task.done_when.length) L.push('Done when:', ...task.done_when.map((x) => '  [ ] ' + x))
   if (task.spec) L.push('Spec: ' + task.spec)
-  L.push(...planLines(task, 5))
+  L.push(...planLines(task, 5, (() => { try { return boardOf(teamId).tasks } catch { return null } })()))
   const last = lastCheckpoint(task)
   L.push(last ? 'Carry on from the last checkpoint' + (last.next ? ': next is "' + last.next + '"' : '') + '.' : 'No checkpoint was recorded: start from the commits and the work in the tree below.')
   let restored = null, snapshot = null

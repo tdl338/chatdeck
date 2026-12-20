@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 // Tests for the watchdog's "everyone idle" nudge to the lead (idleNudgeDue in bin/teamkit.mjs): it backs off while the
 // board does not change, starts over when it does, and leaves an empty board alone once a digest followed the last nudge.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, symlinkSync, existsSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { makeWorld, BIN } from './lib-fakeherdr.mjs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'mods', 'chatdeck', 'bin')
 process.env.HERDR_APP_HOME = mkdtempSync(join(tmpdir(), 'idlenudge-'))
-const { idleNudgeDue, idleNudgeLogText, boardSig, NUDGE_CAP } = await import(pathToFileURL(join(bin, 'teamkit.mjs')).href)
+const { idleNudgeDue, idleNudgeLogText, boardSig, NUDGE_CAP, pendingWork, pendingExtras } = await import(pathToFileURL(join(bin, 'teamkit.mjs')).href)
 let passed = 0
 const t = (name, fn) => { try { fn(); passed++ } catch (e) { console.log('FAIL ' + name + '\n' + (e.stack || e)); process.exitCode = 1 } }
 const MIN = 60000, idle = 5 * MIN, T0 = 1e12
@@ -65,4 +68,31 @@ t('boardSig counts each status', () => {
   assert.equal(boardSig([{ status: 'todo' }, { status: 'todo' }, { status: 'done' }, { status: 'review' }]), '2/0/1/0/1')
   assert.equal(boardSig([]), '0/0/0/0/0')
 })
+t('R7: pendingWork lists owned todo/doing/review tasks, open requests and undelivered answers; done, unowned and closed ones do not count', () => {
+  const tasks = [{ id: 'T1', title: 'a', owner: 'x', status: 'todo' }, { id: 'T2', title: 'b', owner: 'y', status: 'done' }, { id: 'T3', title: 'c', status: 'todo' }, { id: 'T4', title: 'd', owner: 'z', status: 'review' }]
+  const p = pendingWork({ tasks, requests: [{ id: 'R1', from: 'lead', to: 'x', status: 'open' }, { id: 'R2', from: 'lead', to: 'x', status: 'closed' }], answers: [{ id: 'Q5' }] })
+  assert.equal(p.items.length, 4); assert.match(p.items[0], /^T1 a \[x\] \(todo\)/); assert.ok(p.items.some((x) => /request R1/.test(x)) && !p.items.some((x) => /R2|T2|T3/.test(x)) && p.items.some((x) => /Q5/.test(x)))
+  assert.equal(pendingWork({ tasks: [{ id: 'T2', owner: 'y', status: 'done' }, { id: 'T3', status: 'todo' }] }), null)
+  assert.notEqual(p.sig, pendingWork({ tasks }).sig, 'the signature changes with the pending set, so the lead is told once per state')
+  assert.equal(pendingExtras(p), 'request R1 from lead to x unanswered; answer to Q5 not delivered yet'); assert.equal(pendingExtras(pendingWork({ tasks })), '')
+  const lockedT = [{ id: 'T7', owner: 'x', status: 'todo', not_before: new Date(Date.now() + 3600000).toISOString() }]; assert.equal(pendingWork({ tasks: lockedT }), null, 'a locked task is not pending'); assert.equal(pendingWork({ tasks: [{ ...lockedT[0], not_before: new Date(Date.now() - 1000).toISOString() }] }).items.length, 1)
+})
+{
+  // R7 through the real watchdog: all members idle for 2+ minutes with an owned todo task: the lead hears it once, with what is pending
+  const w = makeWorld()
+  if (!existsSync(join(w.app, 'mods', 'chatdeck', 'bin', 'team.mjs'))) { mkdirSync(join(w.app, 'mods'), { recursive: true }); symlinkSync(join(BIN, '..'), join(w.app, 'mods', 'chatdeck')) }
+  const lead = w.addMember('lead', { role: 'lead' }); w.addMember('worker')
+  const J = (f, v) => writeFileSync(join(w.dir, f), JSON.stringify(v))
+  J('board.json', { tasks: [{ id: 'T9', title: 'pending thing', owner: 'worker', status: 'todo', updated: new Date().toISOString() }] })
+  const watch = () => spawnSync('node', [join(BIN, 'watchdog.mjs'), '--team', w.teamId, '--once'], { encoding: 'utf8', cwd: w.home, env: w.env })
+  const told = () => w.callArgs().filter((c) => c[0] === 'send' && c[1] === lead && /Also pending/.test(c[2] || ''))
+  const age = (ms) => { const f = join(w.dir, 'watch-state.json'), S = JSON.parse(readFileSync(f, 'utf8')); S.idleSince = Date.now() - ms; writeFileSync(f, JSON.stringify(S)) }
+  t('R7: one idle nudge after 5 minutes names the pending requests and answers; nothing earlier; not again for the same state', () => {
+    J('board.json', { tasks: [{ id: 'T9', title: 'pending thing', owner: 'worker', status: 'todo', updated: new Date().toISOString() }] }); J('requests.json', [{ id: 'R1', from: 'lead', to: 'worker', status: 'open', at: new Date().toISOString(), text: 'x' }])
+    watch(); age(3 * MIN); watch(); assert.equal(told().length, 0, 'before the idle time nothing is sent'); age(6 * MIN); watch()
+    assert.equal(told().length, 1, 'one message'); assert.match(told()[0][2], /T9 pending thing \[worker\] \(todo\)[\s\S]*Also pending: request R1 from lead to worker unanswered/)
+    age(7 * MIN); watch(); assert.equal(told().length, 1, 'not again for the same state')
+  })
+
+}
 console.log(passed + ' passed'); if (process.exitCode) process.exit(1)

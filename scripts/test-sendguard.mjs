@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Tests for lib/sendguard.js: a message with an attachment that Claude Code's @-menu swallowed the Enter of is submitted by pressing Enter again,
 // delivery is checked before "Sending" ends, and a double send is refused. The terminal is a stub that behaves as the person's repro did.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'

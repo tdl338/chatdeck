@@ -22,7 +22,7 @@ import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { developerOn } from './devmode.mjs'
-import { rollingWindows, addMarker, THIN_TASKS, OPUS_BASELINE, teamIds, viewOf, mergeViews, metricsOf } from './stats.mjs'
+import { rollingWindows, addMarker, THIN_TASKS, OPUS_BASELINE, teamIds, viewOf, mergeViews, metricsOf, gitFor } from './stats.mjs'
 
 const SELF = fileURLToPath(import.meta.url)
 const appHome = () => process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app')
@@ -89,7 +89,7 @@ export function statusOf({ rows, markers = [], now = Date.now(), overall = null,
   const series = (f) => rows.map(f)
   const subject = teams.length ? 'All ' + teams.length + ' team' + (teams.length === 1 ? '' : 's') : 'All teams' // the one-line note of how many teams are included
   const caption = (vals, show) => vals.slice(-BARS).map((v) => (v == null ? '-' : show(v))).join(' · ') // the bars' values, oldest first: one line (the subject is in the headline, the markers have their own list)
-  const costS = series((r) => r.cost_per_task), personS = series((r) => r.person_min_per_task), agentS = series((r) => r.agent_min_per_task), waitS = series(wait)
+  const costS = series((r) => r.cost_per_task), personS = series((r) => r.person_min_per_task), agentS = series((r) => r.agent_min_per_task), waitS = series(wait), k1S = series((r) => r.cost_per_1k_lines == null ? null : r.cost_per_1k_lines), lptS = series((r) => r.lines_per_task == null ? null : r.lines_per_task)
   const thinNote = cur && cur.thin ? 'Only ' + n + ' completed task' + (n === 1 ? '' : 's') + ' in the last 7 days (fewer than ' + THIN_TASKS + ') for ' + subject + ': read the numbers as noise.' : ''
   const trendWord = cur && cur.thin ? 'too few tasks' : ({ better: 'cheaper', worse: 'dearer', flat: 'about the same', thin: 'no trend yet' })[trend]
   const plural = (k, w) => k + ' ' + w + (k === 1 ? '' : 's')
@@ -102,9 +102,12 @@ export function statusOf({ rows, markers = [], now = Date.now(), overall = null,
     trend, better: trend === 'better', worse: trend === 'worse', thin: trend === 'thin', is_thin: Boolean(ocur && ocur.thin),
     tasks: n, tasks_before: prev ? prev.tasks : 0,
     head_line: subject + ' · ' + plural(n, 'task') + ' (' + (prev ? prev.tasks : 0) + ' before) · ' + money(cur && cur.cost_per_task) + '/task · ' + trendWord,
-    detail_line: ['Total cost ' + money(cur && cur.cost) + ' in the last 7 days.', thinNote, trendNote, ''].filter(Boolean).join(' '), // the More view's text: what the headline leaves out
+    detail_line: ['Total cost ' + money(cur && cur.cost) + ' in the last 7 days.', cur && cur.excluded_tasks ? cur.excluded_tasks + ' resume/empty task' + (cur.excluded_tasks === 1 ? '' : 's') + ' left out (resume notices; no commits, no files, under $0.05).' : '', 'Research, reviews and installs add cost but no lines.', thinNote, trendNote, ''].filter(Boolean).join(' '), // the More view's text: what the headline leaves out
     more, // the card shows the details too
     r_cost: pair(cur && cur.cost_per_task, prev && prev.cost_per_task, money),
+    r_per1k: pair(cur && cur.cost_per_1k_lines, prev && prev.cost_per_1k_lines, money),
+    r_lines: pair(cur && cur.lines_per_task, prev && prev.lines_per_task, (x) => String(Math.round(x))),
+    r_nocode: pair(cur && cur.no_code_pct, prev && prev.no_code_pct, pctText),
     r_median: pair(cur && cur.cost_per_task_median, prev && prev.cost_per_task_median, money),
     r_person: pair(cur && cur.person_min_per_task, prev && prev.person_min_per_task, mins),
     r_agent: pair(cur && cur.agent_min_per_task, prev && prev.agent_min_per_task, mins),
@@ -115,8 +118,8 @@ export function statusOf({ rows, markers = [], now = Date.now(), overall = null,
     r_fallback: pair(cur && cur.jev_fallback_pct, prev && prev.jev_fallback_pct, pctText),
     r_rework: pair(cur && cur.rework_pct, prev && prev.rework_pct, pctText),
     r_reuse: pair(cur && cur.reuse_pct, prev && prev.reuse_pct, pctText),
-    cost_hist: barsOf(costS), person_hist: barsOf(personS), agent_hist: barsOf(agentS), wait_hist: barsOf(waitS),
-    cost_cap: caption(costS, money), person_cap: caption(personS, mins), agent_cap: caption(agentS, mins), wait_cap: caption(waitS, mins),
+    cost_hist: barsOf(costS), person_hist: barsOf(personS), agent_hist: barsOf(agentS), wait_hist: barsOf(waitS), per1k_hist: barsOf(k1S), lines_hist: barsOf(lptS),
+    cost_cap: caption(costS, money), person_cap: caption(personS, mins), agent_cap: caption(agentS, mins), wait_cap: caption(waitS, mins), per1k_cap: caption(k1S, money), lines_cap: caption(lptS, (x) => String(Math.round(x))),
     markers: markers.slice(-6).reverse().map((m) => ({ label: m.label, when: day(m.t) + (barAt(m) ? ' · bar ' + barAt(m) : ''), detail: m.auto ? 'noted by itself' : 'marked by you', tone: 'muted', t: nowS(m.t) })),
     has_markers: markers.length > 0,
     note: 'Estimated at API list prices from transcripts, not billed per token. A negative saving means more was spent than that baseline.',
@@ -134,10 +137,10 @@ const saveSel = (patch) => writeJson(selFile(), { ...readJson(selFile(), {}), ..
 /** Work everything out for all teams together (each team is read for the roll-up; `team stats --team <id>` shows one). */
 export function compute(now = Date.now(), more = moreOn()) {
   const ids = teamIds(), views = ids.map((id) => viewOf(id, now, memo)), all = mergeViews(views)
-  const wins = rollingWindows(now, BARS), rowsOf = (v) => wins.map((w) => metricsOf(w, v))
-  const allRows = rowsOf(all), per = views.map((v) => ({ id: v.team, name: v.name, view: v, rows: rowsOf(v) }))
+  const wins = rollingWindows(now, BARS), rowsOf = (v, git = false) => wins.map((w) => metricsOf(w, v, git ? gitFor(v, w.from, w.to) : null)) // git (changed lines) only for the roll-up shown: it is the costly part
+  const allRows = rowsOf(all, true), per = views.map((v) => ({ id: v.team, name: v.name, view: v, rows: rowsOf(v) }))
   const can = per.filter((t) => trendOf(t.rows[t.rows.length - 1], t.rows[t.rows.length - 2]) !== 'thin') // teams that can be compared with their own earlier week
-  const trendRows = can.length === per.length ? allRows : rowsOf(mergeViews(can.map((t) => t.view)))
+  const trendRows = can.length === per.length ? allRows : rowsOf(mergeViews(can.map((t) => t.view)), true)
   const out = statusOf({ rows: allRows, markers: all.markers, now, overall: { trend_rows: trendRows, trend_teams: can.length }, teams: per, more })
   return { out, list: all.list, rows: allRows }
 }
@@ -154,7 +157,7 @@ function heartbeat() { const s = readJson(statusFile(), null); if (!s) return fa
 
 function human(o, rows) {
   const lines = ['Efficiency, all teams together: ' + o.chip + ', trend ' + o.trend, o.head_line, o.detail_line,
-    '  cost per task      ' + o.r_cost, '  median             ' + o.r_median, '  person per task    ' + o.r_person, '  agents per task    ' + o.r_agent, '  waiting for you    ' + o.r_wait, '  questions to you   ' + o.r_questions,
+    '  cost per task      ' + o.r_cost, '  per 1k lines       ' + o.r_per1k, '  lines per task     ' + o.r_lines, '  tasks with no code ' + o.r_nocode, '  median             ' + o.r_median, '  person per task    ' + o.r_person, '  agents per task    ' + o.r_agent, '  waiting for you    ' + o.r_wait, '  questions to you   ' + o.r_questions,
     '  vs lead\'s model   ' + o.r_saving, '  vs all on Opus     ' + o.r_opus, '  Jev fell back      ' + o.r_fallback, '  rework             ' + o.r_rework, '  reuse              ' + o.r_reuse]
   lines.push('Cost per task by 7-day window: ' + o.cost_cap)
   for (const m of o.markers) lines.push('  marker ' + m.when + ' ' + m.label)

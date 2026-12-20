@@ -85,3 +85,11 @@ export function judge(ctx, idleMs) {
 export function candidateLine(cands, leftMin) {
   return 'Close candidates: ' + cands.map((c) => c.name + ' (idle ' + (c.idleMin >= 120 ? Math.round(c.idleMin / 6) / 10 + 'h' : c.idleMin + ' min') + (c.last ? ', last ' + c.last : '') + ', ' + c.why + '; resumable)').join('; ') + (leftMin == null ? '. Idle closing is off: nothing closes by itself. Close one with team stop <member> (team resume brings it back); team heal set idle_close=on turns closing on.' : '. Keep any with team keep <member> "<why>"; the rest close in ' + leftMin + ' min.')
 }
+
+// T132: is idle closing on for this team? The team's own team.json idle_close (true/false) wins; a team that never chose follows the global heal setting.
+// On: the watchdog closes by itself after the countdown and does NOT message the lead about candidates; the closes are folded into the next message the lead gets anyway.
+export const idleCloseOf = (info, globalOn = false) => { const v = info && info.idle_close; return { on: typeof v === 'boolean' ? v : Boolean(globalOn), own: typeof v === 'boolean' } }
+/** The one line that carries closes into a lead message ("closed idle: x (idle 70 min), y ..."), or '' when there are none. */
+export const closedLine = (list) => (list && list.length) ? 'Closed idle by the watchdog: ' + list.map((c) => c.name + ' (idle ' + c.idleMin + ' min; team resume ' + c.name + ')').join(', ') + '.' : ''
+/** Put the line inside a lead message: before the closing </team-message> tag when there is one, else after it. */
+export const foldClosed = (text, line) => { if (!line) return text; const i = String(text).lastIndexOf('</team-message>'); return i < 0 ? text + '\n\n' + line : text.slice(0, i) + ' ' + line + text.slice(i) }

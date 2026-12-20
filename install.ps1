@@ -29,6 +29,8 @@ Copy-Replace "$src\mods\chatdeck"         "$app\mods\chatdeck"         'chatdeck
 Copy-Replace "$src\mods\chatdeck-toast"   "$app\mods\chatdeck-toast"   'chatdeck-toast'
 Copy-Replace "$src\claude\skills\chatdeck-team" "$claude\skills\chatdeck-team" 'skill-chatdeck-team'
 Copy-Replace "$src\claude\skills\team-digest"   "$claude\skills\team-digest"   'skill-team-digest'
+Copy-Replace "$src\claude\skills\design-board" "$claude\skills\design-board" 'skill-design-board'
+Copy-Replace "$src\claude\skills\improvement-round" "$claude\skills\improvement-round" 'skill-improvement-round'
 Copy-Replace "$src\bin\team"     "$bin\team"     'team'
 Copy-Replace "$src\bin\team.cmd" "$bin\team.cmd" 'team.cmd'
 Write-Host ""

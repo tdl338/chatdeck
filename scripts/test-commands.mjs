@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Tests for chat commands (bin/commands.mjs, bin/commandsio.mjs): built-ins, the person's own files, validation, /cd- names, and the gate on team commands.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'

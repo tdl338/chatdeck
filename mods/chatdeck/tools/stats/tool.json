@@ -19,6 +19,9 @@
   ] },
   {"type": "rows", "title": "Details", "when": "more", "rows": [
    {"k": "Median cost", "v": "{r_median}"},
+   {"k": "Cost per 1k lines", "v": "{r_per1k}"},
+   {"k": "Lines per task", "v": "{r_lines}"},
+   {"k": "Tasks with no code", "v": "{r_nocode}"},
    {"k": "Waiting for you", "v": "{r_wait}"},
    {"k": "Questions to you", "v": "{r_questions}"},
    {"k": "Jev fell back", "v": "{r_fallback}"},
@@ -29,6 +32,8 @@
   {"type": "text", "text": "{detail_line}", "when": "more"},
   {"type": "events", "title": "Markers", "list": "markers", "limit": 3, "popover_limit": 2, "tone": "tone", "title_text": "{label}", "value": "{when}", "empty": "No markers yet", "side": "right"},
   {"type": "chart", "title": "Cost per task", "history": "cost_hist", "min": 0, "max": 100, "caption": "{cost_cap}", "popover": false, "side": "right"},
+  {"type": "chart", "title": "Cost per 1k lines", "history": "per1k_hist", "min": 0, "max": 100, "caption": "{per1k_cap}", "popover": false, "side": "right", "when": "more"},
+  {"type": "chart", "title": "Lines per task", "history": "lines_hist", "min": 0, "max": 100, "caption": "{lines_cap}", "popover": false, "side": "right", "when": "more"},
   {"type": "chart", "title": "Your time per task", "history": "person_hist", "min": 0, "max": 100, "caption": "{person_cap}", "popover": false, "side": "right"},
   {"type": "chart", "title": "Agent time per task", "history": "agent_hist", "min": 0, "max": 100, "caption": "{agent_cap}", "popover": false, "side": "right", "when": "more"},
   {"type": "chart", "title": "Waiting for you, per task", "history": "wait_hist", "min": 0, "max": 100, "caption": "{wait_cap}", "popover": false, "side": "right", "when": "more"},

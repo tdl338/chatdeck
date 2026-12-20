@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Tests for bin/evidence.mjs, `team check`, `team verify` and the gate reading `team check`'s inner command: a temp git repository, a temp app home.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'

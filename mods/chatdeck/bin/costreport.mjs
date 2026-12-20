@@ -46,7 +46,7 @@ async function analyze(path, since) {
         if (inside && ctx > 0) {
           calls++; ctxRead += ctx; model = j.message.model || model
           first = first || j.timestamp; last = j.timestamp || last
-          const p = priceOf(j.message.model)
+          const p = priceOf(j.message.model, (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0))
           const cc = u.cache_creation || {}
           const w5 = cc.ephemeral_5m_input_tokens ?? (cc.ephemeral_1h_input_tokens == null ? (u.cache_creation_input_tokens || 0) : 0), w1h = cc.ephemeral_1h_input_tokens || 0
           cw += (u.cache_creation_input_tokens || 0)
@@ -80,7 +80,7 @@ async function analyze(path, since) {
       }
       const m = msgs.get(mid)
       const o = u.output_tokens || 0
-      if (o > m.out) { if (m.inside) { out += o - m.out; const p = priceOf(j.message.model); if (p) money.output += (o - m.out) * p[1] / 1e6 } m.out = o }
+      if (o > m.out) { if (m.inside) { out += o - m.out; const p = priceOf(j.message.model, (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0)); if (p) money.output += (o - m.out) * p[1] / 1e6 } m.out = o }
       for (const c of j.message.content || []) {
         if (c.type === 'text') { const t = T(c.text); m.vis += t; add('replies & notes', t) }
         else if (c.type === 'tool_use') { toolName[c.id] = c.name; const t = T(JSON.stringify(c.input || {})); m.vis += t; add(c.name === 'REPL' ? 'scripts the agent wrote' : 'other tool calls', t) }

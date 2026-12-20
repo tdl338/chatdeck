@@ -7,6 +7,8 @@ import { HOME } from './teamkit.mjs'
 import { readTranscript } from './transcript.mjs'
 import { history } from './history.mjs'
 import { runningOf } from './running.mjs'
+import { artifactsOf } from './artifacts.mjs'
+import { countWithKey, COUNT_MODEL } from './tokens.mjs'
 
 // Usage limits are the account's: each window (5-hour, weekly) from the newest session that reported it.
 function limits() {
@@ -43,6 +45,10 @@ export const JOBS = {
   history: (args) => JSON.stringify(history(args || {})),
   // args: terminal addresses.
   running: (args) => { const out = {}; for (const a of Array.isArray(args) ? args : []) { const r = runningOf(String(a)); if (r) out[a] = r } return JSON.stringify(out) },
+  // T189: { logs: [{ who, path }], specs, limit }: the artifacts and files for the fold on top of the chat.
+  artifacts: (args) => JSON.stringify(artifactsOf(args)),
   limits: () => JSON.stringify(limits()),
+  // T212: the size of a text, counted with Chatdeck's own key (this process's environment; members and the lead do not have it). Answers a number and where it came from, never the key.
+  count: async (args) => { const text = String((args && args.text) || ''), model = Object.hasOwn(COUNT_MODEL, args && args.model) ? args.model : 'sonnet'; if (text.length > 8 * 1024 * 1024) return JSON.stringify({ tokens: Math.ceil(text.length / 3), source: 'estimate', failed: 'too big' }); return JSON.stringify(await countWithKey(text, { model })) },
   ping: () => JSON.stringify({ ok: true }),
 }

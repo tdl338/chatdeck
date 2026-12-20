@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Tests for the fallback that shows the terminal's text when a dialog can't be parsed (mods/chatdeck/bin/dialog.mjs).
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { rawDialog, parseDialog, promptColumn, cleanQuestion } from '../mods/chatdeck/bin/dialog.mjs'
+import { looksLikeDialog, rawDialog, parseDialog, promptColumn, cleanQuestion } from '../mods/chatdeck/bin/dialog.mjs'
 
 let passed = 0
 const t = (name, fn) => { try { fn(); passed++ } catch (e) { process.stderr.write('FAIL ' + name + '\n' + (e.stack || e) + '\n'); process.exitCode = 1 } }
@@ -87,7 +88,7 @@ t('a plain one-column prompt reads as before', () => {
 })
 
 t('a long multi-line command keeps every line, whole, in order, without the dotted rule', () => {
-  const cmd = ['cd /Users/tlee/Projects/chatdeck && S=/private/tmp/claude-501/s/987471404670/scratchpad && APP=$HOME/.config/herdr-app', 'echo "$S" > $S/out.txt; cp -R $APP/mods/chatdeck $S/backup-$(date +%s) && git status --short', 'for f in mods/chatdeck/bin/*.mjs; do node --check "$f" || exit 1; done', 'git stash list && git log --oneline | head -3']
+  const cmd = ['cd $HOME/Projects/chatdeck && S=/private/tmp/claude-501/s/987471404670/scratchpad && APP=$HOME/.config/herdr-app', 'echo "$S" > $S/out.txt; cp -R $APP/mods/chatdeck $S/backup-$(date +%s) && git status --short', 'for f in mods/chatdeck/bin/*.mjs; do node --check "$f" || exit 1; done', 'git stash list && git log --oneline | head -3']
   const screen = [' ' + '─'.repeat(110), ' Bash command', '', '   Verify branch tip, install changes, restore install backup', ' ' + '╌'.repeat(108), ...cmd.map((c) => '   ' + c), ' ' + '╌'.repeat(108), '', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No'].join('\n')
   const d = parseDialog(screen), rows = d.context.split('\n').map((r) => r.trim())
   assert.equal(d.question, 'Do you want to proceed?')
@@ -95,6 +96,19 @@ t('a long multi-line command keeps every line, whole, in order, without the dott
   assert.ok(!rows.some((r) => /^[╌.·\s]+$/.test(r) && r.trim()), 'no dotted rule'); assert.ok(rows.indexOf(cmd[0]) < rows.indexOf(cmd[3]))
   assert.match(rows[0], /Bash command/)
   const dots = parseDialog(screen.replace(/╌+/g, (m) => '.'.repeat(m.length))); assert.ok(!dots.context.split('\n').some((r) => /^\.+$/.test(r.trim())))
+})
+
+t('a numbered menu whose options have long descriptions still reads (self-heal miss)', () => {
+  const desc = ['       a description line'].concat(Array(6).fill('       more description'))
+  const scr = ['────────────', '  What should live here?', '  ❯ 1. First', ...desc, '    2. Second', ...desc, '    3. Type something else', '', '  Enter to select · Esc to cancel'].join('\n')
+  const d = parseDialog(scr)
+  assert.equal(d.options.length, 3); assert.equal(d.question, 'What should live here?')
+})
+
+t('an input box with a notice is not a dialog; a menu is', () => {
+  assert.equal(looksLikeDialog('❯ Install\n\n∷ Login reached its time limit\n────\n❯ Once fixed, resend your message\n────\n  ⏵⏵ auto mode on'), false)
+  assert.equal(looksLikeDialog('  ❯ 1. Yes\n    2. No'), true)
+  assert.equal(looksLikeDialog('  Enter to select · Esc to cancel'), true)
 })
 
 t('the toast carries an identical copy (a mod cannot import from another)', () => {

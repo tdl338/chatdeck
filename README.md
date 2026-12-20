@@ -98,6 +98,8 @@ runaway agent command before it freezes the machine. Write your own with a statu
 `mods/chatdeck/tools/README.md`. The bar and the hub need the newer `layouts/chatdeck.json` (copy it again; updates never replace
 your layout). With an older layout the worst tool shows in the status bar and the hub opens as a popup.
 
+The **Dashboard** is the first row in the sidebar: one page with a health bar (watchdog, tools, usage limits), a map of which teams wait on you and for what, and a box at the bottom: type to filter the map, or press Enter to ask in a new chat that starts with your question and what the page shows. Its badge counts what needs you; click the badge to go to the next one. It needs the newer `layouts/chatdeck.json` too; with an older layout it opens as a popup.
+
 **Self-heal** is the second tool, for people who work on Chatdeck itself: it and the **System** sidebar area are hidden unless developer mode is on (`team dev on`). Chatdeck logs what it doesn't recognise (`team unhandled`); self-heal turns that into fixes. Its card
 shows what was caught, what is being fixed, and the `heal/*` branches waiting for review. A fix is an interactive Claude Code session (a member of the Chatdeck team, under **System** in the sidebar) in a git worktree on its
 own branch: you can watch it, answer it and ask for changes. It tests, and stops there: it never pushes, merges or touches your checkout or the installed Chatdeck. Automatic fixes are

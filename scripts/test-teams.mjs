@@ -2,6 +2,7 @@
 // Tests for the all-teams side of bin/stats.mjs: one view per team, the roll-up, the two baselines (the lead's model and a fixed Opus), a
 // negative saving, --team / --all, markers on one team or all, one cache per team, and git figures from each team's own folder.
 // Two fixture teams: A has an Opus lead and a Haiku worker, B a Sonnet lead and an Opus worker. Both number their tasks and questions T1, T2, Q1.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -40,8 +41,8 @@ function team(id, name, cwd, leadModel, workerModel) {
     { t: iso(base + 10 * MIN), kind: 'ask', from: 'w', question: 'Q1' }, { t: iso(base + 40 * MIN), kind: 'answer', question: 'Q1' },
   ].map((e) => JSON.stringify(e)).join('\n') + '\n')
   writeFileSync(join(td, 'board.json'), JSON.stringify({ tasks: [
-    { id: 'T1', owner: 'w', status: 'done', history: [h('taken', base + 4 * MIN), h('done', base + 10 * MIN)] },
-    { id: 'T2', owner: 'w', status: 'done', history: [h('taken', base + DAY + MIN), h('sent back', base + DAY + 8 * MIN), h('done', base + DAY + 10 * MIN)] }] }))
+    { id: 'T1', owner: 'w', status: 'done', commits: ['abc'], history: [h('taken', base + 4 * MIN), h('done', base + 10 * MIN)] },
+    { id: 'T2', owner: 'w', status: 'done', commits: ['abc'], history: [h('taken', base + DAY + MIN), h('sent back', base + DAY + 8 * MIN), h('done', base + DAY + 10 * MIN)] }] }))
 }
 team('opus-haiku', 'Opus Haiku', repo, 'claude-opus-5-5', 'claude-haiku-5-5')
 team('sonnet-opus', 'Sonnet Opus', wt, 'claude-sonnet-5-5', 'claude-opus-5-5')

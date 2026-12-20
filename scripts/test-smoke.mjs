@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Tests for the smoke runner (bin/smoke.mjs, `team smoke`): the pure parts, then real `herdr-app check` runs (skipped when herdr-app is not installed):
 // every part of the mod renders with the texts it should have, and a broken view is reported, not hidden.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, cpSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'

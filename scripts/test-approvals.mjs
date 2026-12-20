@@ -1,11 +1,14 @@
 // Tests for approval tracking (bin/approvals.mjs, the gate's log, team stats approvals).
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { parseDialog } from '../mods/chatdeck/bin/dialog.mjs'
-import { commandClass, dialogClass, answerKind, isPermission, rollup, rollupText, tracker, CANDIDATE_MIN } from '../mods/chatdeck/bin/approvals.mjs'
+import { commandClass, dialogClass, answerKind, isPermission, rollup, rollupText, tracker, blockTracker, blockKind, blockTool, promptsRollup, promptsText, CANDIDATE_MIN } from '../mods/chatdeck/bin/approvals.mjs'
+import { useFakeHc } from './lib-fakeherdr.mjs'
+useFakeHc(mkdtempSync(join(tmpdir(), 'fakehc-')))
 let n = 0
 const t = (name, f) => { try { f(); n++; console.log('ok', name) } catch (e) { console.error('FAIL', name, e.message); process.exitCode = 1 } }
 
@@ -99,4 +102,21 @@ t('team stats approvals reads the log and writes the panel file', () => {
     assert.ok(e, 'a gate entry'); assert.equal(e.rule, 'push'); assert.equal(e.team, 'gp'); assert.ok(['deny', 'ask'].includes(e.outcome)); assert.ok(!/SECRET123|origin/.test(txt))
   })
 }
+t('R4: the block tracker logs seen once and a blocked entry with the wait; no command or folder is kept', () => {
+  let now = 1000; const log = []; const b = blockTracker((e) => log.push(e), () => now)
+  b.seen('t/m1', 'permission', 'Claude needs your permission to use Bash: rm -rf /secret/path'); now += 5000; b.seen('t/m1', 'permission', 'again'); assert.equal(log.length, 1)
+  b.seen('t/m2', 'startup prompt', 'Do you trust /Users/x/folder?'); now += 25000; b.clear('t/m1'); b.clear('t/m1'); b.clear('t/zzz')
+  assert.deepEqual(log.map((e) => e.ev + ':' + e.member), ['seen:m1', 'seen:m2', 'blocked:m1'])
+  assert.equal(log[2].waitMs, 30000); assert.equal(log[2].kind, 'permission'); assert.equal(log[2].tool, 'Bash'); assert.equal(log[1].kind, 'startup'); assert.ok(!/secret|folder|Users/.test(JSON.stringify(log)))
+  assert.equal(b.open(), 1); assert.equal(blockKind('whatever'), 'other'); assert.equal(blockTool('nothing here'), 'unknown')
+})
+t('R4: promptsRollup and promptsText: counts per kind and tool, median and longest wait, open stops, window and team', () => {
+  const T = (m) => new Date(Date.now() - m * 60000).toISOString()
+  const es = [{ t: T(5), team: 'a', ev: 'seen', member: 'x', kind: 'permission', tool: 'Bash' }, { t: T(4), team: 'a', ev: 'blocked', member: 'x', kind: 'permission', tool: 'Bash', waitMs: 10000 },
+    { t: T(3), team: 'a', ev: 'seen', member: 'y', kind: 'permission', tool: 'Bash' }, { t: T(2), team: 'a', ev: 'blocked', member: 'y', kind: 'permission', tool: 'Bash', waitMs: 30000 },
+    { t: T(1), team: 'a', ev: 'seen', member: 'y', kind: 'startup', tool: 'unknown' }, { t: T(1), team: 'b', ev: 'seen', member: 'z', kind: 'other', tool: 'unknown' }, { t: T(99999), team: 'a', ev: 'seen', member: 'old', kind: 'other', tool: 'unknown' }]
+  const r = promptsRollup(es, { from: Date.now() - 3600000, team: 'a' })
+  assert.equal(r.seen, 3); assert.equal(r.ended, 2); assert.equal(r.still_open, 1); assert.deepEqual(r.rows, [{ what: 'permission:Bash', n: 2, median_s: 20, max_s: 30 }]); assert.deepEqual(r.members, { x: 1, y: 2 })
+  assert.match(promptsText(r, 'team a'), /3 stops \(2 ended, 1 open\)[\s\S]*permission:Bash: 2, median wait 20 s, longest 30 s/); assert.match(promptsText(promptsRollup([]), 'x'), /none recorded/)
+})
 console.log(n + ' passed')

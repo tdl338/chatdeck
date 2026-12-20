@@ -3,12 +3,15 @@
 // the real hook path (bash bin/chatdeck-hook prov, which spools) into the real helper (node helper.mjs --child, its prov
 // worker) under a temp HERDR_APP_HOME; then the database is asked who changed what and why. Also: a squash of the
 // branch still matches by fingerprint, old installs (no db, no helper) are fine, the hook is fast.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, readdirSync, existsSync, rmSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync, spawn } from 'node:child_process'
+import { useFakeHc } from './lib-fakeherdr.mjs'
+useFakeHc(mkdtempSync(join(tmpdir(), 'fakehc-')))
 const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'mods', 'chatdeck', 'bin')
 const root = mkdtempSync(join(tmpdir(), 'prov-'))
 const app = join(root, 'app'), repo = join(root, 'repo'), tr = join(root, 'session.jsonl')

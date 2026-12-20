@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Tests for team branches (bin/branches.mjs): the list and the prune, in a temp repository; and the gate's ask for a real prune.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'

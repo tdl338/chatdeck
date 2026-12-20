@@ -209,3 +209,11 @@ export function verifyText(id, title, r) {
   for (const f of r.flags) L.push('  ' + (f.level === 'high' ? 'HIGH' : f.level === 'warn' ? 'warn' : 'info') + '  ' + f.text)
   return L.join('\n')
 }
+
+// T211 item 2: the environment team test runs a test in: PATH, HOME, TMPDIR (and the locale) from the caller, a fresh temp HERDR_APP_HOME,
+// ActivityWatch on test mode; nothing else (no CHATDECK_*, HC_*, HERDR_* from the member's session).
+export function cleanTestEnv(env, tmp) {
+  const keep = {}
+  for (const k of ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'USER', 'SHELL']) if (env[k]) keep[k] = env[k]
+  return { ...keep, HERDR_APP_HOME: join(tmp, '.config', 'herdr-app'), CHATDECK_AW_TEST: '1' }
+}

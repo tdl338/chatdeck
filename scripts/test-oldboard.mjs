@@ -2,6 +2,7 @@
 // "An old board loads": a board.json and watch-state.json from before stream B (no plan, progress, stage, interrupted, installed, keeps) go through every
 // new read path: board --stage, task show, task plan/progress, brief (lead and member), keep list, and the watchdog (--dry and a real pass).
 // OLDBOARD_FROM=<team folder> copies that team's board.json, watch-state.json, requests.json and questions.json (READ only) into the temp world instead of the sample.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { writeFileSync, readFileSync, copyFileSync, existsSync, mkdirSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'

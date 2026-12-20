@@ -11,7 +11,7 @@ export const BUILTINS = [
   { id: 'verify', name: 'Verify this', description: 'Ask the agent to check its last claim with evidence', kind: 'prompt', text: 'Check your last claim with evidence: run or render it, or read the real output, and show me what you saw. If you could not check it, say so plainly.' },
   { id: 'catchup', name: 'Catch me up', description: 'Where things stand, in a few lines', kind: 'prompt', text: 'Catch me up: what is done, what is in progress, what is blocked or needs me, in a few short lines.' },
   { id: 'digest', name: 'Summarise since I left', description: 'The "While you were away" card', kind: 'action', action: 'digest' },
-  { id: 'install', name: 'Install this branch', description: 'team install-dev: test the branch, back up, copy, check, roll back on failure (needs "allow install")', kind: 'team', gate: 'install', needs_confirm: true, argv: ['team', 'install-dev', '{branch}'] },
+  { id: 'install', name: 'Install this branch', description: 'team install-dev: test the branch, back up, copy, check, roll back on failure (installs with "allow install" or an active standing install policy covering the branch; without either it only does the dry run and says what is missing)', kind: 'team', gate: 'install', needs_confirm: true, argv: ['team', 'install-dev', '{branch}'] },
   { id: 'release', name: 'Release', description: 'team release: bump, push, PR, checks, squash-merge, tag (needs "allow push", "allow pr", "allow release")', kind: 'team', gate: ['push', 'pr', 'release'], needs_confirm: true, argv: ['team', 'release', '{version}'] },
 ]
 /** The gate kinds a command needs (one or several; all must be allowed). */

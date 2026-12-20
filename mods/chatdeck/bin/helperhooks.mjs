@@ -27,6 +27,7 @@ export async function hookRoute(req, body) {
   const cwd = fwd.PWD || process.cwd()
   if (kind === 'statusline') return { name: 'statusline', status: 200, body: saveStatus(stdin, env) }
   if (kind === 'gate') {
+    if (args.includes('permission-request')) return { name: 'gate', status: 500, body: 'run it yourself' } // T167: the judge takes seconds; never on the helper's thread
     let input = {}
     try { input = JSON.parse(stdin || '{}') } catch {}
     const r = runGate(args, input, env, cwd)

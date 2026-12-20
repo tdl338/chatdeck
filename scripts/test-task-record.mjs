@@ -2,6 +2,7 @@
 // Tests for the structured task record (spec stream A, A1): fields, flags, --help, title limit, show and edit,
 // the stored id counter (no id reused after a removal), and an old board.json loading unchanged.
 // Every run uses a temp HERDR_APP_HOME, never the real team folder.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, chmodSync } from 'node:fs'
@@ -28,6 +29,7 @@ const member = { address: 't9', name: 'tt-docs', state: 'live', status: 'idle', 
 const lead = { address: 't1', name: 'tt-lead', state: 'live', status: 'idle', labels: { team: 'chatdeck', role: 'lead', 'chatdeck.name': 'lead' } }
 const hcScript = '#!/bin/sh\necho "$@" >> "' + hcLog + '"\ncase "$1" in\n  ls) echo \'{"terminals":' + JSON.stringify([lead, member]).replace(/'/g, '') + '}\' ;;\n  get) case "$2" in t1) echo \'' + JSON.stringify(lead).replace(/'/g, '') + '\' ;; *) echo \'' + JSON.stringify(member).replace(/'/g, '') + '\' ;; esac ;;\n  *) echo \'{}\' ;;\nesac\n'
 writeFileSync(join(fakeBin, 'hc'), hcScript); chmodSync(join(fakeBin, 'hc'), 0o755)
+process.env.CHATDECK_FAKE_HC = '1' // T153: this test has its own fake hc
 process.env.PATH = fakeBin + ':' + (process.env.PATH || '')
 const hcCalls = () => existsSync(hcLog) ? readFileSync(hcLog, 'utf8').split('\n').filter(Boolean) : []
 const team = 'chatdeck'
@@ -302,10 +304,13 @@ await t('the new-task message to a member carries the brief, done-when, spec and
   assert.match(sent, /task-tracking\.md/)
 })
 
-await t("today's board (a copy, read-only) loads: every task lists and shows, a new add gets a higher id, old records unchanged", () => {
-  const real = join(REAL_APP, 'chatdeck-data', 'teams', team, 'board.json')
-  if (!existsSync(real)) { console.log('  (no real board to copy: skipped)'); return }
-  const text = readFileSync(real, 'utf8')
+await t("a fixed fixture board in today's shape loads: every task lists and shows, a new add gets a higher id, old records unchanged", () => {
+  // A fixed fixture (never the live board, which changes during a run).
+  const text = JSON.stringify({ tasks: [
+    { id: 'T1', title: 'Old done task', status: 'done', owner: 'docs', result: 'ok', created: '2026-12-01T00:00:00Z' },
+    { id: 'T7', title: 'Old doing task', status: 'doing', owner: 'docs', brief: 'b', created: '2026-12-02T00:00:00Z' },
+    { id: 'T135', title: 'Old todo task', status: 'todo', created: '2026-12-03T00:00:00Z' }
+  ] }, null, 2)
   const old = JSON.parse(text)
   const copyDir = join(app, 'chatdeck-data', 'teams', 'oldcopy'); mkdirSync(copyDir, { recursive: true })
   writeFileSync(join(copyDir, 'team.json'), JSON.stringify({ id: 'oldcopy', name: 'Old copy', goal: 'copy', cwd: home, started: '2026-12-11T00:00:00Z' }))
@@ -323,7 +328,6 @@ await t("today's board (a copy, read-only) loads: every task lists and shows, a 
   assert.ok(Number(newId.slice(1)) > top, 'new id ' + newId + ' is above the highest ' + top)
   const after = JSON.parse(readFileSync(join(copyDir, 'board.json'), 'utf8'))
   for (const x of old.tasks) assert.deepEqual(after.tasks.find((y) => y.id === x.id), x, 'unchanged: ' + x.id)
-  assert.equal(readFileSync(real, 'utf8'), text, 'the real board was not touched')
 })
 
 if (!process.exitCode) console.log('task record: ' + passed + ' tests passed (hc calls to the fake: ' + hcCalls().length + ', sends: ' + hcCalls().filter((x) => /^send /.test(x)).length + ')')

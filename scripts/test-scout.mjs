@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 // Tests for `team scout` (the parts that need no live members): the listing, the refusal without a topic, and the help topic.
+import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import { useFakeHc } from './lib-fakeherdr.mjs'
+useFakeHc(mkdtempSync(join(tmpdir(), 'fakehc-')))
 const TEAM = join(dirname(fileURLToPath(import.meta.url)), '..', 'mods', 'chatdeck', 'bin', 'team.mjs')
 const home = mkdtempSync(join(tmpdir(), 'scout-')), td = join(home, 'chatdeck-data', 'teams', 'x')
 mkdirSync(td, { recursive: true }); writeFileSync(join(td, 'team.json'), JSON.stringify({ name: 'x', goal: 'g', cwd: tmpdir(), lead: null }))
