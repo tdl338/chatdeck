@@ -4,6 +4,9 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+- Fixed: **changes to a team's task board no longer get lost when they happen at the same moment.** Each change read the whole board and wrote it back, so of two at once (a member's checkpoint and the lead's new task, say) only the later one stayed, and two new tasks could get the same id. Every change now waits for its turn (`board.lock` in the team's folder). `team task next` and the gate never give two members the same open task.
+- Fixed: **a board that can't be read is no longer taken for an empty one when it is changed.** The next change would have saved it as empty. Now the change is refused, with the file to repair. Removing a task also writes the board in one piece, so nothing reads half of it.
+
 ## 0.1.24 (2026-12-19)
 
 Everything installed since 0.1.23: the team board, questions, the watchdog and the Dashboard work listed below. Company branding is removed from Artifact pages and the skill set; Artifact publishing now needs only the "left out:" line.

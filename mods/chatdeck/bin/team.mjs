@@ -105,7 +105,7 @@ import { validateManifest, expand, expandRun, supportedHere } from './toolkit.mj
 import { developerOn, setDeveloper, configFile } from './devmode.mjs'
 import { appendLogLine, readLogSince } from './logarchive.mjs'
 import { unhandled, entries as unhandledEntries, summarize as unhandledSummary, clear as unhandledClear, logFile as unhandledFile } from './unhandled.mjs'
-import { watchdogCode, helperCode, readJson, heldReportsOf, addHeldReport, takeHeldReports, isRoutineReport, REPORT_HOLD_MS, requestsOf, addRequest, closeRequest, usage, addHold, holdsOf, updateHold, addFyi, takeFyis, fyiBlock, addQuestion, questionsOf, updateQuestion, boardOf, addTask, changeTask, ensureNextId, archiveDone, findTask, readArchive, doneTime, nextTaskFor, byRank, orderTasks, STATUSES, proposeRules, appliedRules, setRules, settingsPathOf } from './teamkit.mjs'
+import { watchdogCode, helperCode, readJson, heldReportsOf, addHeldReport, takeHeldReports, isRoutineReport, REPORT_HOLD_MS, requestsOf, addRequest, closeRequest, usage, addHold, holdsOf, updateHold, addFyi, takeFyis, fyiBlock, addQuestion, questionsOf, updateQuestion, boardOf, addTask, changeTask, removeTask, claimNext, archiveDone, findTask, readArchive, doneTime, nextTaskFor, byRank, orderTasks, STATUSES, proposeRules, appliedRules, setRules, settingsPathOf } from './teamkit.mjs'
 import { runStats } from './stats.mjs'
 import { noteCause, readWakes, reportOf, formatReport, replayOf, formatReplay } from './wakes.mjs'
 import { ghUserFor, ghEnv } from './ghcred.mjs'
@@ -1514,7 +1514,7 @@ async function main() {
     if (!s.ok) {
       // Leave the board as it was: a new task goes, an existing one goes back to its owner and column.
       if (boardTask && before) changeTask(teamId, boardTask.id, before, myName, name + ' could not start')
-      else if (boardTask) { const b = boardOf(teamId); ensureNextId(teamId, b); b.tasks = b.tasks.filter((t) => t.id !== boardTask.id); writeFileSync(join(dirOf(teamId), 'board.json'), JSON.stringify(b, null, 2)) }
+      else if (boardTask) removeTask(teamId, boardTask.id)
       fail('could not start ' + name + ': ' + s.raw.stderr.trim())
     }
     // The label is what the sidebar shows: the board title where there is one on the system team (its tasks are long instructions), else the task.
@@ -2164,9 +2164,9 @@ async function main() {
     }
     const tid = (argv.shift() || '').toUpperCase()
     if (sub === 'next') {
-      const t = nextTaskFor(teamId, myName)
+      const t = claimNext(teamId, myName, startMark(), 'taken')
       if (!t) { out({ none: true, note: 'Nothing open for you on the board: report to the lead that you are free.' }); return }
-      out(changeTask(teamId, t.id, { owner: myName, status: 'doing', ...startMark() }, myName, 'taken')); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' taken: ' + shortTitle(t.title), task: t.id }); return
+      out(t); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' taken: ' + shortTitle(t.title), task: t.id }); return
     }
     if (!tid) fail('task ' + sub + ' needs a task id')
     // T220: subtasks. team task split T9 "title" [--step k] [--brief] [--done-when] [--for <member> | --helper [--name <n>] [--model] [--effort] [--no-worktree]] [--after T] [--read-only [--output f]]:
@@ -2448,14 +2448,13 @@ async function main() {
       if (nbRaw !== undefined) { if (/^(none|off|clear)$/i.test(nbRaw)) { patch.not_before = null; patch.unlock_told = null } else { const nb = parseWhen(nbRaw); if (!nb) fail('--not-before needs a time: 7d, 3h, 30m, or a date like "2026-12-21 09:00" (your local time); none removes it'); patch.not_before = nb; patch.unlock_told = null } }
       if (!Object.keys(patch).length) fail('task edit needs something to change: --title, --brief, --done-when, --spec, --request, --after, --not-before, --notes or --context')
       const changed = Object.keys(patch).join(', ')
-      if (patch.context && cur.context) patch.context = [...cur.context, ...patch.context]
-      const t = changeTask(teamId, id, patch, myName, 'edited: ' + changed)
+      const t = changeTask(teamId, id, (now) => (patch.context && now.context ? { ...patch, context: [...now.context, ...patch.context] } : patch), myName, 'edited: ' + changed)
       log(teamId, { kind: 'task', from: myName, to: 'board', text: id + ' edited (' + changed + ')', task: id })
       out(t); return
     }
     if (sub === 'move') { const st = (argv.shift() || '').toLowerCase(); if (!STATUSES.includes(st)) fail('status is one of ' + STATUSES.join(', ')); const note = argv.join(' '); const t = changeTask(teamId, tid, { status: st }, myName, 'moved to ' + st + (note ? ': ' + note.slice(0, 200) : '')); if (!t) fail('no task ' + tid); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' → ' + st + (note ? ' (' + note.slice(0, 200) + ')' : ''), task: t.id }); out(t); return }
     if (sub === 'assign') { const who = (argv.shift() || '').toLowerCase(); if (!findMember(who)) fail((endedHint(teamId, who, formerMembers(teamId).byName) || 'no member named ' + who + '.') + ' The team has: ' + (rosterOf().map(nameOf).join(', ') || 'nobody running')); const t = changeTask(teamId, tid, { owner: who }, myName, 'assigned to ' + who); if (!t) fail('no task ' + tid); log(teamId, { kind: 'task', from: myName, to: who, text: t.id + ' assigned: ' + shortTitle(t.title), task: t.id }); out(t); return }
-    if (sub === 'remove') { const b = boardOf(teamId); const t = b.tasks.find((x) => x.id === tid); if (!t) fail('no task ' + tid); ensureNextId(teamId, b); b.tasks = b.tasks.filter((x) => x.id !== tid); writeFileSync(join(dirOf(teamId), 'board.json'), JSON.stringify(b, null, 2)); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' removed: ' + shortTitle(t.title), task: t.id }); out({ removed: tid, tip: 'Removing a task to add it again later only changes its order: team task order <id> <id> ... does that without new ids.' }); return }
+    if (sub === 'remove') { const t = removeTask(teamId, tid); if (!t) fail('no task ' + tid); log(teamId, { kind: 'task', from: myName, to: 'board', text: t.id + ' removed: ' + shortTitle(t.title), task: t.id }); out({ removed: tid, tip: 'Removing a task to add it again later only changes its order: team task order <id> <id> ... does that without new ids.' }); return }
     fail('task commands: add, next, take, done, move, assign, remove, show')
   }
   // Permission rules for the team's folder, proposed from the commands members ran, applied only when the person says so.
@@ -2996,7 +2995,7 @@ async function main() {
   }
   fail('unknown command ' + cmd + ' (see team help)')
 }
-main().catch((e) => fail(String(e && e.stack || e)))
+main().catch((e) => fail(e && e.code === 'BOARD' ? e.message : String(e && e.stack || e)))
 
 /** R1: the first pending release approval (A<n>) whose request has work in this branch that is not released yet, or null. Only when push, pr and release are all that is missing. */
 function releaseApprovalFor(teamId, repo, pending, missing) {

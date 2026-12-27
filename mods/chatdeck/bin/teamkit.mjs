@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, renameSync, existsSync, realpathSync, rmSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
+import { randomUUID } from 'node:crypto'
 import { appendLogLine, archiveLog as archiveLogIn, readLogSince } from './logarchive.mjs'
 import { asShaped } from './qshape.mjs'
 
@@ -191,6 +192,59 @@ export function idleNudgeDue({ t, idleSince, idle, last, sig, open, digestAt, ch
   return { due: true, n: same ? (last.n || 1) + 1 : 1 }
 }
 export function saveBoard(id, b) { writeJson(teamFile(id, 'board.json'), b) }
+// ---- One change to the board at a time ------------------------------------------------------------
+// A change reads the whole board, edits it and writes it all back. Members, the lead, the gate and the watchdog do that at the same moment, and without a
+// lock the later write takes back the earlier one. So every change runs in withBoardLock, and reads the board there with boardToChange.
+const LOCK_STEP_MS = 5, LOCK_GONE_MS = 10000, LOCK_GIVE_UP_MS = 30000
+const heldLocks = new Set()
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+const lockText = (f) => { try { return readFileSync(f, 'utf8') } catch { return null } }
+const holderGone = (text) => { const pid = parseInt(text, 10); if (!(pid > 0)) return false; try { process.kill(pid, 0); return false } catch (e) { return e.code === 'ESRCH' } }
+// Takes away a lock whose holder is gone. Only one waiter at a time, and only the lock it looked at: never one that somebody took since.
+function breakLock(lock, holder) {
+  const guard = lock + '.break'
+  try { writeFileSync(guard, '', { flag: 'wx' }) } catch { try { if (Date.now() - statSync(guard).mtimeMs > LOCK_GONE_MS) rmSync(guard, { force: true }) } catch {} return }
+  try { if (lockText(lock) === holder) rmSync(lock, { force: true }) } catch {} finally { try { rmSync(guard, { force: true }) } catch {} }
+}
+/**
+ * Runs fn while no other process changes the team's board. Inside another withBoardLock of the same team it just runs. A lock whose program is gone is taken
+ * over at once, one that nobody lets go of after 10 s (a change takes milliseconds). When it can't get its turn it throws: a change is never made without the lock.
+ * Waiting is counted in steps, not by the clock, so a computer that slept doesn't take over a lock that is in use.
+ */
+export function withBoardLock(id, fn) {
+  const lock = teamFile(id, 'board.lock')
+  if (heldLocks.has(lock) || !existsSync(dirOf(id))) return fn() // no team folder: there is no board to protect, and it must not come back
+  const mine = process.pid + ' ' + randomUUID()
+  for (let waited = 0, seen = null, since = 0; ; waited += LOCK_STEP_MS) {
+    try { writeFileSync(lock, mine, { flag: 'wx' }); break } catch (e) { if (e.code !== 'EEXIST' && !(process.platform === 'win32' && ['EPERM', 'EBUSY'].includes(e.code))) throw e } // Windows: a lock that is just being removed
+    const holder = lockText(lock)
+    if (holder !== seen) { seen = holder; since = waited }
+    if (holder !== null && (holderGone(holder) || waited - since >= LOCK_GONE_MS)) breakLock(lock, holder)
+    if (waited >= LOCK_GIVE_UP_MS) throw boardError('The task board is busy, so nothing was changed. Try again. If it stays busy, delete ' + lock)
+    pause(LOCK_STEP_MS)
+  }
+  heldLocks.add(lock)
+  try { return fn() } finally {
+    heldLocks.delete(lock)
+    for (let i = 0; i < 20 && lockText(lock) === mine; i++) { try { rmSync(lock, { force: true }) } catch { pause(LOCK_STEP_MS) } }
+  }
+}
+const boardError = (m) => Object.assign(new Error(m), { code: 'BOARD' })
+/** The board, to change it: like boardOf, but a board that is there and can't be read is an error. Taken for empty, it would be saved as empty. */
+export function boardToChange(id) {
+  const f = teamFile(id, 'board.json'); let b
+  try { b = JSON.parse(readFileSync(f, 'utf8')) } catch (e) {
+    if (e.code === 'ENOENT') return { tasks: [] }
+    throw boardError('The task board can\'t be read (' + e.message + '), so nothing was changed. Repair or restore ' + f)
+  }
+  if (!b || typeof b !== 'object' || Array.isArray(b) || (b.tasks !== undefined && !Array.isArray(b.tasks))) throw boardError('The task board isn\'t a list of tasks, so nothing was changed. Repair or restore ' + f)
+  b.tasks ??= []; return b
+}
+/** Takes a task off the board; its id is not given out again. The task, or null when it isn't there. */
+export const removeTask = (id, tid) => withBoardLock(id, () => {
+  const b = boardToChange(id), t = b.tasks.find((x) => x.id === tid); if (!t) return null
+  ensureNextId(id, b); b.tasks = b.tasks.filter((x) => x !== t); saveBoard(id, b); return t
+})
 // ---- Task ids and the archive ---------------------------------------------------------------------
 // Ids come from a stored counter (board.json nextId), never from max(id)+1 of what is on the board: removing or archiving a task must not let its id be
 // given out again. The counter starts from the highest id ever seen: on the board, in the archive, and in the log (the only trace of a removed task).
@@ -222,8 +276,8 @@ export const doneTime = (t) => Date.parse(([...(t.history || [])].reverse().find
  * Moves done tasks (finished at least olderMs ago) from the board to board-archive.jsonl. A done task that a task still open comes after stays: the
  * watchdog and team task next look for it on the board. Returns { archived: [ids], kept: [{ id, why }] }.
  */
-export function archiveDone(id, { olderMs = 0, t = Date.now(), dry = false } = {}) {
-  const b = boardOf(id), open = b.tasks.filter((x) => x.status !== 'done')
+export const archiveDone = (id, { olderMs = 0, t = Date.now(), dry = false } = {}) => withBoardLock(id, () => {
+  const b = boardToChange(id), open = b.tasks.filter((x) => x.status !== 'done')
   const wanted = new Set(open.map((x) => String(x.after || '').toUpperCase()).filter(Boolean))
   const move = [], kept = []
   for (const x of b.tasks) {
@@ -239,13 +293,13 @@ export function archiveDone(id, { olderMs = 0, t = Date.now(), dry = false } = {
   appendFileSync(archiveFile(id), move.map((x) => JSON.stringify({ ...x, archivedAt: now() })).join('\n') + '\n')
   const gone = new Set(move.map((x) => x.id)); b.tasks = b.tasks.filter((x) => !gone.has(x.id)); saveBoard(id, b)
   return { archived: move.map((x) => x.id), kept, dry }
-}
+})
 /** Ids of finished tasks: the done ones on the board and every archived one (an `after` that names an archived task is met). */
 export const doneIdsOf = (id, tasks = boardOf(id).tasks) => new Set([...tasks.filter((t) => t.status === 'done').map((t) => t.id), ...readArchive(id).map((t) => t.id)])
 // Task titles stay short on the board: a longer one (from a message or a start) is cut to TITLE_MAX and the whole text goes to the brief.
 export const TITLE_MAX = 80
-export function addTask(id, t, by) {
-  const b = boardOf(id); const tid = takeTaskId(id, b)
+export function addTask(id, t, by) { mkdirSync(dirOf(id), { recursive: true }); return withBoardLock(id, () => {
+  const b = boardToChange(id); const tid = takeTaskId(id, b)
   const full = String(t.title || '').trim()
   const cut = full.length > TITLE_MAX ? full.slice(0, TITLE_MAX - 1).replace(/\s+\S*$/, '') + '…' : full
   const brief = t.brief || (cut !== full ? full : undefined)
@@ -264,24 +318,25 @@ export function addTask(id, t, by) {
   if (t.parent) { extra.parent = String(t.parent).toUpperCase(); extra.root = String(t.root || t.parent).toUpperCase(); if (t.split_by) extra.split_by = t.split_by; if (t.step) extra.step = t.step; extra.no_install = true; if (t.base_branch) extra.base_branch = t.base_branch }
   const rec = { id: tid, title: cut, notes: t.notes || '', status: 'todo', owner: t.owner || null, after: t.after || null, ...extra, by, created: now(), updated: now(), history: [{ t: now(), by, what: 'added' + (t.owner ? ' for ' + t.owner : '') }] }
   b.tasks.push(rec); saveBoard(id, b); return rec
-}
-export function changeTask(id, tid, patch, by, what) {
-  const b = boardOf(id); const t = b.tasks.find((x) => x.id.toLowerCase() === String(tid).toLowerCase())
+}) }
+/** patch: the fields to set, or (task) => fields when they build on what the task has now. */
+export const changeTask = (id, tid, patch, by, what) => withBoardLock(id, () => {
+  const b = boardToChange(id); const t = b.tasks.find((x) => x.id.toLowerCase() === String(tid).toLowerCase())
   if (!t) return null
-  Object.assign(t, patch, { updated: now() }); t.history = [...(t.history || []), { t: now(), by, what }].slice(-30)
+  Object.assign(t, typeof patch === 'function' ? patch(t) : patch, { updated: now() }); t.history = [...(t.history || []), { t: now(), by, what }].slice(-30)
   saveBoard(id, b); return t
-}
+})
 // Open work a member could pick up: its own first, then unassigned, oldest first; a task waits for the one it comes after.
 // Board order: the lead's order (team task order) first, then oldest first.
 export const byRank = (a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || (Number(String(a.id).slice(1)) || 0) - (Number(String(b.id).slice(1)) || 0)
 // team task order T10 T17 T19: these tasks come first, in this order; tasks ordered before keep their order after them.
-export function orderTasks(id, ids, by) {
-  const b = boardOf(id); const want = ids.map((x) => String(x).toUpperCase())
+export const orderTasks = (id, ids, by) => withBoardLock(id, () => {
+  const b = boardToChange(id); const want = ids.map((x) => String(x).toUpperCase())
   const missing = want.filter((x) => !b.tasks.some((t) => t.id === x)); if (missing.length) return { missing }
   for (const t of b.tasks) if (t.rank != null && !want.includes(t.id)) t.rank += want.length
   want.forEach((x, i) => { const t = b.tasks.find((y) => y.id === x); t.rank = i + 1; t.history = [...(t.history || []), { t: now(), by, what: 'ordered ' + (i + 1) + ' of ' + want.length }].slice(-30) })
   saveBoard(id, b); return { order: [...b.tasks].sort(byRank).filter((t) => t.status !== 'done').map((t) => t.id) }
-}
+})
 /** T126: a task with a not_before time (ISO) is locked until then: next/take/start skip it (like an unfinished --after) and nobody is nagged about it. */
 export const isLocked = (t, at = Date.now()) => Boolean(t && t.not_before && Date.parse(t.not_before) > at)
 /** Todo tasks whose unlock time has come and whose owner (or the lead, when unowned) has not been told yet. */
@@ -291,6 +346,8 @@ export function nextTaskFor(id, name, at = Date.now()) {
   const ready = b.tasks.filter((t) => t.status === 'todo' && (!t.after || done.has(t.after)) && !isLocked(t, at)).sort(byRank)
   return ready.find((t) => t.owner === name) || ready.find((t) => !t.owner) || null
 }
+/** Finds that task and gives it to the member in one go, so two members asking at once never get the same one. The task, or null. */
+export const claimNext = (id, name, patch, what) => withBoardLock(id, () => { const t = nextTaskFor(id, name); return t && changeTask(id, t.id, { owner: name, status: 'doing', ...patch }, name, what) })
 
 // ---- Permissions: rules proposed from the commands members actually ran -----------------------
 const RISKY = /^(rm|del|rmdir|rd|remove-item|format|mkfs|dd|sudo|chmod|chown|curl|wget|invoke-webrequest|iwr|invoke-restmethod|irm|ssh|scp|kill|taskkill|stop-process|shutdown|reg|set-executionpolicy|powershell|pwsh|cmd|bash|sh)\b|^git (push|reset|clean|rebase|checkout|restore|branch -D|tag -d)|^npm (publish|unpublish)|^gh (repo delete|release|pr merge)/i
@@ -475,9 +532,8 @@ export const specLine = (t) => (t && t.spec ? '\n\nSpec for this task (read it b
 
 // A3: a message to a member that has a task in Doing goes into that task's notes, with the time and the sender.
 export function appendTaskNote(id, tid, { from, text, at = now() }) {
-  const t = boardOf(id).tasks.find((x) => x.id === tid); if (!t) return null
   const line = '[' + String(at).slice(11, 16) + ', from ' + from + '] ' + String(text)
-  return changeTask(id, tid, { notes: (t.notes ? t.notes + '\n' : '') + line }, from, 'message from ' + from + ' added to its notes')
+  return changeTask(id, tid, (t) => ({ notes: (t.notes ? t.notes + '\n' : '') + line }), from, 'message from ' + from + ' added to its notes')
 }
 
 // The code-history hooks of a team session (provcapture.mjs): they only write what Claude Code hands them into a spool
@@ -529,10 +585,10 @@ export function workdirOf(id, name) {
 // worktree, dirty whether it had uncommitted changes). A step is ticked when a checkpoint names it (--step n). Written quietly: no history
 // entry (the 30-entry history would fill with checkpoints), but `updated` moves, since a checkpoint is activity.
 export const PROGRESS_KEEP = 100
-function patchTask(id, tid, fn) {
-  const b = boardOf(id); const t = b.tasks.find((x) => String(x.id).toLowerCase() === String(tid).toLowerCase()); if (!t) return null
+const patchTask = (id, tid, fn) => withBoardLock(id, () => {
+  const b = boardToChange(id); const t = b.tasks.find((x) => String(x.id).toLowerCase() === String(tid).toLowerCase()); if (!t) return null
   fn(t); t.updated = now(); saveBoard(id, b); return t
-}
+})
 export const parsePlan = (text) => String(text || '').split('|').map((x) => x.trim()).filter(Boolean)
 export const setPlan = (id, tid, steps) => patchTask(id, tid, (t) => { t.plan = steps })
 export function addCheckpoint(id, tid, cp) {

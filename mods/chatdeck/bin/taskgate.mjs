@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { join, resolve, dirname } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { HOME, SESSIONS, doneIdsOf, byRank, boardOf, nextTaskFor, changeTask, addTask, addFyi, appendLog, readJson, writeJson, teamFile, readLog, requestsOf, questionsOf } from './teamkit.mjs'
+import { HOME, SESSIONS, doneIdsOf, byRank, boardOf, claimNext, withBoardLock, changeTask, addTask, addFyi, appendLog, readJson, writeJson, teamFile, readLog, requestsOf, questionsOf } from './teamkit.mjs'
 import { openSync, readSync, fstatSync, closeSync } from 'node:fs'
 import { ruleClass } from './approvals.mjs'
 import { readPolicies, policyFile, covers, logUse } from './policy.mjs'
@@ -41,6 +41,7 @@ export function runGate(args, input = {}, env = process.env, cwd = process.cwd()
     return { code: 0, ...io }
   } catch (e) {
     if (e instanceof GateExit) return { code: e.code, ...io }
+    if (e && e.code === 'BOARD') return { code: 2, out: io.out, err: io.err + 'Blocked by the team\'s task board. ' + e.message + '\n' } // refused, not a failed hook: that would let the call through
     throw e
   }
 }
@@ -464,8 +465,13 @@ function lastPersonMessage(path) {
     const already = b.tasks.find((t) => t.fromPerson === pm.id)
     if (!already) {
       const title = 'From you: ' + pm.text.replace(/\s+/g, ' ').slice(0, 90) + (pm.text.length > 90 ? '…' : '')
-      const t = addTask(team, { title, notes: pm.text.length > 90 ? pm.text.slice(0, 1500) : '', owner: name }, 'you')
-      changeTask(team, t.id, { status: 'doing', fromPerson: pm.id, takenAt: new Date().toISOString() }, 'you', 'given directly by you, so in Doing')
+      // Several tool calls can ask at once: only the first one adds it.
+      const t = withBoardLock(team, () => {
+        if (boardOf(team).tasks.some((x) => x.fromPerson === pm.id)) return null
+        const x = addTask(team, { title, notes: pm.text.length > 90 ? pm.text.slice(0, 1500) : '', owner: name }, 'you')
+        return changeTask(team, x.id, { status: 'doing', fromPerson: pm.id, takenAt: new Date().toISOString() }, 'you', 'given directly by you, so in Doing')
+      })
+      if (!t) allow()
       appendLog(team, { kind: 'task', from: 'you', to: name, text: t.id + ' given directly: ' + title, task: t.id })
       addFyi(team, { to: 'lead', from: 'board', text: 'The person gave ' + name + ' work directly; it is on the board as ' + t.id + ' "' + title + '", in Doing. Plan around it; no reply needed.' })
       allow()
@@ -515,16 +521,18 @@ const doneIds = doneIdsOf(team, b.tasks)
 // Without a task in Doing: take one for the member if there is one it may take, else ask the lead for one.
 const what = tool === 'Bash' ? String(ti.command || '').slice(0, 80) : tool === 'Edit' || tool === 'Write' ? String(ti.file_path || '').split(/[\\/]/).pop() : tool
 const block = (m) => { err('Blocked by the team\'s task board (' + tool + '). ' + m + ' You can still read files and use team and hc commands.\n'); throw new GateExit(2) }
-const take = (t, how) => {
-  changeTask(team, t.id, { owner: name, status: 'doing', takenAt: new Date().toISOString() }, name, how) // takenAt: where the diff in the done report starts (evidence.mjs)
+const taken = () => ({ takenAt: new Date().toISOString() }) // where the diff in the done report starts (evidence.mjs)
+const tookIt = (t, how) => {
   appendLog(team, { kind: 'task', from: name, to: 'board', text: t.id + ' taken (by the board, ' + how + '): ' + t.title, task: t.id })
   block('You had no task in Doing, so the board took ' + t.id + ' for you: "' + t.title + '".' + (t.notes ? ' Its notes: ' + t.notes.replace(/\s+/g, ' ') : '') + ' It is now yours, in Doing. Run your last step again; this time it is allowed. When the task is finished: ' + teamCmdText('task done ' + t.id + ' "<what you did>"'))
 }
 const ready = (t) => t.status === 'todo' && (!t.after || doneIds.has(t.after))
 const mineReady = [...mine].sort(byRank).find(ready)
-if (mineReady) take(mineReady, 'assigned to it')
-const open = nextTaskFor(team, name)
-if (open) take(open, 'the next open task')
+if (mineReady) tookIt(changeTask(team, mineReady.id, { owner: name, status: 'doing', ...taken() }, name, 'assigned to it') || mineReady, 'assigned to it')
+// Another tool call of this member may have taken one meanwhile: one task is enough.
+const open = withBoardLock(team, () => (boardOf(team).tasks.some((t) => t.owner === name && t.status === 'doing') ? 'has one' : claimNext(team, name, taken(), 'the next open task')))
+if (open === 'has one') allow()
+if (open) tookIt(open, 'the next open task')
 // Nothing it may take: ask the lead, at most once every 10 minutes per member.
 // An empty board (nothing todo or doing for anyone) and a member at rest: asking the lead is noise, the lead's own idle check already says the board is empty.
 // The member is told plainly to wait; work sent to it becomes a task (team send), and a member with its own open task never gets here.
