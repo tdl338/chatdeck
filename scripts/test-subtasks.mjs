@@ -13,6 +13,7 @@ import { spawnSync } from 'node:child_process'
 import { makeWorld, makeRepo, BIN } from './lib-fakeherdr.mjs'
 let passed = 0
 const t = async (name, fn) => { try { await fn(); passed++ } catch (e) { console.log('FAIL ' + name + '\n' + (e.stack || e)); process.exitCode = 1 } }
+for (const k of ['AUTHOR', 'COMMITTER']) { process.env['GIT_' + k + '_NAME'] = 'test'; process.env['GIT_' + k + '_EMAIL'] = 't@t' } // task merge commits: a machine without a git identity runs this too
 const w = makeWorld()
 if (!existsSync(join(w.app, 'mods', 'chatdeck', 'bin', 'team.mjs'))) { mkdirSync(join(w.app, 'mods'), { recursive: true }); symlinkSync(join(BIN, '..'), join(w.app, 'mods', 'chatdeck')) }
 const lead = w.addMember('lead', { role: 'lead' }), dev = w.addMember('dev', { role: 'implementer', model: 'sonnet' }), ops = w.addMember('ops', { role: 'implementer' }), qa = w.addMember('qa', { role: 'implementer' })

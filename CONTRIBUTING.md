@@ -15,7 +15,8 @@ For anything bigger than a small fix, open an issue first so we can agree on the
    - Switch to the layout and try what you changed.
    - If you changed Coordination, try it both with and without Jev (`CHATDECK_JEV=off`).
 4. Don't commit the `gpui-kit.d.ts` files that `herdr-app check` generates, anything from `chatdeck-data`, or paths with your own home folder in them. The automated check rejects these.
-5. Open a pull request saying what changed and how you tested it. Screenshots help for anything visible.
+5. Run the tests: `node scripts/run-tests.mjs` (or some of them: `node scripts/run-tests.mjs coord search`). They use a temporary folder and a stand-in for Herdr, never your own setup.
+6. Open a pull request saying what changed and how you tested it. Screenshots help for anything visible.
 
 `main` is protected: every change goes through a pull request, the check must pass, and history stays linear (squash merge).
 

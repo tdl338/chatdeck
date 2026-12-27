@@ -3,7 +3,7 @@
 // Closing is `team stop` (ended record B3 + snapshot B2), so it loses nothing: `team resume <name>` brings the member back.
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { readJson, writeJson, teamFile } from './teamkit.mjs'
+import { readJson, changeTeamFile, teamFile } from './teamkit.mjs'
 import { isDirty } from './wip.mjs'
 import { taskOverlap } from './jev.mjs'
 
@@ -14,18 +14,15 @@ const git = (cwd, args) => { const r = spawnSync('git', ['-C', cwd, ...args], { 
 // ---- keeps: `team keep <member> "<why>" [--until T<n>|<time>]` -----------------------------------------------------
 export const keepsOf = (id) => readJson(teamFile(id, 'keeps.json'), {})
 export function addKeep(id, member, why, until, by) {
-  const all = keepsOf(id)
   let u = null
   if (until) {
     const task = /^T\d+$/i.exec(String(until).trim())
     if (task) u = { task: task[0].toUpperCase() }
     else { const m = /^(\d+)\s*(m|min|h|d)$/i.exec(String(until).trim()); const at = m ? Date.now() + Number(m[1]) * ({ m: MIN, min: MIN, h: 60 * MIN, d: 1440 * MIN }[m[2].toLowerCase()]) : Date.parse(String(until)); if (!Number.isFinite(at)) throw new Error('--until must be a task (T12), a duration (2h) or a time'); u = { at: new Date(at).toISOString() } }
   }
-  all[member] = { why: String(why || '').trim(), until: u, by: by || 'lead', at: new Date().toISOString() }
-  writeJson(teamFile(id, 'keeps.json'), all)
-  return all[member]
+  return changeTeamFile(id, 'keeps.json', {}, (all) => (all[member] = { why: String(why || '').trim(), until: u, by: by || 'lead', at: new Date().toISOString() }))
 }
-export function dropKeep(id, member) { const all = keepsOf(id); const had = all[member]; delete all[member]; writeJson(teamFile(id, 'keeps.json'), all); return had || null }
+export const dropKeep = (id, member) => changeTeamFile(id, 'keeps.json', {}, (all) => { const had = all[member]; delete all[member]; return had || null })
 /** A keep holds until its condition lapses: the task it names is done, or its time has passed. No condition: until it is dropped. */
 export function keepHolds(k, tasks, t = Date.now()) {
   if (!k) return false
@@ -38,7 +35,7 @@ export function keepHolds(k, tasks, t = Date.now()) {
 /** ctx: { name, tasks, reqs (open requests), questions (open), keeps, cwd, refs: [commit ids that count as installed or merged], t }. Returns the reasons (empty: no hard keep). */
 export function hardKeeps(ctx) {
   const why = [], { name, tasks = [], reqs = [], questions = [], keeps = {}, cwd, refs = [], t = Date.now() } = ctx
-  const mine = tasks.filter((x) => x.owner === name && ['doing', 'review', 'blocked'].includes(x.status))
+  const mine = tasks.filter((x) => x.owner === name && ['todo', 'doing', 'review', 'blocked'].includes(x.status)) // one waiting in To do is its next work
   if (mine.length) why.push('has ' + mine.map((x) => x.id + ' in ' + x.status).join(', '))
   const k = keeps[name]; if (keepHolds(k, tasks, t)) why.push('kept by the lead' + (k.why ? ': ' + k.why : ''))
   const owes = reqs.filter((x) => x.to === name); if (owes.length) why.push('owes an answer to ' + owes.map((x) => x.id).join(', '))

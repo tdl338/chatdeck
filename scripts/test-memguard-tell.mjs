@@ -44,6 +44,7 @@ parent.kill()
   const sent = existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []
   return { rec, sent }
 }
+if (process.platform !== 'darwin') { console.log('skipped: memguard.py runs on macOS only'); process.exit(0) }
 const t = (name, f) => { try { f(); n++ } catch (e) { console.error('FAIL', name, '\n', e); process.exitCode = 1 } }
 
 t('chain and cmd are captured before the kill, even when ps never saw the pid', () => {

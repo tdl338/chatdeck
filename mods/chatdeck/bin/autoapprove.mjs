@@ -9,10 +9,10 @@
 // No tier ever answers "deny" for the person, and nothing here makes the gate ask where it would not have.
 import { join, resolve, isAbsolute, sep } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { checkRules, credentialRead, isSecretFile, simpleCommands, withChecks, stripWrappers, variablesOf, expand, inside, parseDecision, redirectAt, throughTeamFunctions } from './gaterules.mjs'
+import { checkRules, credentialRead, isSecretFile, simpleCommands, withChecks, stripWrappers, variablesOf, expand, inside, parseDecision, redirectAt, throughTeamFunctions, shellOf } from './gaterules.mjs'
 
 const base = (x) => String(x || '').replace(/^.*[\\/]/, '')
-const shellText = (tool, ti) => (tool === 'Bash' || tool === 'PowerShell' ? String(ti.command || '') : tool === 'REPL' ? String(ti.code || '') : '')
+const shellText = (tool, ti) => (tool === 'Bash' || tool === 'PowerShell' ? shellOf(tool, ti) : tool === 'REPL' ? String(ti.code || '') : '')
 const isTeamCmd = (w) => /^(team|team\.cmd|team\.mjs|hc|hc\.exe)$/.test(base(w[0])) ? 1 : base(w[0]) === 'node' && /(^|\/)team\.mjs$/.test(w[1] || '') ? 2 : 0
 const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
 export const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead'])

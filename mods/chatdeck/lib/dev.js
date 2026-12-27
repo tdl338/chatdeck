@@ -5,7 +5,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, props, closeOverlay, exec, openOverlay, checking } from "herdr";
-import { BIN, mono, btn, ago } from "./common.js";
+import { BIN, mono, btn, ago, openPath } from "./common.js";
 import { toolList } from "./tools.js";
 
 const SECTIONS = [["handled", "Handled things"], ["unhandled", "Unhandled"], ["heal", "Self-heal"], ["jev", "Jev"], ["stats", "Stats"], ["gate", "Gate and decisions"], ["system", "System"]];
@@ -137,7 +137,7 @@ export class Dev extends View {
   system(t, d, cx) {
     const path = (p, i) => h_flex().id("sp" + i).gap(8).items_center().min_h(26)
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_family(mono).text_color(p.exists === false ? t.dim : t.foreground).child(p.path))
-      .child(btn(t, "sr" + i, "Reveal", () => exec(p.path.startsWith("/") ? "open" : "explorer", p.path.startsWith("/") ? ["-R", p.path] : ["/select," + p.path.replace(/\//g, "\\")]).catch(() => {})))
+      .child(btn(t, "sr" + i, "Reveal", () => openPath(p.path, true)))
       .child(btn(t, "sc" + i, "Copy", (_e, cx2) => { cx2.write_to_clipboard(p.path); this.msg = "Copied."; cx2.notify(); }));
     const h = d.helper, m = d.memguard, tools = toolList();
     return [

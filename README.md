@@ -24,7 +24,7 @@ What it touches:
 - It reads Claude Code's logs in `~/.claude/projects`.
 - It keeps its own state in `~/.config/herdr-app/chatdeck-data`.
 - Deleting a conversation moves its log to `chatdeck-data/trash` rather than erasing it.
-- The only network use is the optional Jev call above, and none when Jev is off.
+- Chatdeck itself uses the network for three things: the optional Jev call above, a check for updates once a day (one request to GitHub, which you can turn off; see Updates), and counting a task's tokens with Anthropic's free endpoint, which sends the task's text and its `--context` files and happens only when you set `CHATDECK_ANTHROPIC_KEY` or `ANTHROPIC_API_KEY`.
 
 ## Install
 
@@ -69,7 +69,7 @@ Without Jev:
 - **Idle workers** aren't reused automatically. The lead is told to check `team ls` and hand new work to a free worker itself.
 - **Status bar:** without the Frugal plugin, the first line shows the session's effort. Click it to change the level.
 
-No request leaves your machine when Jev is off.
+No request to Jev leaves your machine when it is off.
 
 ## Keys
 

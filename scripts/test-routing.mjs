@@ -25,7 +25,7 @@ await t('relayOutcomes: unchanged, changed, timed out; a fresh relay waits; sett
   assert.equal(relayOutcomes([relay(m(3)), { t: m(2), kind: 'msg', from: 'lead', to: 'frontend', text: 'use camelCase' }], NOW)[0].outcome, 'changed', 'the lead answered itself')
   assert.equal(relayOutcomes([relay(m(11)), { ...fwd(m(10), 'x'), forwarded: 'qa' }], NOW)[0].outcome, 'timed out', 'the lead forwarding someone else\'s message does not settle it')
   assert.deepEqual(relayOutcomes([relay(m(11)), { t: m(1), kind: 'relay', from: 'backend', to: 'frontend', of: m(11), relay: 'timed out' }], NOW), [], 'settled once')
-  assert.deepEqual(relayOutcomes([relay(iso(NOW - 3 * 3600000))], NOW), [], 'older than the lookback: history')
+  assert.equal(relayOutcomes([relay(iso(NOW - 3 * 3600000))], NOW)[0].outcome, 'expired', 'older than the lookback: not delivered, and the sender is told'); assert.deepEqual(relayOutcomes([relay(iso(NOW - 25 * 3600000))], NOW), [], 'older than a day: history')
   assert.deepEqual(relayOutcomes([{ ...relay(m(30)), route: { choice: 'direct' } }, { ...relay(m(30)), from: 'lead' }, relay(m(30), 'x', 'lead')], NOW), [], 'direct, from the lead or to the lead: not relays')
   assert.match(relayEnvelope({ from: 'backend', text: 'hi', request: 'R4' }), /^<team-message from="backend" request="R4">hi<\/team-message>/)
 })
@@ -64,6 +64,11 @@ const lastMsg = () => w.log().filter((e) => e.kind === 'msg').pop()
 await t('Jev says lead: through the lead, as before (fix 1 is not part of this task)', () => {
   const o = sendAs({ choice: 'lead', probabilities: { lead: 0.9, direct: 0.1 } }, 'the contract changes: rename id to uid')
   assert.equal(o.sent, 'through lead'); assert.equal(lastMsg().route.choice, 'lead'); assert.equal(sentTo(lead), 1); assert.equal(sentTo(fe), 0)
+})
+await t('a message to pass on that the lead can not take now is not kept for the lead too: the watchdog delivers it, once', () => {
+  const n = w.log().length; w.env.FAKE_HC_FAIL = 'send'; let o; try { o = sendAs({ choice: 'lead', probabilities: { lead: 0.9, direct: 0.1 } }, 'the contract changes again') } finally { delete w.env.FAKE_HC_FAIL }
+  assert.equal(o.sent, 'queued'); assert.equal(w.log().slice(n).filter((e) => e.kind === 'msg' && e.route.choice === 'lead').length, 1); const f = join(w.dir, 'held-reports.json'); assert.deepEqual(existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : [], [])
+  writeFileSync(join(w.dir, 'log.jsonl'), w.log().slice(0, n).map((e) => JSON.stringify(e) + '\n').join(''))
 })
 await t('Jev unsure: direct to the peer, no copy and no wake for the lead, reason in the log', () => {
   const before = sentTo(lead), o = sendAs({ choice: 'lead', probabilities: { lead: 0.5, direct: 0.5 } }, 'is the field called uid?')

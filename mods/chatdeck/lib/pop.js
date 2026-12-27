@@ -2,7 +2,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, props, closeOverlay, exec, run, spaces, agents, checking, terminals, hc } from "herdr";
-import { S, send, kv, btn, effortName, fmtTokens, BIN, CLAUDE, mono, span } from "./common.js";
+import { S, send, kv, btn, effortName, fmtTokens, BIN, CLAUDE, mono, span, openPath } from "./common.js";
 import { loadStatus } from "./status.js";
 
 const LEVELS = ["low", "medium", "high", "xhigh", "max"];
@@ -120,7 +120,7 @@ export class Pop extends View {
     } else if (k === "outputs") {
       body.push(head("Outputs trimmed", "this session"), kv(t, "Tool outputs trimmed", st.trimmed ?? 0), kv(t, "Characters kept out of context", (st.trimmedChars ?? 0).toLocaleString()));
       body.push(note("Full copies are saved in ~/.claude/frugal/output/" + (b?.session_id ?? "<session>") + "/."));
-      body.push(h_flex().child(btn(t, "open-out", "Open saved outputs", () => { exec("explorer", [(CLAUDE() + "/frugal/output/" + (b?.session_id ?? "")).replace(/\//g, "\\")]).catch(() => {}); this.close(); })));
+      body.push(h_flex().child(btn(t, "open-out", "Open saved outputs", () => { openPath(CLAUDE() + "/frugal/output/" + (b?.session_id ?? "")); this.close(); })));
     } else if (k === "model") {
       const cur = (b?.model?.id || "").toLowerCase();
       body.push(head("Model", "for this conversation"));

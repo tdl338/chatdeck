@@ -3,7 +3,7 @@
 // Messages sent to a busy member reach it after its current tool call, so a long one (a build,
 // a test run, a long "hc wait") is what holds them up.
 //   node running.mjs t2x t2y ...   ->  { "t2y": { "tool": "Bash", "what": "npm test", "since": "<iso>", "secs": 412 } }
-import { readFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs'
+import { readFileSync, openSync, readSync, fstatSync, closeSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -50,7 +50,7 @@ export function runningOf(address) {
   } catch { return null }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) } catch { return false } })()) {
   const out = {}
   for (const a of process.argv.slice(2)) { const r = runningOf(a); if (r) out[a] = r }
   process.stdout.write(JSON.stringify(out))

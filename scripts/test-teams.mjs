@@ -20,7 +20,7 @@ const t = async (name, fn) => { try { await fn(); passed++ } catch (e) { console
 // A fixed clock: stats windows are calendar weeks (Monday, UTC), so fixtures dated "3 days ago" fell into last week whenever the test ran early in a week (T78).
 // Thursday 2026-12-17 noon UTC; the fixtures run Monday 01:00 to Wednesday 01:00 of that same week.
 const MIN = 60000, DAY = 86400000, now = Date.UTC(2026, 11, 17, 12), base = Date.UTC(2026, 11, 14, 1), iso = (ms) => new Date(ms).toISOString()
-const git = (cwd, ...a) => spawnSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' })
+const git = (cwd, ...a) => spawnSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_DATE: iso(base + DAY), GIT_COMMITTER_DATE: iso(base + DAY) } })
 // one real repository and a worktree of it: team A works in the repository, team B in its worktree (one repository, counted once)
 const repo = join(home, 'repo'), wt = join(home, 'repo-wt'); mkdirSync(repo)
 git(repo, 'init', '-q', '-b', 'main'); writeFileSync(join(repo, 'f.txt'), 'a\nb\nc\n'); git(repo, 'add', '.'); git(repo, 'commit', '-q', '-m', 'one'); git(repo, 'worktree', 'add', '-q', '-b', 'side', wt)

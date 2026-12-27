@@ -21,7 +21,13 @@ function Copy-Replace($from, $to, $name) {
     Move-Item $to (Join-Path $backup $name)
   }
   New-Item -ItemType Directory -Force -Path (Split-Path $to) | Out-Null
-  Copy-Item -Recurse $from $to; Write-Host "updated: $to"
+  try { Copy-Item -Recurse $from $to } catch {
+    # Never leave the part missing: the old one goes back.
+    if (Test-Path $to) { Remove-Item -Recurse -Force $to }
+    if (Test-Path (Join-Path $backup $name)) { Move-Item (Join-Path $backup $name) $to }
+    throw
+  }
+  Write-Host "updated: $to"
 }
 Copy-New "$src\layouts\chatdeck.json" "$app\layouts\chatdeck.json"
 Copy-New "$src\layouts\chatdeck.svg"  "$app\layouts\chatdeck.svg"

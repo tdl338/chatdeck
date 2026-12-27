@@ -7,11 +7,11 @@
 // model and "team resume" starts it with that model. Claude Code also saves the choice as the default for new
 // sessions; the popup switches only this conversation, so the default is put back as it was.
 import { hcSpawn } from './hcguard.mjs'
-import { readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
-import { hc, hcJson, labelsOf, SESSIONS } from './teamkit.mjs'
+import { hc, hcJson, labelsOf, writeWhole, SESSIONS } from './teamkit.mjs'
 
 const [addr, alias] = process.argv.slice(2)
 const MODELS = ['haiku', 'sonnet', 'opus', 'fable']
@@ -40,9 +40,7 @@ function restoreDefault() {
   if (!before || !after || after.model === before.model) return
   if (hadModel) after.model = before.model
   else delete after.model
-  const tmp = SETTINGS + '.chatdeck.tmp'
-  writeFileSync(tmp, JSON.stringify(after, null, 2) + '\n')
-  renameSync(tmp, SETTINGS)
+  writeWhole(SETTINGS, JSON.stringify(after, null, 2) + '\n') // keeps its permissions, and a link to it stays a link
 }
 
 // Sent as from no terminal, like the popup's own sends: from inside one (this runs in an hc terminal) hc wraps

@@ -9,7 +9,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve, isAbsolute, dirname, basename } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { HOME, boardOf } from './teamkit.mjs'
+import { HOME, boardOf, readArchive } from './teamkit.mjs'
 import * as P from './provdb.mjs'
 import { fileKey, realFile } from './provcapture.mjs'
 import { fingerprints } from './provsym.mjs'
@@ -165,8 +165,10 @@ export function whyBy(kind, id, { team = null, limit = 50 } = {}) {
   const db = readDb()
   const res = { kind, target: id, changes: [], note: null }
   if (!db) { res.note = 'No code history yet (nothing recorded on this install).'; return res }
-  const where = kind === 'task' ? 't.task = ?' + (team ? ' AND s.team = ?' : '') : kind === 'session' ? 't.session = ?' : '(t.request = ? OR r.ask = ?)'
-  const args = kind === 'task' ? (team ? [id.toUpperCase(), team] : [id.toUpperCase()]) : kind === 'session' ? [id] : [id, id]
+  // A person's request on the board (A3): the work of the tasks filed for it. The history itself knows only the chat message (<session>#<n>).
+  const forAsk = kind === 'request' && team && /^a\d+$/i.test(id) ? [...boardOf(team).tasks, ...readArchive(team)].filter((t) => String(t.request || '').toUpperCase() === id.toUpperCase()).map((t) => t.id) : []
+  const where = kind === 'task' ? 't.task = ?' + (team ? ' AND s.team = ?' : '') : kind === 'session' ? 't.session = ?' : '(t.request = ? OR r.ask = ?' + (forAsk.length ? ' OR (s.team = ? AND t.task IN (' + forAsk.map(() => '?').join(',') + '))' : '') + ')'
+  const args = kind === 'task' ? (team ? [id.toUpperCase(), team] : [id.toUpperCase()]) : kind === 'session' ? [id] : [id, id, ...(forAsk.length ? [team, ...forAsk] : [])]
   res.changes = records(db, P.all(db, SELECT + ' WHERE ' + where + ' ORDER BY t.at DESC, h.id DESC LIMIT ?', ...args, limit))
   if (!res.changes.length) res.note = 'Nothing recorded for ' + kind + ' ' + id + '.'
   return res
@@ -228,7 +230,7 @@ export function runWhy(argv, { cwd = process.cwd(), team = null } = {}) {
   if (bad) return { code: 1, text: 'team why: unknown flag ' + bad + '\n' + USAGE, data: null }
   let res
   if (by.length > 1 || (by.length && a.length)) return { code: 1, text: 'team why: one of a file, --task, --session or --request\n' + USAGE, data: null }
-  if (by.length) res = whyBy(by[0][0], by[0][1], { team: by[0][0] === 'task' ? team : null, ...(limit ? { limit } : {}) })
+  if (by.length) res = whyBy(by[0][0], by[0][1], { team: by[0][0] === 'session' ? null : team, ...(limit ? { limit } : {}) })
   else if (a.length === 1) res = whyFile(a[0], cwd, limit)
   else return { code: 1, text: 'team why needs a file or one of --task, --session, --request\n' + USAGE, data: null }
   return { code: 0, text: json ? JSON.stringify(res, null, 1) + '\n' : format(res), data: res }

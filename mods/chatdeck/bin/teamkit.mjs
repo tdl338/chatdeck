@@ -2,7 +2,7 @@
 // commands, FYIs), the usage limits, and the permission rules proposed from what members ran.
 import { hcSpawn } from './hcguard.mjs'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, renameSync, existsSync, realpathSync, rmSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, renameSync, existsSync, realpathSync, rmSync, chmodSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -48,10 +48,16 @@ export const labelsOf = (t) => (t && (t.labels || (t.terminal && t.terminal.labe
 
 export function readJson(path, fallback) { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return fallback } }
 // Written whole to a side file first, so a reader never sees half a file.
-export function writeJson(path, v) { mkdirSync(dirname(path), { recursive: true }); const tmp = path + '.tmp'; writeFileSync(tmp, JSON.stringify(v, null, 2)); renameSync(tmp, path) }
+export function writeJson(path, v) { mkdirSync(dirname(path), { recursive: true }); writeWhole(path, JSON.stringify(v, null, 2)) }
+/** Writes a file in one step (a reader never sees half of it), through a link to it and with the permissions it had. The temp name is this process's own: two writers never share one. */
+export function writeWhole(path, text) {
+  let to = path, mode = null; try { to = realpathSync(path); mode = statSync(to).mode & 0o777 } catch {}
+  const tmp = to + '.' + process.pid + '.tmp'
+  try { writeFileSync(tmp, text, mode === null ? {} : { mode }); if (mode !== null) try { chmodSync(tmp, mode) } catch {} ; renameSync(tmp, to) } catch (e) { try { rmSync(tmp, { force: true }) } catch {} throw e }
+}
 export const teamFile = (id, name) => join(dirOf(id), name)
 export function appendLog(id, entry) { appendLogLine(dirOf(id), { t: now(), ...entry }) }
-export function readLog(id) { try { return readFileSync(join(dirOf(id), 'log.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch { return [] } }
+export const readLog = (id) => readLogSince(dirOf(id)) // a damaged line is skipped, the rest is read
 export const teamInfo = (id) => readJson(join(dirOf(id), 'team.json'), null)
 
 // Log archiving lives in logarchive.mjs; these take the team id.
@@ -93,21 +99,21 @@ export function usage() {
 
 // ---- Held commands: sent once the 5-hour limit resets ---------------------------------------
 export const holdsOf = (id) => readJson(teamFile(id, 'holds.json'), [])
-export function addHold(id, h) { const all = holdsOf(id); const n = all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1; const rec = { id: 'H' + n, status: 'held', at: now(), ...h }; all.push(rec); writeJson(teamFile(id, 'holds.json'), all); return rec }
-export function updateHold(id, hid, patch) { const all = holdsOf(id); const i = all.findIndex((x) => x.id === hid); if (i < 0) return null; all[i] = { ...all[i], ...patch }; writeJson(teamFile(id, 'holds.json'), all); return all[i] }
+export const addHold = (id, h) => addTo(id, 'holds.json', (all) => ({ id: 'H' + nextNo(all), status: 'held', at: now(), ...h }))
+export const updateHold = (id, hid, patch) => changeTeamFile(id, 'holds.json', [], (all) => { const x = all.find((h) => h.id === hid); return x ? Object.assign(x, patch) : null })
 
 // ---- FYIs: no reply needed, so they ride along with the recipient's next real message ---------
 export const fyisOf = (id) => readJson(teamFile(id, 'fyi.json'), [])
-export function addFyi(id, f) { const all = fyisOf(id); all.push({ at: now(), ...f }); writeJson(teamFile(id, 'fyi.json'), all) }
-export function takeFyis(id, to) { const all = fyisOf(id); const mine = all.filter((f) => f.to === to); if (mine.length) writeJson(teamFile(id, 'fyi.json'), all.filter((f) => f.to !== to)); return mine }
+export function addFyi(id, f) { addTo(id, 'fyi.json', () => ({ at: now(), ...f })) }
+export const takeFyis = (id, to) => withBoardLock(id, () => { const all = fyisOf(id); const mine = all.filter((f) => f.to === to); if (mine.length) writeJson(teamFile(id, 'fyi.json'), all.filter((f) => f.to !== to)); return mine })
 export const fyiBlock = (list) => list.length ? '<team-fyi>For your information, no reply needed:\n' + list.map((f) => '- from ' + f.from + ': ' + f.text).join('\n') + '</team-fyi>' : ''
 
 // ---- Routine reports held for an idle lead -----------------------------------------------------
 // A result or "task done" that asks nothing of the lead waits a few minutes and goes out with the next ones: each
 // wake of the lead re-reads its whole conversation, so several reports in one turn cost one read instead of several.
 export const heldReportsOf = (id) => readJson(teamFile(id, 'held-reports.json'), [])
-export function addHeldReport(id, r) { const all = heldReportsOf(id); all.push({ at: now(), ...r }); writeJson(teamFile(id, 'held-reports.json'), all) }
-export function takeHeldReports(id) { const all = heldReportsOf(id); if (all.length) writeJson(teamFile(id, 'held-reports.json'), []); return all }
+export function addHeldReport(id, r) { addTo(id, 'held-reports.json', () => ({ at: now(), ...r })) }
+export const takeHeldReports = (id) => withBoardLock(id, () => { const all = heldReportsOf(id); if (all.length) writeJson(teamFile(id, 'held-reports.json'), []); return all })
 // What makes a report urgent: a question, a blocker, an error, or something the lead must decide or hand out.
 export const URGENT_REPORT = /\?|\b(blocked|stuck|can'?t|cannot|unable|needs? (a |an |your |the )?(task|decision|answer|input|help|review|you)|decide|urgent|error|fail(ed|ing|s)?|broken|conflict|wrong)\b/i
 export const isRoutineReport = (text) => !URGENT_REPORT.test(String(text || ''))
@@ -117,17 +123,17 @@ export const REPORT_HOLD_MS = (Number(process.env.CHATDECK_REPORT_HOLD_MIN) || 5
 // ---- Questions only the person can answer, collected by the lead ------------------------------
 export const questionsOf = (id) => readJson(teamFile(id, 'questions.json'), [])
 // T226: every question is stored as a card or checklist; a writer that gives no style gets one here (first sentence = headline, rest under details).
-export function addQuestion(id, q) { const all = questionsOf(id); const n = all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1; const { converted, ...shaped } = asShaped(q); const rec = { id: 'Q' + n, status: 'open', at: now(), ...shaped }; all.push(rec); writeJson(teamFile(id, 'questions.json'), all); return rec }
-export function updateQuestion(id, qid, patch) { const all = questionsOf(id); const i = all.findIndex((x) => x.id.toLowerCase() === String(qid).toLowerCase()); if (i < 0) return null; all[i] = { ...all[i], ...patch }; writeJson(teamFile(id, 'questions.json'), all); return all[i] }
+export function addQuestion(id, q) { const { converted, ...shaped } = asShaped(q); return addTo(id, 'questions.json', (all) => ({ id: 'Q' + nextNo(all), status: 'open', at: now(), ...shaped })) }
+export const updateQuestion = (id, qid, patch) => changeTeamFile(id, 'questions.json', [], (all) => { const x = all.find((q) => q.id.toLowerCase() === String(qid).toLowerCase()); return x ? Object.assign(x, patch) : null })
 /** Reversible questions whose deadline passed unanswered take their default: marked 'defaulted' with the default as the answer. Returns them. Irreversible ones stay open (see overdueQuestions). */
-export function sweepQuestions(id, t = Date.now()) {
+export const sweepQuestions = (id, t = Date.now()) => withBoardLock(id, () => { // under the lock: an answer given at this moment is not replaced by the default
   const done = []
   for (const q of questionsOf(id)) if (q.status === 'open' && q.reversible === true && q.deadline && Date.parse(q.deadline) <= t && q.default) {
     done.push(updateQuestion(id, q.id, { status: 'defaulted', answer: q.default, answeredAt: now(), defaulted: true, told: false }))
     appendLog(id, { kind: 'answer', from: 'default', to: 'lead', text: q.id + ': no answer by the deadline, default "' + q.default + '" (reversible)', question: q.id, defaulted: true })
   }
   return done
-}
+})
 /** T105: the person's answers are recorded at once but reach the lead in ONE message, after no new answer came for the debounce (heal setting answer_debounce, seconds). A queued answer is 'answered' (not open), so the deadline default never fires for it. */
 export const ANSWER_DEBOUNCE_S = 30
 export const pendingAnswers = (id) => questionsOf(id).filter((q) => q.status === 'answered' && q.delivered === false)
@@ -154,8 +160,8 @@ export const overdueQuestions = (id, t = Date.now()) => questionsOf(id).filter((
 // ---- Requests: a message that expects an answer back, numbered R1, R2... -------------------------
 // The sender adds --expect; the answer comes with --re <id> (or is matched when it is the only open one).
 export const requestsOf = (id) => readJson(teamFile(id, 'requests.json'), [])
-export function addRequest(id, r) { const all = requestsOf(id); const n = all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1; const rec = { id: 'R' + n, status: 'open', at: now(), ...r }; all.push(rec); writeJson(teamFile(id, 'requests.json'), all); return rec }
-export function closeRequest(id, rid, patch) { const all = requestsOf(id); const r = all.find((x) => x.id.toLowerCase() === String(rid).toLowerCase()); if (!r) return null; Object.assign(r, { status: 'answered', answeredAt: now() }, patch); writeJson(teamFile(id, 'requests.json'), all); return r }
+export const addRequest = (id, r) => addTo(id, 'requests.json', (all) => ({ id: 'R' + nextNo(all), status: 'open', at: now(), ...r }))
+export const closeRequest = (id, rid, patch) => changeTeamFile(id, 'requests.json', [], (all) => { const r = all.find((x) => x.id.toLowerCase() === String(rid).toLowerCase()); return r ? Object.assign(r, { status: 'answered', answeredAt: now() }, patch) : null })
 
 // ---- Task board ------------------------------------------------------------------------------
 export const STATUSES = ['todo', 'doing', 'review', 'blocked', 'done']
@@ -240,6 +246,25 @@ export function boardToChange(id) {
   if (!b || typeof b !== 'object' || Array.isArray(b) || (b.tasks !== undefined && !Array.isArray(b.tasks))) throw boardError('The task board isn\'t a list of tasks, so nothing was changed. Repair or restore ' + f)
   b.tasks ??= []; return b
 }
+/**
+ * Changes one of a team's other files (questions.json, fyi.json, decisions.json...) under the same lock: fn gets what is in it now (empty when the file isn't there) and changes it
+ * in place; what fn returns is returned, and null means there is nothing to save. A file that is there and can't be read is an error, as for the board.
+ */
+export const changeTeamFile = (id, name, empty, fn) => withBoardLock(id, () => {
+  const f = teamFile(id, name); let v
+  try { v = JSON.parse(readFileSync(f, 'utf8')) } catch (e) {
+    if (e.code !== 'ENOENT') throw boardError('The team\'s ' + name + ' can\'t be read (' + e.message + '), so nothing was changed. Repair or restore ' + f)
+    v = structuredClone(empty)
+  }
+  if (!v || typeof v !== 'object' || Array.isArray(v) !== Array.isArray(empty)) throw boardError('The team\'s ' + name + ' doesn\'t hold what it should, so nothing was changed. Repair or restore ' + f)
+  const r = fn(v); if (r !== null) writeJson(f, v); return r
+})
+const nextNo = (all) => all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1
+const addTo = (id, name, make) => { mkdirSync(dirOf(id), { recursive: true }); return changeTeamFile(id, name, [], (all) => { const rec = make(all); all.push(rec); return rec }) }
+/** Sets fields of team.json. Returns the whole of it. */
+export const setTeam = (id, patch) => changeTeamFile(id, 'team.json', {}, (o) => Object.assign(o, patch))
+/** Adds a decision. Returns { d, before, all }: before is the list without it (the kinds it changes are worked out from the two). */
+export const addDecision = (id, rec) => changeTeamFile(id, 'decisions.json', [], (all) => { const before = all.slice(), d = { id: 'D' + (all.length + 1), ...rec }; all.push(d); return { d, before, all: all.slice() } })
 /** Takes a task off the board; its id is not given out again. The task, or null when it isn't there. */
 export const removeTask = (id, tid) => withBoardLock(id, () => {
   const b = boardToChange(id), t = b.tasks.find((x) => x.id === tid); if (!t) return null
@@ -473,11 +498,7 @@ export function doneLines(d = {}) {
 
 // ---- Asks (A4): the person's requests, numbered A1, A2... (not the R<n> requests of team send --expect) -------
 export const asksOf = (id) => readJson(teamFile(id, 'asks.json'), [])
-export function addAsk(id, text, by) {
-  const all = asksOf(id); const n = all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1
-  const rec = { id: 'A' + n, text: String(text).trim(), by, at: now(), status: 'open' }
-  all.push(rec); writeJson(teamFile(id, 'asks.json'), all); return rec
-}
+export const addAsk = (id, text, by, more = {}) => addTo(id, 'asks.json', (all) => ({ id: 'A' + nextNo(all), text: String(text).trim(), by, at: now(), status: 'open', ...more }))
 // T192 (A38): a lead's send that carries a person's correction. The A id it carries: --re A<n>, else an A<n> the text names
 // that was recorded within the window (newest first), else, when the lead marked it --correction, any A<n> it names (or
 // 'marked'). null: not a correction. A working member is stopped for it (team send --queue opts out).
@@ -523,7 +544,7 @@ export function resolveSpec(id, spec) {
     return existsSync(p) ? { path: p } : { error: 'no spec named ' + s + ' in the team folder. Add it: team spec add ' + s + ' --from <file>' }
   }
   const abs = resolve(s).replace(/\\/g, '/')
-  if (TEMP_DIRS.some((d) => abs.startsWith(d))) return { error: abs + ' is in a temp folder, which gets cleared. Put the spec in the team folder: team spec add <name> --from ' + abs }
+  if ([...TEMP_DIRS, tmpdir().replace(/\\/g, '/').replace(/\/*$/, '/')].some((d) => abs.startsWith(d))) return { error: abs + ' is in a temp folder, which gets cleared. Put the spec in the team folder: team spec add <name> --from ' + abs }
   if (!existsSync(abs)) return { error: 'no such spec file: ' + abs }
   return { path: abs }
 }
@@ -556,14 +577,10 @@ export function provHooks(base, id, name) {
 export const endedFile = (id) => join(dirOf(id), 'ended.json')
 export const endedOf = (id) => readJson(endedFile(id), {})
 export function recordEnded(id, name, rec) {
-  const all = endedOf(id)
-  all[name] = { ...(all[name] || {}), name, ...rec, endedAt: rec.endedAt || now(), resumedAt: null }
-  writeJson(endedFile(id), all)
-  return all[name]
+  return changeTeamFile(id, 'ended.json', {}, (all) => (all[name] = { ...(all[name] || {}), name, ...rec, endedAt: rec.endedAt || now(), resumedAt: null }))
 }
 export function markResumed(id, name) {
-  const all = endedOf(id); if (!all[name]) return null
-  all[name].resumedAt = now(); writeJson(endedFile(id), all); return all[name]
+  return changeTeamFile(id, 'ended.json', {}, (all) => { if (!all[name]) return null; all[name].resumedAt = now(); return all[name] })
 }
 /** The hint for a name that is not running: how to bring it back, or null when the team never had it. */
 export function endedHint(id, name, former) {
@@ -573,6 +590,8 @@ export function endedHint(id, name, former) {
 }
 
 /** Where a member works: its recorded worktree, else the folder it ended in, else null (the caller picks a fallback). */
+/** The folder a task's work is in: the one it was handed over in, while that member has it, else its owner's own. */
+export const workFolderOf = (id, t) => (t.work_in && t.work_in.owner === t.owner && existsSync(t.work_in.path) ? t.work_in.path : t.owner ? workdirOf(id, t.owner) : null)
 export function workdirOf(id, name) {
   const wt = (readJson(join(dirOf(id), 'worktrees.json'), {}) || {})[name]
   if (wt && wt.path && existsSync(wt.path)) return wt.path

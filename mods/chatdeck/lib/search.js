@@ -51,8 +51,9 @@ export class Search extends View {
       const b = await bridge(a.address);
       if (b?.session_id === h.session) { openConvo(a.address); return; }
     }
-    const norm = (s) => (s || "").replace(/\\/g, "/").toLowerCase();
-    const sp = spaces().find((s) => s.folder && norm(h.cwd).startsWith(norm(s.folder)));
+    const norm = (s) => (s || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    // The space whose folder holds it, the innermost one (not one whose folder only begins with the same letters).
+    const sp = spaces().filter((s) => s.folder && (norm(h.cwd) + "/").startsWith(norm(s.folder) + "/")).sort((a, b) => norm(b.folder).length - norm(a.folder).length)[0];
     if (sp) run("tab.new", { space: sp.id, folder: h.cwd || undefined, name: h.title || "Resumed", argv: ["claude", "--resume", h.session] });
     else run("space.new", { folder: h.cwd, name: h.title || undefined, argv: ["claude", "--resume", h.session] });
   }
@@ -66,7 +67,7 @@ export class Search extends View {
   // One result's text with the match highlighted.
   hitText(t, h, i) {
     const pre = h.who === "you" ? "you: " : "agent: ";
-    const q = (this.shownQ || "").toLowerCase();
+    const q = (this.shownQ || "").toLowerCase().replace(/\*\*|`/g, "");
     const at = q ? h.text.toLowerCase().indexOf(q) : -1;
     if (at < 0) return TextView.markdown("ht-" + i, esc(pre + h.text));
     const a = esc(pre + h.text.slice(0, at)), m = esc(h.text.slice(at, at + q.length));

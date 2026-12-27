@@ -101,7 +101,8 @@ if (!CHILD) {
     const send = (code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), connection: 'close', ...headers }); res.end(body) }
     if (req.headers['x-chatdeck-token'] !== token) return send(403, '{"error":"token"}')
     const chunks = []
-    for await (const c of req) chunks.push(c)
+    res.on('error', () => {})
+    try { for await (const c of req) chunks.push(c) } catch { return } // the caller went away before it had asked everything
     const body = Buffer.concat(chunks).toString('utf8')
     // Chatdeck changed since this started: the caller runs the new code itself, and this starts again on it.
     // (Answered after reading the request, so the caller always gets the answer, not a reset connection.)

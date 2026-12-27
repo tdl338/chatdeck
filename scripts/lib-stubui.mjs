@@ -31,8 +31,8 @@ const THEME = `export const theme = () => new Proxy({}, { get: (_t, k) => (typeo
 export async function stubUi() {
   const libDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'mods', 'chatdeck', 'lib')
   const names = { 'gpui-kit': new Set(), 'gpui-base': new Set(), herdr: new Set() }
-  for (const f of readdirSync(libDir).filter((x) => x.endsWith('.js'))) {
-    const src = readFileSync(join(libDir, f), 'utf8')
+  for (const f of [...readdirSync(libDir).filter((x) => x.endsWith('.js')).map((x) => join(libDir, x)), join(libDir, '..', '..', 'chatdeck-toast', 'main.js')]) {
+    const src = readFileSync(f, 'utf8')
     for (const m of src.matchAll(/import\s*\{([^}]+)\}\s*from\s*["'](gpui-kit|gpui-base|herdr)["']/g)) for (const n of m[1].split(',').map((x) => x.trim().split(/\s+as\s+/)[0]).filter(Boolean)) names[m[2]].add(n)
   }
   const stubFor = (pkg) => [...names[pkg]].map((n) => {

@@ -4,9 +4,9 @@
 // The pure parts are bin/commands.mjs; reading, writing and running is bin/commandsio.mjs (through exec).
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, Textarea, TextareaState } from "gpui-base";
-import { exec } from "herdr";
+import { exec, terminals } from "herdr";
 import { S, setS, BIN, btn, mono } from "./common.js";
-import { merge, fill, slashName, commandLine, resolveArgv, KINDS, GATES } from "../bin/commands.mjs";
+import { merge, fill, slashName, commandLine, splitLine, GATES } from "../bin/commands.mjs";
 
 const io = async (args) => { try { return JSON.parse((await exec("node", [BIN() + "/commandsio.mjs", ...args], { timeout: 310000 })).stdout || "null") ?? { ok: false, why: "no answer" }; } catch { return { ok: false, why: "could not run it" }; } };
 
@@ -16,9 +16,12 @@ export function loadCmds(v, cx) {
   io(["list"]).then((r) => { v.cmds = Array.isArray(r) ? r : merge([]); v.cmdBusy = false; cx.notify(); });
 }
 const cwdOf = (v) => v.data?.cwd || "";
+// The team this chat belongs to: its terminal's label (the chat page itself is not told a team).
+const teamOf = (v) => terminals().find((x) => x.address === v.addr)?.labels?.team || v.p?.team || "chatdeck";
 
 export function runCmd(v, c, cx) {
   v.cmdMenu = false;
+  if (/^\/cd\S*$/.test(v.input.value().trim())) v.input.set_value(""); // what was typed to find the command
   if (c.kind === "prompt") {
     const text = fill(c.text, { cwd: cwdOf(v), file: v.chips[0] || "" }), cur = v.input.value();
     v.input.set_value(cur ? cur + "\n" + text : text); v.input.focus(); cx.notify(); return;
@@ -26,7 +29,7 @@ export function runCmd(v, c, cx) {
   if (c.kind === "action") { setS("digest", { addr: v.addr, mode: "big", at: Date.now() }); cx.notify(); return; }
   // A team command: ask the gate first (nothing runs here), then the confirm dialog shows exactly what will run.
   v.cmdModal = { kind: "wait", c }; cx.notify();
-  io(["plan", c.id, "--team", v.p?.team || "chatdeck", "--cwd", cwdOf(v)]).then((p) => {
+  io(["plan", c.id, "--team", teamOf(v), "--cwd", cwdOf(v)]).then((p) => {
     if (!p.ok) { v.cmdModal = null; v.notice = { kind: "fail", text: c.name + ": " + (p.why || "could not run") + (p.line ? " (" + p.line + ")" : "") }; cx.notify(); return; }
     v.cmdModal = c.needs_confirm === false ? null : { kind: "confirm", c, line: p.line };
     if (!v.cmdModal) doRun(v, c, cx); else cx.notify();
@@ -34,7 +37,7 @@ export function runCmd(v, c, cx) {
 }
 function doRun(v, c, cx) {
   v.cmdModal = null; v.notice = { kind: "info", text: c.name + ": running…" }; cx.notify();
-  io(["run", c.id, "--team", v.p?.team || "chatdeck", "--cwd", cwdOf(v)]).then((r) => { v.notice = { kind: r.ok ? "info" : "fail", text: c.name + (r.ok ? ": done." : ": " + (r.why || "failed (" + r.code + ")") + " " + (r.output || "").slice(-200)) }; cx.notify(); });
+  io(["run", c.id, "--team", teamOf(v), "--cwd", cwdOf(v)]).then((r) => { v.notice = { kind: r.ok ? "info" : "fail", text: c.name + (r.ok ? ": done." : ": " + (r.why || "failed (" + r.code + ")") + " " + (r.output || "").slice(-200)) }; cx.notify(); });
 }
 
 // ---- the list above the button, and the "/cd-" list
@@ -67,7 +70,7 @@ function saveForm(v, cx) {
   const f = v.cmdModal.f, c = { ...f.c, name: f.name.value().trim(), description: f.desc.value().trim() };
   c.id = c.id || slug(c.name);
   const txt = f.text.value().trim();
-  if (c.kind === "team") { c.argv = txt.split(/\s+/).filter(Boolean); delete c.text; } else { c.text = txt; delete c.argv; }
+  if (c.kind === "team") { c.argv = splitLine(txt); delete c.text; if (!c.argv) { f.err = "a quote is not closed"; cx.notify(); return; } } else { c.text = txt; delete c.argv; }
   delete c.builtin; if (!c.gate) delete c.gate;
   io(["save", JSON.stringify(c)]).then((r) => { if (!r.ok) { f.err = r.why || "could not save"; cx.notify(); return; } v.cmdModal = { kind: "manage" }; v.cmdBusy = false; loadCmds(v, cx); });
 }

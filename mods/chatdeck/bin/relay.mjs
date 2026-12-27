@@ -3,15 +3,16 @@
 // recipient by the watchdog, directly and with no copy or wake for the lead (direct messages exist to save its time).
 // Pure: the watchdog and the tests call relayOutcomes(); it reads the log rows, sends and writes nothing.
 export const RELAY_MS = 10 * 60000
-export const RELAY_LOOKBACK_MS = 2 * 3600000   // older relays are history, never redelivered
+export const RELAY_LOOKBACK_MS = 2 * 3600000   // older relays are never delivered: what they say may no longer hold. The sender is told ('expired')
+export const RELAY_EXPIRED_MS = 24 * 3600000   // and older than this they are history
 
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim()
 
-/** Relays still to settle: [{ entry, outcome: 'unchanged' | 'changed' | 'timed out', lead?: row }]. A relay that is still
+/** Relays still to settle: [{ entry, outcome: 'unchanged' | 'changed' | 'timed out' | 'expired', lead?: row }]. A relay that is still
  *  inside its window with no answer yet is left out. Rows already settled (kind 'relay', of = the relay's t) are skipped. */
 export function relayOutcomes(log, nowMs, { ms = RELAY_MS, lookback = RELAY_LOOKBACK_MS, leadName = 'lead' } = {}) {
   const settled = new Set(log.filter((e) => e.kind === 'relay' && e.of).map((e) => e.of + '|' + e.from + '|' + e.to))
-  const relays = log.filter((e) => e.kind === 'msg' && e.route && e.route.choice === 'lead' && e.from !== leadName && e.to !== leadName && nowMs - Date.parse(e.t) <= lookback)
+  const relays = log.filter((e) => e.kind === 'msg' && e.route && e.route.choice === 'lead' && e.from !== leadName && e.to !== leadName && nowMs - Date.parse(e.t) <= Math.max(lookback, RELAY_EXPIRED_MS))
   const used = new Set(), out = []
   for (const e of relays) {
     if (settled.has(e.t + '|' + e.from + '|' + e.to)) continue
@@ -24,7 +25,8 @@ export function relayOutcomes(log, nowMs, { ms = RELAY_MS, lookback = RELAY_LOOK
     if (exact) { used.add(exact); out.push({ entry: e, outcome: 'unchanged', lead: exact }); continue }
     const loose = later.find((x) => (!x.forwarded || x.forwarded === e.from) && !relays.some((r) => r !== e && r.from === e.from && r.to === e.to && carries(x, r)))
     if (loose) { used.add(loose); out.push({ entry: e, outcome: 'changed', lead: loose }); continue }   // forwarded with other words, or answered by the lead itself
-    if (nowMs - at >= ms) out.push({ entry: e, outcome: 'timed out' })
+    if (nowMs - at > lookback) out.push({ entry: e, outcome: 'expired' })
+    else if (nowMs - at >= ms) out.push({ entry: e, outcome: 'timed out' })
   }
   return out
 }

@@ -30,10 +30,10 @@
 // CHATDECK_HEAL_DIR moves the files (tests); CHATDECK_HEAL_QUIET=1 silences notifications.
 import { hcSpawn } from './hcguard.mjs'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, statSync, rmSync, appendFileSync, mkdtempSync, openSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, statSync, rmSync, appendFileSync, mkdtempSync, openSync, realpathSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { developerOn } from './devmode.mjs'
 import { handledNow } from './known.mjs'
@@ -626,4 +626,4 @@ async function main(argv) {
   }
   say('heal.mjs daemon | status [--json] | now [text] | pause | resume | dismiss <text>|--all | reopen <text> | set key=value | doctor | clean'); process.exitCode = 1
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2))
+if (process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) } catch { return false } })()) main(process.argv.slice(2))

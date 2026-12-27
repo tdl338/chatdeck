@@ -54,6 +54,9 @@ const GEN = String(Math.random()).slice(2, 10);
 const TURNS_SHOWN = 12;
 const ICON_OF = { read: "◇", edit: "✎", run: "▶", agent: "◆", plan: "☰", ask: "?", tool: "•" };
 
+// What a message is recognised by in Claude Code's rewind list, which shows the start of its first line.
+const rewindKey = (text) => (text || "").trim().split("\n")[0].trim().slice(0, 28).toLowerCase();
+
 export class Chat extends View {
   // Mounted by a layout (props from Herdr) or inside Coordination (props from cx.new).
   init(p0, cx) {
@@ -337,7 +340,7 @@ export class Chat extends View {
     if (op === "now") {
       const [item] = q.splice(i, 1);
       const st = this.status();
-      sendMessage(this.addr, item.text, { id: item.id, force: true, interrupt: st === "working", typed: item.typed, retry: item.typed }); // typed: already in the terminal, only Enter is needed
+      sendMessage(this.addr, item.text, { id: item.id, force: true, interrupt: st === "working", typed: item.typed, retry: item.typed, queued: true }); // typed: already in the terminal, only Enter is needed
     }
     patchS("queue", this.addr, q.length ? q : undefined);
     cx.notify();
@@ -349,19 +352,27 @@ export class Chat extends View {
     this.rewindFor = null;
     this.notice = { kind: "busy", text: "Rewinding…" };
     cx.notify();
-    const want = (item.text || "").split("\n")[0].trim().slice(0, 28).toLowerCase();
+    const want = rewindKey(item.text);
+    // Claude Code's list starts at the newest message: messages after this one that begin the same way are passed over first.
+    const items = this.data?.items ?? [], at = items.findIndex((x) => x === item || (item.id && x.id === item.id));
+    if (at < 0) { this.notice = { kind: "fail", text: "The chat changed in the meantime, so nothing was rewound. Try again." }; cx.notify(); return; }
+    let skip = want ? items.slice(at + 1).filter((x) => x.k === "user" && rewindKey(x.text) === want).length : 0;
     const pick = { both: (l) => /code/i.test(l) && /conversation/i.test(l), chat: (l) => /conversation/i.test(l) && !/code/i.test(l), code: (l) => /code/i.test(l) && !/conversation/i.test(l) }[mode];
     cx.spawn(async (cx) => {
       const fail = (why) => { this.notice = { kind: "fail", text: why + " Finish it in the terminal (shown on the right)." }; setView(addr, "split"); cx.notify(); };
       try {
         if (this.status() === "working") { await interrupt(addr); await cx.sleep(800); }
+        const was = await screen(addr);
         await send(addr, "/rewind");
         await cx.sleep(1100);
-        let found = false;
-        for (let i = 0; i < 60; i++) {
+        for (let i = 0; i < 20 && (await screen(addr)) === was; i++) await cx.sleep(250); // a slow start: the list isn't there yet
+        let found = false, before = null, still = 0;
+        for (let i = 0; i < 60 + skip; i++) {
           const scr = await screen(addr);
+          if (scr === before) { if (++still > 6) break; i--; await cx.sleep(250); continue; } // not drawn yet; when it stays so, the marker is at the top of the list
+          before = scr; still = 0;
           const sel = scr.split("\n").findLast((l) => /^\s*[❯›]\s*\S/.test(l)) ?? "";
-          if (want && sel.toLowerCase().includes(want)) { found = true; break; }
+          if (want && sel.replace(/^\s*[❯›]\s*/, "").toLowerCase().startsWith(want) && skip-- === 0) { found = true; break; }
           await keysTo(addr, "up");
           await cx.sleep(120);
         }
@@ -775,7 +786,7 @@ export class Chat extends View {
     if (q.length) {
       const failedN = q.filter((x) => x.failed).length;
       body.push(h_flex().self_end().gap(10).items_center().text_size(12).text_color(t.dim).child(q.length + " queued · " + (failedN ? "one didn't send" : "sends when this turn ends"))
-        .child(btn(t, "q-all", "Send all now", (_e, cx) => { const all = q.map((x) => x.text).join("\n\n"); patchS("queue", addr, undefined); sendMessage(addr, all, { force: true, interrupt: this.status() === "working" }); })));
+        .child(btn(t, "q-all", "Send all now", (_e, cx) => { const all = q.map((x) => x.text).join("\n\n"); patchS("queue", addr, undefined); sendMessage(addr, all, { force: true, queued: true, interrupt: this.status() === "working" }); })));
       q.forEach((m, i) => body.push(v_flex().self_end().max_w("72%").items_end().gap(4)
         .child(div().rounded_tl(14).rounded_tr(14).rounded_bl(14).rounded_br(4).border(1).border_dashed().border_color(m.failed ? t.blocked : t.dim).py(10).px(14).text_size(14).text_color(t.muted).child(m.text))
         .child(h_flex().gap(4).items_center().child(div().text_size(11).text_color(m.failed ? t.blocked : t.dim).child(m.failed ? "Couldn't send: " + m.failed : "Queued " + (i + 1) + " of " + q.length))

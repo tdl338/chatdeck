@@ -3,7 +3,7 @@
 // - Kept in the log whatever their age, so the readers that look for "the latest" still find it: per member the last two start/resume entries and the
 //   last stop, and the entry with the highest task number.
 // - Readers that need history (stats, digest --since, team log --all) use readLogSince/readLogAll, which add the archive files when the window reaches back past the log.
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, renameSync, rmSync, openSync, closeSync, existsSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, renameSync, rmSync, openSync, closeSync, readSync, fstatSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 const sleep = (ms) => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } catch {} }
@@ -23,7 +23,12 @@ export function withLogLock(dir, fn) {
   }
   try { return fn() } finally { if (held) rmSync(lock, { force: true }) }
 }
-export function appendLogLine(dir, entry) { withLogLock(dir, () => appendFileSync(join(dir, 'log.jsonl'), JSON.stringify(entry) + '\n')) }
+export function appendLogLine(dir, entry) { withLogLock(dir, () => { const f = join(dir, 'log.jsonl'); appendFileSync(f, (cutShort(f) ? '\n' : '') + JSON.stringify(entry) + '\n') }) }
+// The last line was never finished (a power loss, a full disk): the next entry starts on a line of its own, so only that one is lost.
+function cutShort(f) {
+  let fd; try { fd = openSync(f, 'r') } catch { return false }
+  try { const n = fstatSync(fd).size, b = Buffer.alloc(1); return n > 0 && readSync(fd, b, 0, 1, n - 1) === 1 && b[0] !== 10 } catch { return false } finally { closeSync(fd) }
+}
 
 const parse = (text) => text.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean)
 const readFile = (f) => { try { return readFileSync(f, 'utf8') } catch { return '' } }

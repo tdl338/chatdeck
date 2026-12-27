@@ -7,8 +7,9 @@
 //   team verify <T>                re-runs the recorded checks where they ran, prints pass/fail per check and risk flags
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, lstatSync, readlinkSync } from 'node:fs'
 import { join, resolve, relative, sep, isAbsolute } from 'node:path'
+import { withLogLock } from './logarchive.mjs'
 
 export const BIG_LINES = 400, BIG_FILES = 15, TAIL_LINES = 12, TAIL_CHARS = 1200
 // Paths where a mistake costs more: access control, secrets, data shape, the gate and the self-heal that edits code.
@@ -42,8 +43,31 @@ export const lineOf = (argv) => (argv.length === 1 ? argv[0] : argv.map(quote).j
 // ---- the tree: what a check ran against ------------------------------------------------------------------------------------------------
 export const gitTop = (cwd) => { const r = git(cwd, ['rev-parse', '--show-toplevel']); return r.code === 0 ? real(r.out) : null }
 export const headOf = (cwd) => { const r = git(cwd, ['rev-parse', 'HEAD']); return r.code === 0 ? r.out : null }
-/** A fingerprint of the working tree: HEAD, the tracked changes and the untracked files (names and sizes). A check on another fingerprint ran on other code. */
+/** A fingerprint of the working tree: every file's name, mode and content, committed or not (so committing what was checked doesn't change it). A check on another fingerprint ran on other code. */
 export function treeFingerprint(cwd) {
+  const top = gitTop(cwd) || cwd, z = (r) => r.raw.split('\0').filter(Boolean)
+  const files = new Map(), changed = []
+  const had = git(top, ['ls-tree', '-r', '-z', 'HEAD']), diff = git(top, ['diff', 'HEAD', '--raw', '--no-renames', '--no-ext-diff', '-z']), fresh = git(top, ['ls-files', '--others', '--exclude-standard', '-z'])
+  if (had.code !== 0 || diff.code !== 0 || fresh.code !== 0) return oldFingerprint(cwd)
+  for (const l of z(had)) { const [meta, p] = l.split('\t'), [mode, , sha] = meta.split(' '); files.set(p, mode + ' ' + sha) }
+  const d = z(diff); for (let i = 0; i + 1 < d.length; i += 2) { files.delete(d[i + 1]); if (!/ D$/.test(d[i])) changed.push(d[i + 1]) }
+  const plain = []
+  for (const p of [...changed, ...z(fresh)]) {
+    let st; try { st = lstatSync(join(top, p)) } catch { continue }
+    if (st.isSymbolicLink()) { const to = Buffer.from(readlinkSync(join(top, p))); files.set(p, '120000 ' + createHash('sha1').update('blob ' + to.length + '\0').update(to).digest('hex')) }
+    else if (st.isFile() && !p.includes('\n')) plain.push([p, st.mode & 0o100 ? '100755' : '100644'])
+    else files.set(p, 'other ' + (st.isDirectory() ? headOf(join(top, p)) : st.size + ':' + st.mtimeMs))
+  }
+  if (plain.length) {
+    const h = git(top, ['hash-object', '--stdin-paths'], { input: plain.map((x) => x[0]).join('\n') + '\n' }), shas = h.out.split('\n')
+    if (h.code !== 0 || shas.length !== plain.length) return oldFingerprint(cwd)
+    plain.forEach(([p, mode], i) => files.set(p, mode + ' ' + shas[i]))
+  }
+  const h = createHash('sha1'); for (const p of [...files.keys()].sort()) h.update(p + '\0' + files.get(p) + '\0')
+  return h.digest('hex').slice(0, 16)
+}
+// Before the first commit, or where git can't list or read a file.
+function oldFingerprint(cwd) {
   const h = createHash('sha1'); h.update(headOf(cwd) || 'nohead'); h.update(git(cwd, ['diff', 'HEAD', '--no-ext-diff']).raw)
   for (const f of git(cwd, ['ls-files', '--others', '--exclude-standard']).out.split('\n').filter(Boolean).sort()) { let s = ''; try { s = statSync(join(cwd, f)).size + ':' + createHash('sha1').update(readFileSync(join(cwd, f))).digest('hex') } catch {} h.update(f + '\0' + s + '\0') }
   return h.digest('hex').slice(0, 16)
@@ -51,13 +75,18 @@ export function treeFingerprint(cwd) {
 
 // ---- checks ----------------------------------------------------------------------------------------------------------------------------
 export const checksFile = (teamDir, member) => join(teamDir, 'checks', String(member).replace(/[^\w.-]/g, '_') + '.jsonl')
-export function readChecks(file) { try { return readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch { return [] } }
+export function readChecks(file) { try { return readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { return [] } }
 export function recordCheck(file, rec) {
   mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 })
-  const id = 'C' + (readChecks(file).length + 1)
-  appendFileSync(file, JSON.stringify({ id, ...rec }) + '\n', { mode: 0o600 })
-  return id
+  return withLogLock(join(file, '..'), () => { // two checks at once: each its own id
+    const id = 'C' + (readChecks(file).reduce((m, c) => Math.max(m, Number(String(c.id).slice(1)) || 0), 0) + 1)
+    appendFileSync(file, JSON.stringify({ id, ...rec }) + '\n', { mode: 0o600 })
+    return id
+  })
 }
+// What makes two records the same check: the command as it was given. The text shown has values taken out (TARGET=…), so two different commands can look alike.
+const keyOf = (c) => c.key || c.cmd
+const keyFrom = (c) => c.key || (c.line || c.argv ? createHash('sha1').update(c.line || lineOf(c.argv)).digest('hex').slice(0, 12) : undefined)
 /**
  * Run a command as a check. One word is a shell line ("npm test && npm run lint"), several words are a command and its arguments.
  * The output is returned whole (up to 64 MB); the caller writes it through. NAME=value words in front become environment.
@@ -94,7 +123,11 @@ export function inRepo(p, top, home) {
 }
 /** Where a task began: the base recorded when it was taken, else the last commit before its "taken" entry in the history, else null (then no diff is claimed). */
 export function baseFor(cwd, { base, takenAt } = {}) {
-  if (base && git(cwd, ['cat-file', '-e', base + '^{commit}']).code === 0) return { sha: base, how: 'recorded at take' }
+  if (base && git(cwd, ['cat-file', '-e', base + '^{commit}']).code === 0) {
+    if (git(cwd, ['merge-base', '--is-ancestor', base, 'HEAD']).code === 0) return { sha: base, how: 'recorded at take' }
+    // The work went on another branch since: from the base itself, the diff would undo what only the first branch has.
+    const m = git(cwd, ['merge-base', base, 'HEAD']); if (m.code === 0 && m.out) return { sha: m.out.split('\n')[0], how: 'where this branch and the one the task was taken on part' }
+  }
   const ms = takenAt ? Date.parse(takenAt) : NaN
   if (Number.isFinite(ms)) { const r = git(cwd, ['rev-list', '-1', '--before=' + new Date(ms).toISOString(), 'HEAD']); if (r.code === 0 && r.out) return { sha: r.out, how: 'last commit before the task was taken' } }
   return { sha: null, how: 'no base: the task began before this branch, or its start time is unknown' }
@@ -124,7 +157,7 @@ export function buildEvidence(cwd, opts = {}) {
   const known = contextPathsOf(opts.notes).length > 0
   const inCtx = (f) => ctx.some((c) => f === c || f.startsWith(c.replace(/\/$/, '') + '/'))
   const outside = known && ctx.length ? d.files.map((f) => f.path).filter((f) => !inCtx(f)) : []
-  const checks = (opts.checks || []).map((c) => ({ id: c.id, cmd: c.cmd, exit: c.exit, tail: c.tail, at: c.at, tree: c.tree, cwd: c.cwd, fresh: c.tree === tree }))
+  const checks = (opts.checks || []).map((c) => ({ id: c.id, cmd: c.cmd, key: keyFrom(c), exit: c.exit, tail: c.tail, at: c.at, tree: c.tree, cwd: c.cwd, fresh: c.tree === tree }))
   const ev = {
     at: new Date().toISOString(), git: true, cwd: real(cwd), top, head: headOf(top), branch: git(top, ['rev-parse', '--abbrev-ref', 'HEAD']).out || null, tree,
     base: base.sha, baseHow: base.how, files: d.files.slice(0, 40).map((f) => f.path + (f.untracked ? ' (new)' : '') + ' +' + f.add + ' −' + f.del), nfiles: d.files.length, add: d.add, del: d.del,
@@ -137,7 +170,7 @@ export function buildEvidence(cwd, opts = {}) {
 /** Why a reader should look at the diff: each flag is { id, level: 'high' | 'warn' | 'info', text }. */
 export function riskFlags(ev, paths = []) {
   const flags = [], lastBy = new Map()
-  for (const c of ev.checks || []) lastBy.set(c.cmd, c)
+  for (const c of ev.checks || []) lastBy.set(keyOf(c), c)
   const code = paths.filter((p) => !DOC_FILE.test(p) && !TEST_FILE.test(p)), tests = paths.filter((p) => TEST_FILE.test(p))
   const failing = [...lastBy.values()].filter((c) => c.exit !== 0)
   if (failing.length) flags.push({ id: 'failing_check', level: 'high', text: failing.map((c) => c.cmd + ' exit ' + c.exit).join('; ') + ' (the last run of each)' })
@@ -156,7 +189,7 @@ export function riskFlags(ev, paths = []) {
 export function evidenceLines(ev) {
   if (!ev || !ev.git) return ['Evidence: ' + (ev && ev.flags && ev.flags[0] ? ev.flags[0].text : 'none') + '.']
   const lines = ['Evidence: head ' + String(ev.head || '').slice(0, 9) + (ev.branch ? ' on ' + ev.branch : '') + '; ' + ev.nfiles + ' file' + (ev.nfiles === 1 ? '' : 's') + ' +' + ev.add + ' −' + ev.del + (ev.base ? ' since ' + ev.base.slice(0, 9) : ' (uncommitted only, no base)') + '.']
-  const last = new Map(); for (const c of ev.checks) last.set(c.cmd, c)
+  const last = new Map(); for (const c of ev.checks) last.set(keyOf(c), c)
   lines.push('Checks: ' + (last.size ? [...last.values()].map((c) => (c.exit === 0 ? '✓ ' : '✗ ') + c.cmd.slice(0, 60) + ' (exit ' + c.exit + (c.fresh === false ? ', older files' : '') + ')').join('; ') : 'none run with team check; unverified') + '.')
   const worth = ev.flags.filter((f) => f.level !== 'info')
   if (worth.length) lines.push('Flags: ' + worth.map((f) => f.id.replace(/_/g, ' ')).join(', ') + '. Verify: team verify <T>.')
@@ -176,7 +209,7 @@ export function verifyEvidence(ev, raw, { rerun = true, gate = null, timeoutMs, 
   const byId = new Map(raw.map((r) => [r.id, r]))
   const seen = new Set()
   for (const c of [...ev.checks].reverse()) {
-    if (seen.has(c.cmd)) continue; seen.add(c.cmd)
+    if (seen.has(keyOf(c))) continue; seen.add(keyOf(c))
     const r = byId.get(c.id), cwd = c.cwd || ev.cwd
     if (!r) { result.skipped.push({ id: c.id, cmd: c.cmd, why: 'not recorded through team check' }); continue }
     const line = r.line || lineOf(r.argv || [])

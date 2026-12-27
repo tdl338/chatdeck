@@ -4,11 +4,11 @@
 //   node commandsio.mjs save '<json>'              write chatdeck-data/commands/<id>.json  (a built-in id replaces the built-in)
 //   node commandsio.mjs delete <id>                remove yours (a built-in it replaced comes back)
 //   node commandsio.mjs run <id> --team T --cwd C  a team command: refused unless its gate kind was allowed by a decision, else run as shown
-import { readFileSync, readdirSync, writeFileSync, mkdirSync, unlinkSync, renameSync, existsSync } from 'node:fs'
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, unlinkSync, renameSync, existsSync, realpathSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { spawnSync } from 'node:child_process'
-import { pathToFileURL, fileURLToPath } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { BUILTINS, merge, validate, resolveArgv, commandLine, gatesOf } from './commands.mjs'
 import { allowedKinds } from './gaterules.mjs'
 
@@ -45,6 +45,8 @@ export function defaults(cwd) {
   return { branch: cwd ? git(cwd, ['branch', '--show-current']) : '', version }
 }
 const TEAM_JS = join(dirname(fileURLToPath(import.meta.url)), 'team.mjs')
+/** A `team` command is for the team of the chat it is run from, unless it names one. */
+export const withTeam = (argv, team) => (argv[0] === 'team' && team && !argv.includes('--team') ? [...argv, '--team', team] : argv)
 /** `team ...` runs this install's team.mjs (the mod has no PATH guarantee). */
 export const spawnArgv = (argv) => (argv[0] === 'team' ? ['node', TEAM_JS, ...argv.slice(1)] : argv)
 function main(argv) {
@@ -56,12 +58,12 @@ function main(argv) {
     if (cmd === 'delete') return out({ ok: remove(a) })
     if (cmd === 'run' || cmd === 'plan') {
       const c = listAll().find((x) => x.id === a); if (!c) return out({ ok: false, why: 'no such command' })
-      const p = plan(c, { cwd: flag('--cwd'), home: home(), ...defaults(flag('--cwd') || ''), ...(flag('--branch') ? { branch: flag('--branch') } : {}), ...(flag('--version') ? { version: flag('--version') } : {}) }, decisionsOf(flag('--team') || 'chatdeck'))
+      const cwd = flag('--cwd') || '', p = plan(c.kind === 'team' ? { ...c, argv: withTeam(c.argv, flag('--team')) } : c, { cwd: flag('--cwd'), home: home(), ...defaults(flag('--cwd') || ''), ...(flag('--branch') ? { branch: flag('--branch') } : {}), ...(flag('--version') ? { version: flag('--version') } : {}) }, decisionsOf(flag('--team') || 'chatdeck'))
       if (cmd === 'plan' || !p.ok) return out(p)
-      const sa = spawnArgv(p.argv), r = spawnSync(sa[0], sa.slice(1), { encoding: 'utf8', timeout: 2000000 })
+      const sa = spawnArgv(p.argv), r = spawnSync(sa[0], sa.slice(1), { ...(cwd && existsSync(cwd) ? { cwd } : {}), encoding: 'utf8', timeout: 2000000 })
       return out({ ok: r.status === 0, line: p.line, code: r.status, output: String((r.stdout || '') + (r.stderr || '')).slice(-600) })
     }
     out({ ok: false, why: 'list | save <json> | delete <id> | run <id> | plan <id>' })
   } catch (e) { out({ ok: false, why: String(e.message || e) }); process.exitCode = 1 }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2))
+if (process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) } catch { return false } })()) main(process.argv.slice(2))

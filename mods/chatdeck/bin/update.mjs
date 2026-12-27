@@ -3,7 +3,7 @@
 //   node update.mjs check [--force]   {current, latest, newer, notes, url, skipped, off} (cached in chatdeck-data/update.json)
 //   node update.mjs skip <version>    don't suggest this version again
 //   node update.mjs off | on          stop or resume checking
-//   node update.mjs apply [<version>] download that release (default: the latest) and run its install.ps1 -Update
+//   node update.mjs apply [<version>] download that release (default: the latest) and put its files in place (installfiles.mjs)
 // The check is one unauthenticated request to GitHub's public API; it sends nothing about you or your work.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -57,21 +57,22 @@ else if (cmd === 'apply') {
   if (!want) { out({ ok: false, error: 'no release to install: run "node update.mjs check --force" first' }); process.exit(1) }
   const work = join(tmpdir(), 'chatdeck-update-' + Date.now())
   mkdirSync(work, { recursive: true })
-  const zip = join(work, 'chatdeck.zip')
-  const r = await fetch('https://codeload.github.com/' + REPO + '/zip/refs/tags/v' + want, { headers })
+  // Windows gets the zip (PowerShell's Expand-Archive; a GNU tar from Git on PATH reads C:\\… as a remote host). Elsewhere: tar, whose GNU version reads no zip.
+  const win = process.platform === 'win32', file = join(work, win ? 'chatdeck.zip' : 'chatdeck.tar.gz')
+  const r = await fetch('https://codeload.github.com/' + REPO + (win ? '/zip' : '/tar.gz') + '/refs/tags/v' + want, { headers })
   if (!r.ok) { out({ ok: false, error: 'download of v' + want + ' failed: ' + r.status }); process.exit(1) }
-  writeFileSync(zip, Buffer.from(await r.arrayBuffer()))
-  // Windows: PowerShell's Expand-Archive (a GNU tar from Git on PATH reads C:\\… as a remote host). Elsewhere: tar.
-  const x = process.platform === 'win32'
-    ? spawnSync('powershell', ['-NoProfile', '-Command', 'Expand-Archive -LiteralPath $env:CD_ZIP -DestinationPath $env:CD_DIR -Force'], { encoding: 'utf8', env: { ...process.env, CD_ZIP: zip, CD_DIR: work } })
-    : spawnSync('tar', ['-xf', zip, '-C', work], { encoding: 'utf8' })
-  if (x.status !== 0) { out({ ok: false, error: 'could not unpack the release: ' + (x.stderr || x.stdout).trim().slice(0, 200) }); process.exit(1) }
-  const dir = readdirSync(work).map((d) => join(work, d)).find((d) => existsSync(join(d, 'install.ps1')))
-  if (!dir) { out({ ok: false, error: 'the release has no install.ps1' }); process.exit(1) }
-  const ps = process.platform === 'win32' ? 'powershell' : 'pwsh'
-  const inst = spawnSync(ps, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(dir, 'install.ps1'), '-Update'], { encoding: 'utf8' })
+  writeFileSync(file, Buffer.from(await r.arrayBuffer()))
+  const x = win
+    ? spawnSync('powershell', ['-NoProfile', '-Command', 'Expand-Archive -LiteralPath $env:CD_ZIP -DestinationPath $env:CD_DIR -Force'], { encoding: 'utf8', env: { ...process.env, CD_ZIP: file, CD_DIR: work } })
+    : spawnSync('tar', ['-xzf', file, '-C', work], { encoding: 'utf8' })
+  if (x.status !== 0) { out({ ok: false, error: 'could not unpack the release: ' + String(x.stderr || x.stdout || x.error || '').trim().slice(0, 200) }); process.exit(1) }
+  const dir = readdirSync(work).map((d) => join(work, d)).find((d) => existsSync(join(d, 'mods', 'chatdeck', 'mod.json')))
+  if (!dir) { out({ ok: false, error: 'the download holds no Chatdeck' }); process.exit(1) }
+  // The release's own installer knows its files; one from before there was such an installer gets this one's.
+  const own = join(dir, 'mods', 'chatdeck', 'bin', 'installfiles.mjs')
+  const inst = spawnSync(process.execPath, [existsSync(own) ? own : join(HERE, 'installfiles.mjs'), '--update', dir], { encoding: 'utf8' })
   const log = (inst.stdout || '') + (inst.stderr || '')
-  if (inst.status !== 0) { out({ ok: false, error: 'install.ps1 -Update failed', log: log.slice(-2000) }); process.exit(1) }
+  if (inst.status !== 0) { out({ ok: false, error: (inst.stderr || '').trim().split('\n').pop().slice(0, 400) || 'the installer failed', log: log.slice(-2000) }); process.exit(1) }
   s.installed = want; s.installedAt = new Date().toISOString(); save(s)
   out({ ok: true, installed: want, log: log.slice(-2000) })
 }

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { join, resolve, dirname } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { HOME, SESSIONS, doneIdsOf, byRank, boardOf, claimNext, withBoardLock, changeTask, addTask, addFyi, appendLog, readJson, writeJson, teamFile, readLog, requestsOf, questionsOf } from './teamkit.mjs'
+import { HOME, SESSIONS, doneIdsOf, byRank, boardOf, claimNext, withBoardLock, addDecision, changeTask, addTask, addFyi, appendLog, readJson, writeJson, teamFile, readLog, requestsOf, questionsOf } from './teamkit.mjs'
 import { openSync, readSync, fstatSync, closeSync } from 'node:fs'
 import { ruleClass } from './approvals.mjs'
 import { readPolicies, policyFile, covers, logUse } from './policy.mjs'
@@ -289,8 +289,8 @@ if (event === 'stop') {
       const f = teamFile(team, 'decisions.json'), all = readJson(f, []), open = allowedKinds(all)
       const spent = [...onceKinds(all)].filter((k) => open.has(k) && (() => { const a = new Set(open); a.delete(k); const x = checkRules(tool, ti, { cwd: input.cwd || cwd, worktree: wt, env, team, allowed: a }); return Boolean(x && x.kind === k) })())
       if (spent.length) {
-        all.push({ id: 'D' + (all.length + 1), by: 'team', in: name, text: 'forbid ' + spent.join(', ') + ' -- once used by ' + name, at: new Date().toISOString() }); writeJson(f, all)
-        appendLog(team, { kind: 'decision', from: 'team', to: 'lead', text: all[all.length - 1].id + ': permissions: ' + spent.join(', ') + ' closed (the one-time allow was used by ' + name + ')' })
+        const { d } = addDecision(team, { by: 'team', in: name, text: 'forbid ' + spent.join(', ') + ' -- once used by ' + name, at: new Date().toISOString() })
+        appendLog(team, { kind: 'decision', from: 'team', to: 'lead', text: d.id + ': permissions: ' + spent.join(', ') + ' closed (the one-time allow was used by ' + name + ')' })
       }
     } catch {}
     // T167: a gate ask goes past the auto-approver (Tier 1 only, no judge here). Its asks are all on the never-list today, so this logs "sent to the person";
@@ -484,7 +484,8 @@ const READ_ONLY = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead', 'WebFet
 if (READ_ONLY.has(tool)) allow()
 const teamCmd = (c) => !/^\s*(team(\.cmd)?|node\s+["']?[^"'\s]*team\.mjs["']?)\s+(--team\s+\S+\s+)?(check|install-dev|ship|release)\b/i.test(String(c)) && /^\s*(team(\.cmd)?|hc(\.exe)?|node\s+["']?[^"'\s]*team\.mjs["']?)\s/i.test(String(c) + ' ')
 // Split at && || ; outside quotes only: a quoted message may contain them ("Go ahead; tree is yours.").
-const split = (c) => String(c).replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""').split(/\s*(?:&&|\|\||;)\s*/).filter(Boolean)
+// A quoted path to team.mjs is the program, not a message: that is how the gate's own refusals write the command.
+const split = (c) => String(c).replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, (m) => (/^.(?:[^`]*[\\/])?team\.mjs.$/.test(m) && !m.includes('$(') ? 'team.mjs' : '""')).split(/\s*(?:&&|\|\||;)\s*/).filter(Boolean)
 if (tool === 'Bash' && ti.command && split(ti.command).every(teamCmd)) allow()
 if (tool === 'REPL' && ti.code) {
   const cmds = [...String(ti.code).matchAll(/\$`([^`]*)`/g)].map((m) => m[1])

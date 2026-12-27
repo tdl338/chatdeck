@@ -25,13 +25,23 @@ for (const f of req.files || []) files.set(f, null)
 const textOf = (c) => typeof c === 'string' ? c : Array.isArray(c) ? c.filter((x) => x && x.type === 'text').map((x) => x.text).join('\n') : ''
 const chunk = (fd, pos, len) => { const b = Buffer.alloc(len); const n = len > 0 ? readSync(fd, b, 0, len, pos) : 0; return b.toString('utf8', 0, n) }
 const HEAD = 256 * 1024, TAIL = 512 * 1024
+const DEEP = 16 * 1024 * 1024 // how far in the first message is looked for: a pasted screenshot is one line of several MB
 
-function scan(path, st) {
+function scan(path, st, before = null) {
+  const r = scanTo(path, st, HEAD)
+  if (r.early || st.size <= HEAD) return r.first || !r.image ? r : { ...r, first: 'Image' }
+  // What was found before still holds (a log only grows), so a running chat isn't read this far every time.
+  if (before && before.size <= st.size && (before.first || before.deep)) return { ...r, cwd: r.cwd || before.cwd, session: before.session, first: before.first, sidechain: before.sidechain, ...(before.deep ? { deep: true } : {}) }
+  let d = r
+  for (let n = HEAD * 4; !d.early && !d.image; n *= 4) { d = scanTo(path, st, Math.min(n, DEEP)); if (n >= DEEP || n >= st.size) break }
+  return { ...d, first: d.early || !d.image ? d.first : 'Image', ...(d.early || d.image || st.size < DEEP ? {} : { deep: true }) }
+}
+function scanTo(path, st, HEAD) {
   const fd = openSync(path, 'r')
   try {
     const head = chunk(fd, 0, Math.min(HEAD, st.size))
     const tail = st.size > HEAD ? chunk(fd, Math.max(HEAD, st.size - TAIL), Math.min(TAIL, st.size - HEAD)) : ''
-    let session = null, cwd = null, title = null, first = null, sidechain = false, last = null
+    let session = null, cwd = null, title = null, first = null, early = false, image = false, sidechain = false, last = null
     const lines = (s, dropFirst) => { const a = s.split('\n'); if (dropFirst) a.shift(); return a }
     for (const [part, drop] of [[head, false], [tail, true]]) {
       for (const line of lines(part, drop)) {
@@ -47,13 +57,15 @@ function scan(path, st) {
           const c = o.message.content
           if (Array.isArray(c) && c.some((x) => x && x.type === 'tool_result')) continue
           let t = textOf(c).replace(/<\/?pasted_content(?:\s+id="[^"]*")?\s*>/g, '').trim()
+          if (!t && Array.isArray(c) && c.some((x) => x && x.type === 'image')) image = true
           if (!t || /^<(command|local-command|system-reminder|bash-|task-notification)/.test(t)) continue
           t = t.replace(/<\/?(?:hc|team-message)\b[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
           if (t) first = t.slice(0, 160)
         }
       }
+      if (!drop) early = Boolean(first) // from the start of the log, not a later message in its last part
     }
-    return { session: session || basename(path, '.jsonl'), cwd, title, first, sidechain: sidechain && !first, last }
+    return { session: session || basename(path, '.jsonl'), cwd, title, first, early, image, sidechain: sidechain && !first, last }
   } finally { closeSync(fd) }
 }
 
@@ -63,8 +75,9 @@ for (const path of files.keys()) {
   let st; try { st = statSync(path) } catch { continue }
   const key = path
   let info = cache[key]
-  if (!info || info.size !== st.size || info.mtime !== st.mtimeMs) {
-    try { info = { ...scan(path, st), size: st.size, mtime: st.mtimeMs } } catch { continue }
+  const old = info && !info.first && info.early === undefined // from before chats that start with an image were read further
+  if (!info || old || info.size !== st.size || info.mtime !== st.mtimeMs) {
+    try { info = { ...scan(path, st, info), size: st.size, mtime: st.mtimeMs } } catch { continue }
   }
   nextCache[key] = info
   if (!info.first) continue // nothing was ever asked: not worth listing

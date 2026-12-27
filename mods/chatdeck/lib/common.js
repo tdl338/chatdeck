@@ -15,6 +15,15 @@ export const DATA = () => appHome().replace(/\\/g, "/") + "/chatdeck-data";
 export const CLAUDE = () => home().replace(/\\/g, "/") + "/.claude";
 export const mono = "JetBrains Mono";
 
+/** The command that opens a folder, or (reveal) shows a file in its folder: macOS, Windows, or a Linux desktop, whose file managers share no way to select the file. */
+export function openCommand(path, reveal = false, platform = window()?.platform) {
+  const p = String(path).replace(/\\/g, "/");
+  if (platform === "macos") return ["open", reveal ? ["-R", p] : [p]];
+  if (platform === "windows") { const w = p.replace(/\//g, "\\"); return ["explorer", [reveal ? "/select," + w : w]]; }
+  return ["xdg-open", [reveal ? p.replace(/\/[^/]*$/, "") || "/" : p]];
+}
+export const openPath = (path, reveal) => exec(...openCommand(path, reveal)).catch(() => {});
+
 // ---------- shared state (persisted, every part re-renders on change) ----------
 export const S = (k, d) => { const v = shared("chatdeck." + k); return v === undefined || v === null ? d : v; };
 export const setS = (k, v) => setShared("chatdeck." + k, v);
@@ -458,8 +467,8 @@ export const useCx = (cx) => { if (cx && typeof cx.sleep === "function") napCx =
 const napFor = (ms) => (napCx ? napCx.sleep(ms) : Promise.resolve());
 export function sendMessage(addr, text, opts = {}) {
   if (!addr || !text) return;
-  if (!opts.retry && isDuplicate(lastSent[addr], text)) return;
-  lastSent[addr] = { text, at: Date.now() };
+  if (!opts.retry && !opts.queued && isDuplicate(lastSent[addr], text)) return;
+  lastSent[addr] = { text, at: Date.now() }; // also for one that is only queued: a double click must not queue it twice. queued: it comes from the queue, so it is that one, not a second
   if (sendingOf(addr) && !opts.force) { patchS("queue", addr, [...(S("queue", {})[addr] || []), { id: String(Date.now()), text }]); return; }
   const id = opts.id ?? String(Date.now());
   patchS("sending", addr, { id, text, at: Date.now() });
@@ -715,7 +724,7 @@ export function dispatchQueues() {
     if (first.failed) continue; // waits for you: Send now, edit or remove
     dispatching.add(addr);
     patchS("queue", addr, rest.length ? rest : undefined);
-    sendMessage(addr, first.text, { id: first.id, force: true }); // marks it "sending" at once, which holds the rest
+    sendMessage(addr, first.text, { id: first.id, force: true, queued: true }); // marks it "sending" at once, which holds the rest
     dispatching.delete(addr);
   }
 }

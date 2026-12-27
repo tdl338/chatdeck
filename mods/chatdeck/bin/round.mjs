@@ -30,6 +30,8 @@ export function parseItems(text) {
 export const optionsOf = (items) => items.map((x) => x.n + '. ' + x.title)
 export const pickSection = (items) => '\n## Pick\n\n' + items.map((x) => x.n + '. ' + x.title + (x.brief ? ' — ' + x.brief : '')).join('\n') + '\n'
 
+/** An answer in the person's own words ("later, ask me tomorrow") rather than a mistyped pick ("1,7"): it has a word, and either no number or two words in a row. */
+export const inOwnWords = (text) => /\p{L}{2,}/u.test(text) && (!/\d/.test(text) || /\p{L}+\s+\p{L}+/u.test(text))
 /** An answer to a multi-select: "1,3", "1 3", "2. Title", the option text, "all", "none" -> { picks: [n], error? }. Nothing is guessed: a token that matches no option is an error. */
 export function parsePicks(answer, options) {
   const text = String(answer || '').trim(), n = options.length

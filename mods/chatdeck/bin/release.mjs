@@ -76,11 +76,13 @@ export function releaseGuard(git, guard, { tag, title, notes }) {
   }
   const diff = git('diff', '--no-color', '-U0', baseRef + '...HEAD')
   if (diff.code !== 0) return 'cannot check the release: git diff ' + baseRef + '...HEAD failed'
-  let file = '?', nfile = 0
+  let nfile = 0
   for (const l of diff.out.split('\n')) {
-    if (l.startsWith('+++ ')) { file = l.slice(6); nfile++; scan('a file name in the diff', file) } else if (l.startsWith('--- ')) continue
+    if (l.startsWith('+++ ')) nfile++; else if (l.startsWith('--- ')) continue
     else if (l.startsWith('+')) scan('an added line in file number ' + nfile + ' of the diff (git diff --stat lists them)', l.slice(1))
   }
+  const names = git(...NAMES, baseRef + '...HEAD'); if (names.code !== 0) return 'cannot check the release: git diff --name-only ' + baseRef + '...HEAD failed'
+  for (const f of names.out.split('\0')) scan('a file name in the diff', f)
   scan('the tag name', tag); scan('the release title', title); scan('the release notes', notes || '')
   const seen = [...new Set(hits)]
   if (!seen.length && !bad.length) return null
@@ -88,6 +90,8 @@ export function releaseGuard(git, guard, { tag, title, notes }) {
     (bad.length ? 'Commits with an author or committer email that is not a listed release author: ' + bad.slice(0, 8).join(', ') + '. ' : '') + 'Fix the history (the work goes into a fresh scrubbed commit) and run it again.'
 }
 
+// Every file name a diff brings in: a binary, renamed or empty file has no +++ line, and git quotes other names there.
+const NAMES = ['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z']
 /** The release. opts: as (gh user), dataDir (where release-denylist.txt and config.json live), run (injected for tests), date, modDir (default mods/chatdeck), waitMin, polls, pollMs.
  *  Returns { ok, steps, stopped, pr, version }. Steps already done stay done: a rerun skips a bump that is committed and a PR that exists. */
 export function release(repo, version, opts = {}) {
@@ -152,16 +156,16 @@ export function release(repo, version, opts = {}) {
   // Checks may not be reported for a few seconds after the PR opens, and can run for a long time: poll for them, then watch with a long limit.
   let w = null
   if (J && J.done('merge')) skip('checks', 'merged')
-  else if (J && J.done('checks')) skip('checks', 'passed on PR #' + num)
+  else if (J && J.done('checks') && J.data.checkedSha === headSha) skip('checks', 'passed on PR #' + num) // of this commit: one made since then has not been checked
   else {
   for (let k = 0; k < (opts.polls ?? 6); k++) { w = run('gh', ['pr', 'checks', num, '--watch', '--interval', '10'], { cwd: repo, env, timeoutMs: (opts.waitMin ?? 30) * 60000 }); if (!/no checks reported/i.test(w.out + w.err)) break; sleepMs(opts.pollMs ?? 10000) }
   const noChecks = /no checks reported/i.test(w.out + w.err)
-  if (!step('checks', w.code === 0, w.code === 0 ? 'checks passed on PR #' + num : w.code === 124 ? 'still running after ' + (opts.waitMin ?? 30) + ' min' : noChecks ? 'the PR reports no checks' : tail(w.out + '\n' + w.err, 6))) return res(false, w.code === 124 ? 'the checks did not finish in ' + (opts.waitMin ?? 30) + ' min (--wait <min> gives them longer). PR #' + num + ' is open; run team release again later' : 'the PR\'s checks did not pass' + (noChecks ? ' (none ran)' : '') + '. PR #' + num + ' is open; fix it and run team release again', { pr: num })
+  if (!step('checks', w.code === 0, w.code === 0 ? 'checks passed on PR #' + num : w.code === 124 ? 'still running after ' + (opts.waitMin ?? 30) + ' min' : noChecks ? 'the PR reports no checks' : tail(w.out + '\n' + w.err, 6), w.code === 0 ? { checkedSha: headSha } : undefined)) return res(false, w.code === 124 ? 'the checks did not finish in ' + (opts.waitMin ?? 30) + ' min (--wait <min> gives them longer). PR #' + num + ' is open; run team release again later' : 'the PR\'s checks did not pass' + (noChecks ? ' (none ran)' : '') + '. PR #' + num + ' is open; fix it and run team release again', { pr: num })
   }
   // 5 merge
   if (J && J.done('merge')) skip('merge', 'squash-merged PR #' + num)
   else {
-    const mg = gh('pr', 'merge', num, '--squash', '--delete-branch=false')
+    const mg = gh('pr', 'merge', num, '--squash', '--delete-branch=false', '--match-head-commit', headSha)
     if (!step('merge', mg.code === 0, mg.code === 0 ? 'squash-merged PR #' + num : tail(mg.err, 4))) return res(false, 'the merge failed; PR #' + num + ' stays open', { pr: num })
   }
   // 6 tag + release (on main, as merged)
@@ -189,11 +193,13 @@ export function commitDenyHits(git, patterns, { text = '', all = false, messageF
   // T217: git commit -F <file>: the message file's text (a file over 1 MB is not read; a missing one is git's error to give)
   let nm = 0
   for (const f of messageFiles) { nm++; try { if (statSync(f).size <= 1048576) scan('message file number ' + nm + ' (git commit -F)', readFileSync(f, 'utf8')) } catch {} }
+  const names = git(...NAMES, all ? 'HEAD' : '--cached')
+  if (names.code === 0) names.out.split('\0').forEach((f, i) => scan('a file name (file number ' + (i + 1) + ' of git diff ' + (all ? 'HEAD' : '--cached') + ' --stat)', f))
   const diff = git('diff', '--no-color', '-U0', ...(all ? ['HEAD'] : ['--cached']))
   if (diff.code === 0) {
     let nfile = 0
     for (const l of diff.out.split('\n')) {
-      if (l.startsWith('+++ ')) { nfile++; scan('a file name (file number ' + nfile + ' of git diff ' + (all ? 'HEAD' : '--cached') + ' --stat)', l.slice(6)) }
+      if (l.startsWith('+++ ')) nfile++
       else if (l.startsWith('--- ')) continue
       else if (l.startsWith('+')) scan('an added line in file number ' + nfile + ' of git diff ' + (all ? 'HEAD' : '--cached') + ' --stat', l.slice(1))
     }

@@ -104,9 +104,11 @@ export function validateManifest(m, source = "tool.json") {
   if (m.code_file != null && typeof m.code_file !== "string") bad("code_file must be a string");
   if (m.developer != null && typeof m.developer !== "boolean") bad("developer must be true or false");
   if (m.platforms != null && (!Array.isArray(m.platforms) || m.platforms.some((x) => typeof x !== "string"))) bad("platforms must be a list of strings");
-  for (const r of m.state ?? []) { if (typeof r?.when !== "string" || !STATES.includes(r?.is)) bad("state rules need a when expression and one of " + STATES.join(", ")); else if (tryEval(r.when, {}) === undefined) bad("state rule does not parse: " + r.when); }
-  for (const a of m.actions ?? []) { if (typeof a?.label !== "string" || !Array.isArray(a?.run) || !a.run.length || a.run.some((x) => typeof x !== "string")) bad("an action needs a label and a run list"); }
-  for (const s of m.sections ?? []) { if (!["meter", "bars", "events", "rows", "text", "chart"].includes(s?.type)) bad("unknown section type " + JSON.stringify(s?.type)); }
+  for (const k of ["state", "actions", "sections"]) if (m[k] != null && !Array.isArray(m[k])) bad(k + " must be a list");
+  const list = (v) => (Array.isArray(v) ? v : []);
+  for (const r of list(m.state)) { if (typeof r?.when !== "string" || !STATES.includes(r?.is)) bad("state rules need a when expression and one of " + STATES.join(", ")); else if (tryEval(r.when, {}) === undefined) bad("state rule does not parse: " + r.when); }
+  for (const a of list(m.actions)) { if (typeof a?.label !== "string" || !Array.isArray(a?.run) || !a.run.length || a.run.some((x) => typeof x !== "string")) bad("an action needs a label and a run list"); }
+  for (const s of list(m.sections)) { if (!["meter", "bars", "events", "rows", "text", "chart"].includes(s?.type)) bad("unknown section type " + JSON.stringify(s?.type)); }
   return { ok: errors.length === 0, errors };
 }
 // {mod} and {tool} only. Nothing from a status file ever reaches a command.

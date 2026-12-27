@@ -56,13 +56,13 @@ export function mapRows(teams, members, filter = null, q = "") {
   return rows.sort((a, b) => b.needsYou - a.needsYou || a.name.localeCompare(b.name));
 }
 
-// The health bar's cells: the watchdog (from its beat in watch.json), each running tool, then the 5-hour and weekly usage windows.
-export function healthCells(tools, limits, beat = null, now = Date.now()) {
+// The health bar's cells: the watchdog (from its beat in watch.json; it ends when no team has a live member, so without one an old beat is no trouble), each running tool, then the 5-hour and weekly usage windows.
+export function healthCells(tools, limits, beat = null, now = Date.now(), teamLive = true) {
   const cells = [];
   const b = beat ? Date.parse(beat) : NaN;
   if (Number.isFinite(b)) {
-    const s = Math.max(0, Math.round((now - b) / 1000));
-    cells.push({ id: "watchdog", label: "Watchdog", value: "beat " + (s < 90 ? s + "s" : Math.round(s / 60) + " min") + " ago", pct: null, state: now - b > BEAT_STALE_MS ? "bad" : "ok" });
+    const s = Math.max(0, Math.round((now - b) / 1000)), old = now - b > BEAT_STALE_MS;
+    cells.push({ id: "watchdog", label: "Watchdog", value: old && !teamLive ? "no team running" : "beat " + (s < 90 ? s + "s" : Math.round(s / 60) + " min") + " ago", pct: null, state: !old ? "ok" : teamLive ? "bad" : "off" });
   }
   for (const v of tools) {
     if (v.state === "off") continue;
@@ -99,7 +99,7 @@ export class Dash extends View {
     const sp = spaces().find((s) => s.active) ?? spaces()[0];
     if (!sp) { this.msg = "Start a space first: the chat opens in one."; cx.notify(); return; }
     const members = terminals().filter((x) => x.state === "live" && x.labels?.team);
-    const prompt = askPrompt(q, mapRows(this.teams, members), healthCells(toolList(), this.limits, this.beat), DATA());
+    const prompt = askPrompt(q, mapRows(this.teams, members), healthCells(toolList(), this.limits, this.beat, Date.now(), members.length > 0), DATA());
     run("tab.new", { space: sp.id, name: q.slice(0, 40), argv: ["claude", prompt], focus: true });
     this.input.set_value(""); this.q = ""; this.msg = null;
     if (this.p.overlay) closeOverlay(this.p.overlay);
@@ -134,7 +134,7 @@ export class Dash extends View {
     const all = mapRows(this.teams, members);
     const needs = all.reduce((a, r) => ({ q: a.q + r.questions, r: a.r + r.review.length, b: a.b + r.blocked }), { q: 0, r: 0, b: 0 });
     const needN = needs.q + needs.r + needs.b;
-    const cells = healthCells(toolList(), this.limits, this.beat);
+    const cells = healthCells(toolList(), this.limits, this.beat, Date.now(), members.length > 0);
     const trouble = cells.filter((c) => ["bad", "warn", "stale"].includes(c.state)).length;
 
     // ---------- health bar ----------

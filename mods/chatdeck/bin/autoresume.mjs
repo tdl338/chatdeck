@@ -2,7 +2,6 @@
 // auto_resume_cap (resumes per calendar day, default 10). Not tied to developer mode. The older global `team heal set auto_resume=on` still turns it on
 // for teams that never chose. A member is resumed only when it has a Doing task with a checkpoint; one per watchdog look, and not while the last
 // one resumed is still working. Each resume is logged as "resume by watchdog". Pure helpers: the watchdog and `team autoresume` call them.
-import { readFileSync, writeFileSync, renameSync } from 'node:fs'
 export const DEFAULT_CAP = 10
 /** { on, cap } from the team's team.json record and the global fallback. */
 export function settingOf(info, globalOn = false) {
@@ -18,9 +17,4 @@ export function leftToday(state, now, cap) { const a = state && state.autoResume
 export function spend(state, now, cap) {
   if (leftToday(state, now, cap) < 1) return false
   const a = state.autoResume && state.autoResume.day === dayOf(now) ? state.autoResume : (state.autoResume = { day: dayOf(now), n: 0 }); a.n++; return true
-}
-/** Write one field of team.json (atomically); the other fields stay. */
-export function writeTeamSetting(file, patch) {
-  let o = {}; try { o = JSON.parse(readFileSync(file, 'utf8')) } catch {}
-  Object.assign(o, patch); const tmp = file + '.tmp'; writeFileSync(tmp, JSON.stringify(o, null, 2)); renameSync(tmp, file); return o
 }

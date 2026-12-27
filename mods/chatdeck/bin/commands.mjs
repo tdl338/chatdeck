@@ -48,4 +48,22 @@ export function resolveArgv(c, vars) {
   return { argv, missing }
 }
 /** The exact line shown in the confirm dialog (words with spaces quoted). */
-export const commandLine = (argv) => argv.map((a) => (/[\s"']/.test(a) ? JSON.stringify(a) : a)).join(' ')
+export const commandLine = (argv) => argv.map((a) => (a === '' || /[\s"']/.test(a) ? '"' + a.replace(/\\(?=\\|"|$)|"/g, '\\$&') + '"' : a)).join(' ')
+/** The words of a typed line, the way back from commandLine: "..." and '...' hold spaces, \" and \\ inside "..." are a quote and a backslash (any other backslash, as in C:\dir, is itself). null when a quote is not closed. */
+export function splitLine(line) {
+  const out = []; let word = null, q = ''
+  const s = String(line)
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (q) {
+      if (c === q) q = ''
+      else if (q === '"' && c === '\\' && (s[i + 1] === '"' || s[i + 1] === '\\')) word += s[++i]
+      else word += c
+    } else if (c === '"' || c === "'") { q = c; word ??= '' }
+    else if (/\s/.test(c)) { if (word !== null) out.push(word); word = null }
+    else word = (word ?? '') + c
+  }
+  if (q) return null
+  if (word !== null) out.push(word)
+  return out
+}

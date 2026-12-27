@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { HOME, boardOf, changeTask, readJson, writeJson, now } from './teamkit.mjs'
 import { baseOf } from './handoff.mjs'
 
-const git = (cwd, args) => { const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }); return { code: r.status ?? 1, out: (r.stdout || '').trim() } }
+const git = (cwd, args) => { const r = spawnSync('git', ['-C', cwd, '-c', 'core.quotePath=false', ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }); return { code: r.status ?? 1, out: (r.stdout || '').trim() } }
 export const STAGES = ['done', 'installed', 'released']
 export const installedFile = (home = HOME) => join(home, 'chatdeck-data', 'installed.json')
 /** What the last install-dev put in: { branch, commit, base, at, backup }, or null. */
@@ -42,18 +42,21 @@ export function netStands(repo, task, ref) {
   const early = (task.progress || []).map((p) => p.commit).filter((c) => c && git(repo, ['cat-file', '-e', c + '^{commit}']).code === 0 && git(repo, ['merge-base', '--is-ancestor', c, cs[0]]).code === 0)
   const first = early.length ? early[0] : cs[0], last = cs[cs.length - 1]
   const from = git(repo, ['rev-parse', '--verify', '--quiet', first + '^']).code === 0 ? first + '^' : EMPTY_TREE
-  const d = git(repo, ['diff', '--unified=0', '--no-color', '--no-ext-diff', from, last])
+  const d = git(repo, ['diff', '--unified=0', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', from, last])
   if (d.code !== 0) return { stands: true, kept: 0, total: 0 }
   const added = new Map()   // file -> added lines
   let file = null
   for (const line of d.out.split('\n')) {
-    if (line.startsWith('+++ ')) { file = line === '+++ /dev/null' ? null : line.replace(/^\+\+\+ b\//, ''); if (file && !added.has(file)) added.set(file, []); continue }
+    if (line.startsWith('+++ ')) { file = line === '+++ /dev/null' ? null : line.replace(/^\+\+\+ b\//, '').replace(/\t$/, ''); if (file && !added.has(file)) added.set(file, []); continue }
     if (file && line.startsWith('+') && !line.startsWith('+++')) { const l = line.slice(1).trim(); if (l.length >= 8) added.get(file).push(l) }
   }
-  let kept = 0, total = 0
+  let kept = 0, total = 0, moved = null
+  // A file renamed since then: its lines are under its new name.
+  const nameNow = (f) => { if (!moved) { moved = new Map(); const n = git(repo, ['diff', '--name-status', '-z', '-M', '--diff-filter=R', last, ref]).out.split('\0'); for (let i = 0; i + 2 < n.length; i += 3) moved.set(n[i + 1], n[i + 2]) } return moved.get(f) }
   for (const [f, lines] of added) {
     if (!lines.length) continue
-    const now = git(repo, ['show', ref + ':' + f]); const have = new Set(now.code === 0 ? now.out.split('\n').map((x) => x.trim()) : [])
+    let now = git(repo, ['show', ref + ':' + f]); if (now.code !== 0 && nameNow(f)) now = git(repo, ['show', ref + ':' + nameNow(f)])
+    const have = new Set(now.code === 0 ? now.out.split('\n').map((x) => x.trim()) : [])
     for (const l of lines) { total++; if (have.has(l)) kept++ }
   }
   return { stands: total === 0 || (kept > 0 && kept / total >= 0.1), kept, total }

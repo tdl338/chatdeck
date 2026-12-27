@@ -119,15 +119,34 @@ function heredocConsumerOk(prefix, interp = false) {
   let i = 1; while (i < outer.length && outer[i].startsWith('-')) i += /^-[Cc]$|^--(git-dir|work-tree|namespace)$/.test(outer[i]) ? 2 : 1
   return outer[i] === 'commit' || outer[i] === 'tag'
 }
+/** What a shell tool call runs, as the readers below take it. PowerShell: its backslash is an ordinary character (a path) and its backtick is the escape, so both are written the way sh would. */
+export function shellOf(tool, ti) {
+  const s = String((ti && ti.command) || ''); if (tool !== 'PowerShell') return s
+  let out = '', q = null
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (q === "'") { if (c === "'") q = null; out += c; continue }
+    if (c === '`' && i + 1 < s.length) { i++; out += s[i] === '\n' ? ' ' : '\\' + s[i]; continue }
+    if (c === '\\') { out += '\\\\'; continue }
+    if (c === '"') q = q ? null : c; else if (c === "'" && !q) q = c
+    out += c
+  }
+  return out
+}
+// A # that begins a word starts a comment: to the end of the line, or (inside `...`) to the backtick that ends the command it is in.
+const commentAt = (s, i) => s[i] === '#' && (i === 0 || /[\s;&|()`]/.test(s[i - 1]))
+const commentEnd = (s, i, inTick) => { while (i < s.length && s[i] !== '\n' && !(inTick && s[i] === '`')) i++; return i }
 /** text with the bodies of heredocs that only feed a data reader taken out (see above). opts.interp: also those fed to a script interpreter (Tier 0 (a)). */
 export function stripHeredocs(text, opts = {}) {
   const s = String(text); if (!s.includes('<<')) return s
-  let out = '', q = null, lineStart = 0, pending = []
+  let out = '', q = null, lineStart = 0, pending = [], tick = false
   for (let i = 0; i < s.length; i++) {
     const c = s[i]
     if (q) { if (c === q) q = null; else if (c === '\\' && q === '"') { out += c; i++; if (i < s.length) out += s[i]; continue } ; out += c; continue }
     if (c === '"' || c === "'") { q = c; out += c; continue }
     if (c === '\\') { out += c; i++; if (i < s.length) out += s[i]; continue }
+    if (c === '`') tick = !tick
+    if (commentAt(s, i)) { const e = commentEnd(s, i, tick); out += s.slice(i, e); i = e - 1; continue }
     if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<' && s[i - 1] !== '<') {
       const m = /^<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([\w.-]+))/.exec(s.slice(i))
       if (m) {
@@ -159,7 +178,7 @@ export function stripHeredocs(text, opts = {}) {
 // index where its first quote or backslash starts (-1: none); redirectAt reads it.
 const quoteAt = new WeakMap()
 export function simpleCommands(text, depth = 0, opts = {}) {
-  const cmds = []; let words = [], qs = [], cur = '', has = false, q = null, qa = -1
+  const cmds = []; let words = [], qs = [], cur = '', has = false, q = null, qa = -1, tick = false
   const endWord = () => { if (has) { words.push(cur); qs.push(qa) } cur = ''; has = false; qa = -1 }
   const endCmd = () => { endWord(); if (words.length) { cmds.push(words); quoteAt.set(words, qs) } words = []; qs = [] }
   const s = stripHeredocs(text, opts)
@@ -168,6 +187,8 @@ export function simpleCommands(text, depth = 0, opts = {}) {
     if (q) { if (c === q) q = null; else if (c === '\\' && q === '"' && i + 1 < s.length) { cur += s[++i] } else cur += c; continue }
     if (c === '"' || c === "'") { q = c; has = true; if (qa < 0) qa = cur.length; continue }
     if (c === '\\' && i + 1 < s.length) { if (qa < 0) qa = cur.length; cur += s[++i]; has = true; continue }
+    if (!has && commentAt(s, i)) { i = commentEnd(s, i, tick) - 1; continue }
+    if (c === '`') tick = !tick
     if (c === ';' || c === '\n' || c === '|' || c === '(' || c === ')' || c === '`') { endCmd(); continue }
     if (c === '&') { if (s[i + 1] === '>' || s[i - 1] === '>' ) { cur += c; has = true } else endCmd(); continue }
     if (/\s/.test(c)) { endWord(); continue }
@@ -188,9 +209,21 @@ export function redirectAt(raw, i) {
   if (qa != null && qa >= 0 && qa < raw[i].length - m[1].length) return null
   return m
 }
-export const stripWrappers = (w) => { // sudo, env A=1, command, nohup, time, and the shell keyword in front of a command (do rm x; then rm x; { rm x) (T180), xargs-less: the real command and its arguments
+// Commands that run the command after them, each with its options that take a value (short letters, long names).
+const WRAPPERS = { sudo: ['ugpCDhRrTtU', 'user group prompt close-from chdir host chroot role type other-user'], doas: ['uC', ''], env: ['uCS', 'unset chdir split-string'], timeout: ['ks', 'kill-after signal'], gtimeout: ['ks', 'kill-after signal'],
+  nice: ['n', 'adjustment'], ionice: ['cnpPu', 'class classdata'], stdbuf: ['ioe', 'input output error'], caffeinate: ['tw', ''], exec: ['a', ''], time: ['fo', 'format output'], nohup: ['', ''], setsid: ['', ''], builtin: ['', ''], command: ['', ''] }
+export const stripWrappers = (w) => { // sudo, env A=1, timeout 60, command, nohup, time, and the shell keyword in front of a command (do rm x; then rm x; { rm x) (T180), xargs-less: the real command and its arguments
   let i = 0
-  while (i < w.length && (/^(sudo|command|nohup|time|exec|nice|builtin|do|then|else|elif|if|while|until|!|\{)$/.test(w[i]) || w[i] === 'env' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[i]) || (w[i - 1] === 'env' && w[i].startsWith('-')))) i++
+  while (i < w.length) {
+    if (/^(do|then|else|elif|if|while|until|!|\{)$/.test(w[i]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[i])) { i++; continue }
+    const name = w[i].replace(/^.*\//, ''), opt = Object.hasOwn(WRAPPERS, name) ? WRAPPERS[name] : null; if (!opt) break
+    i++
+    while (i < w.length && /^-./.test(w[i]) && !(name === 'command' && /^-[vV]/.test(w[i]))) { // command -v only asks where a command is
+      const o = w[i++]; if (o === '--') break
+      if (o.startsWith('--') ? opt[1].split(' ').includes(o.slice(2)) : opt[0].includes(o[1]) && o.length === 2) i++
+    }
+    if (/^g?timeout$/.test(name) && /^[\d.]+[smhd]?$/.test(w[i] || '')) i++
+  }
   return w.slice(i)
 }
 /** team check [--team <id>] [--] <command...> runs <command> itself: its words, or null when w is not that. */
@@ -337,10 +370,10 @@ function baseRules(tool, ti, ctx) {
     if (p && isProtected(p)) return hit('install', 'deny', 'Not written: ' + p + ' is in the installed Chatdeck / the person\'s own bin folder, which a team session does not change.' + how('install'), targetOf(p))
     return null
   }
-  const text = tool === 'Bash' || tool === 'PowerShell' ? String(ti.command || '') : tool === 'REPL' ? [...String(ti.code || '').matchAll(/\$`([^`]*)`/g)].map((m) => m[1]).join(' ; ') : ''
+  const text = tool === 'Bash' || tool === 'PowerShell' ? shellOf(tool, ti) : tool === 'REPL' ? [...String(ti.code || '').matchAll(/\$`([^`]*)`/g)].map((m) => m[1]).join('\n') : ''
   if (!text) return null
   // The fast way out: nothing in the text that any rule is about.
-  if (!/\bpush\b|\bgh\b|\brm\b|\bbranches\b|herdr-app|\.local\/bin|HERDR_APP_HOME/.test(text)) return null
+  if (!/\bpush\b|\bgh\b|\brm\b|\bbranches\b|herdr-app|\.local[\\/]+bin|HERDR_APP_HOME/.test(text) && !(tool === 'PowerShell' && /\b(remove-item|ri|rd|del|erase|rmdir)\b/i.test(text))) return null
   const { sub, subAll } = variablesOf(text, ctx.tmp, env, home)
   // Tier 0 (a): when a heredoc feeds a script interpreter, the rm question reads the text without that body (second pass); every other rule reads it all.
   // Tier 0 relaxes nothing in a command that reads a stored credential (Q27): it is asked exactly as before.
@@ -370,7 +403,8 @@ function baseRules(tool, ti, ctx) {
   let cur = ctx.cwd || '/' // where this command runs: a cd earlier in the same text moves it (null: somewhere we cannot tell)
   for (const raw of withChecks(throughTeamFunctions(simpleCommands(text, 0, pass.opts), text))) {
     const w = stripWrappers(raw); if (!w.length) continue
-    const cmd = w[0].replace(/^.*\//, ''), args = w.slice(1)
+    let cmd = w[0].replace(/^.*\//, ''); const args = w.slice(1)
+    if (tool === 'PowerShell') cmd = /^(remove-item|ri|rd|rm|rmdir|del|erase)$/i.test(cmd) ? 'Remove-Item' : /^(set|add)-content$|^out-file$|^(copy|move)-item$|^set-location$/i.test(cmd) ? cmd.toLowerCase().replace(/(^|-)\w/g, (x) => x.toUpperCase()) : cmd // it doesn't mind the case, and has short names
     if (cmd === 'cd' || cmd === 'pushd' || cmd === 'Set-Location') { const d = args.find((a) => !a.startsWith('-')); const dd = d ? expand(sub(d), home, env) : null; cur = dd && !/\$|`/.test(dd) && (cur || isAbsolute(dd)) ? resolve(cur || '/', dd) : null; continue }
     if (pass.other) {
     if (cmd === 'git') {
@@ -389,12 +423,12 @@ function baseRules(tool, ti, ctx) {
     }
     }
     if (pass.rm && (cmd === 'rm' || cmd === 'rmdir' || cmd === 'Remove-Item')) {
-      const recursive = args.some((a) => /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(a) || a === '--recursive' || /^-Recurse$/i.test(a))
+      const recursive = args.some((a) => /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(a) || a === '--recursive' || /^-r(e(c(u(r(se?)?)?)?)?)?$/i.test(a))
       const targets = args.filter((a) => !a.startsWith('-'))
       if (cmd === 'rm' && recursive || cmd === 'Remove-Item' && recursive) {
         for (const t of targets) for (const s1 of subAll(t)) {
           const e = expand(s1, home, env)
-          const unresolved = /\$|`|\*\*/.test(e)
+          const unresolved = /\$|`|\*\*/.test(e) || (sep === '/' && /^[A-Za-z]:[\\/]/.test(e))
           const abs = isAbsolute(e) ? resolve(e) : cur ? resolve(cur, e) : null
           const roots = [ctx.worktree || ctx.cwd, ctx.tmp || tmpdir(), env.TMPDIR, '/tmp', '/private/tmp'].filter(Boolean).map((d) => resolve(d))
           // a glob straight under a temp folder (rm -rf /tmp/*) would take other people's files too: asked
@@ -406,9 +440,12 @@ function baseRules(tool, ti, ctx) {
     }
     if (!pass.other && !pass.redir) continue
     // Writes under the installed Chatdeck or ~/.local/bin: the target of cp/mv/install/ln is the last argument; the others write to every path they get.
-    const paths = args.filter((a) => !a.startsWith('-'))
+    // (a redirect and its file are not arguments: the loop below reads those)
+    const at0 = raw.length - args.length, isRedir = args.map((a, i) => redirectAt(raw, at0 + i) || (/^\d?<(?![<(])/.test(a) ? [a, a.replace(/^\d?</, '')] : null))
+    const paths = args.filter((a, i) => !a.startsWith('-') && !isRedir[i] && !(i > 0 && isRedir[i - 1] && !isRedir[i - 1][1]))
+    const ti0 = args.findIndex((a) => /^(-t|--target-directory)$/.test(a)), intoDir = args.find((a) => a.startsWith('--target-directory=')), into = ti0 >= 0 ? args[ti0 + 1] : intoDir ? intoDir.slice(19) : null
     const writes = !pass.other ? [] : ['rm', 'rmdir', 'touch', 'mkdir', 'chmod', 'chown', 'tee', 'truncate', 'Set-Content', 'Add-Content', 'Out-File', 'Remove-Item', 'Copy-Item', 'Move-Item'].includes(cmd) ? paths
-      : ['cp', 'mv', 'install', 'ln', 'rsync'].includes(cmd) ? paths.slice(-1)
+      : ['cp', 'mv', 'install', 'ln', 'rsync'].includes(cmd) ? (into && cmd !== 'rsync' ? [into] : paths.slice(-1))
       : cmd === 'sed' && args.some((a) => /^-[a-zA-Z]*i/.test(a) || a === '--in-place') ? paths.slice(1)
       : []
     const redirects = []
@@ -477,7 +514,7 @@ export function pendingReleaseApprovals(decisions) {
 // What git uses, highest first: --author, then GIT_AUTHOR_NAME/EMAIL (set in front of the command, or in the session), then -c user.*, then the config.
 export function commitAuthorRule(tool, ti, ctx) {
   if (tool !== 'Bash' && tool !== 'PowerShell') return null
-  const text = String(ti.command || '')
+  const text = shellOf(tool, ti)
   if (!/\bgit\b/.test(text) || !/\bcommit\b/.test(text)) return null
   const home = ctx.home || homedir(), env = ctx.env || {}
   let cur = ctx.cwd || '/'
@@ -540,7 +577,7 @@ export function auditRule(tool, ti, allowed = new Set()) {
     return null
   }
   if (tool !== 'Bash' && tool !== 'PowerShell') return null
-  const text = String(ti.command || '')
+  const text = shellOf(tool, ti)
   if (!/\b(curl|wget|gh|aws|gsutil|scp|rsync|http|https|xh)\b/.test(text)) return null
   for (const raw of withChecks(simpleCommands(text))) {
     const w = stripWrappers(raw); if (!w.length) continue
@@ -682,7 +719,7 @@ export function readOnlyRule(tool, ti, { output = null, allow = [], cwd = '/', h
   const deny = (what) => ({ kind: 'read-only', action: 'deny', message: 'Not run: ' + task + ' is read-only' + (output ? ': change nothing except ' + output : ': change nothing') + ' (the team\'s specs and scout folders and temp folders stay writable). ' + what + ' If the task needs a change, say so in your report: team report "<what should change, and where>".' })
   if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool)) { const p = ti.file_path || ti.notebook_path; return p && !okPath(p) ? deny(tool + ' of ' + p + ' was refused.') : null }
   if (tool !== 'Bash' && tool !== 'PowerShell') return null
-  const text = String(ti.command || '')
+  const text = shellOf(tool, ti)
   let at = cwd // T217: cd and pushd move where a relative redirect target lands
   for (const raw of withChecks(simpleCommands(text))) {
     const w = stripWrappers(raw); if (!w.length) continue

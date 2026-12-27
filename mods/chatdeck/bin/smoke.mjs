@@ -6,11 +6,11 @@
 // a window that opens that part). The element description (`check --print-spec`) is the structure that would be drawn: the tests assert on it.
 // What it cannot do: real pixels (only `herdr-app shot` of a running window shows those, and that window runs the INSTALLED mod), clicks, timers,
 // live data (a check's shared state starts empty: agents(), spaces() and terminals() are empty), and anything after the first frame.
-import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, cpSync, readFileSync, writeFileSync, readdirSync, rmSync, existsSync, realpathSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const PART_RE = /const PARTS = \{([^}]*)\}/
@@ -49,7 +49,7 @@ export function smoke({ mod = resolve(HERE, '..'), parts = null, keep = false, r
 export function report(r) {
   return r.parts.map((p) => (p.ok ? 'ok   ' : 'FAIL ') + p.part.padEnd(8) + (p.ok ? p.lines + ' elements, depth ' + p.depth + (p.texts.length ? ', text: ' + p.texts.slice(0, 3).map((t) => '"' + t.slice(0, 40) + '"').join(', ') : ', no text') : p.error)).join('\n') + '\n' + (r.ok ? 'every part rendered' : 'some parts did not render')
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) } catch { return false } })()) {
   const a = process.argv.slice(2), flag = (n) => { const i = a.indexOf(n); return i >= 0 ? a[i + 1] : null }
   const r = smoke({ mod: flag('--mod') ? resolve(flag('--mod')) : undefined, parts: flag('--part') ? flag('--part').split(',') : null })
   process.stdout.write(a.includes('--json') ? JSON.stringify(r) + '\n' : report(r) + '\n'); if (!r.ok) process.exitCode = 1

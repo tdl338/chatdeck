@@ -28,7 +28,9 @@ export function isMemberWorktree(r) {
 /** GitHub origins only, from the start of the URL: https://github.com/<owner>/<repo>, git@github.com:<owner>/<repo> or ssh://git@github.com/<owner>/<repo>. Returns the owner or null. */
 export const githubOwnerOf = (origin) => { const m = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^/\s]+)\/[^/\s]+?(?:\.git)?\/?$/i.exec(String(origin || '').trim()); return m ? m[1] : null }
 /** The scratch areas a Chatdeck-made clone lands in: Claude's own (/private/tmp/claude-<uid>) and the process temp folder. */
-export const scratchRoots = () => [tmpdir(), ...(typeof process.getuid === 'function' ? ['/private/tmp/claude-' + process.getuid(), '/tmp/claude-' + process.getuid()] : [])]
+// The temp folder itself only when it is this user's own (macOS); on Linux it is /tmp, where anyone can put a folder.
+const SHARED_TMP = ['/tmp', '/private/tmp', '/var/tmp']
+export const scratchRoots = (tmp = tmpdir()) => [...(SHARED_TMP.includes(tmp.replace(/\/+$/, '')) ? [] : [tmp]), ...(typeof process.getuid === 'function' ? ['/private/tmp/claude-' + process.getuid(), '/tmp/claude-' + process.getuid()] : [])]
 /** Why this folder is one Chatdeck made ({ reason }), or null. opts: { owners, tmpRoots, originOf(dir) }. */
 export function madeByChatdeck(cwd, opts = {}) {
   const r = cwd && real(cwd); if (!r) return null

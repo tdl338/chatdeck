@@ -42,6 +42,7 @@ await t('gap 1: commit -F / -F<file> / --file= / --file <file> with a denylist m
 
 // ---- gap 2: redirects in a read-only task ----------------------------------------------------------------------------------------------
 w.addMember('reader')
+process.env.TMPDIR = join(w.home, 'tmp'); mkdirSync(process.env.TMPDIR) // the gate lets a read-only task write to the temp folder: not the one these repositories are in
 const out2 = join(w.dir, 'specs', 'review.md')
 const tk = json(w.team('task', 'add', 'Review the gate', '--for', 'reader', '--read-only', '--output', out2))
 { const b = w.board(); const bt = b.tasks.find((x) => x.id === tk.id); bt.status = 'doing'; bt.owner = 'reader'; writeFileSync(join(w.dir, 'board.json'), JSON.stringify(b)) }

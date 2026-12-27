@@ -3,9 +3,10 @@
 // without switching. Other notifications look like Herdr's own: click to go there.
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { props, closeOverlay, run, theme, agents, hc, checking, setShared, exec, appHome } from "herdr";
+import { props, closeOverlay, run, theme, agents, hc, checking, setShared, exec, appHome, layout } from "herdr";
 import { rawDialog, looksLikeDialog, parseDialog } from "./dialog.mjs"; // a copy of chatdeck/bin/dialog.mjs (a mod cannot import from another): what the terminal shows, when the prompt below can't be read
 
+const findNode = (n, id) => { if (n?.id === id) return n; for (const c of n?.children ?? []) { const f = findNode(c, id); if (f) return f; } return null; };
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 
 export default class ChatdeckToast extends View {
@@ -50,7 +51,7 @@ export default class ChatdeckToast extends View {
     // Going to an agent also leaves Coordination (focusing the agent that was already current changes nothing there otherwise).
     const go = () => {
       if (p.action?.name) run(p.action.name, p.action.args ?? {});
-      if (this.addr && agents().some((a) => a.address === this.addr)) { setShared("chatdeck.cur", this.addr); setShared("chatdeck.mode", "convo"); run("layout.select", { stack: "main", child: "convo" }); }
+      if (this.addr && agents().some((a) => a.address === this.addr)) { setShared("chatdeck.cur", this.addr); setShared("chatdeck.mode", "convo"); if (["hub", "dash"].includes(findNode(layout(), "right")?.active)) run("layout.select", { stack: "right", child: "work" }); run("layout.select", { stack: "main", child: "convo" }); }
       this.close();
     };
     const head = h_flex().gap(10).items_center()

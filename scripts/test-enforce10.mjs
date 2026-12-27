@@ -20,6 +20,7 @@ const lastRun = () => w.callArgs().filter((c) => c[0] === 'run').pop()
 const promptOf = (run) => run[run.length - 1]
 const gate = (name, tool, ti, { cwd = w.home, lead = false, env = {} } = {}) => G.runGate(['--team', w.teamId, '--name', name, ...(lead ? ['--reads-only'] : [])], { tool_name: tool, tool_input: ti, cwd }, { ...w.env, ...env }, cwd)
 const repo = makeRepo(w, 'worker')
+process.env.TMPDIR = join(w.home, 'tmp'); mkdirSync(process.env.TMPDIR) // the gate lets a read-only task write to the temp folder: not the one these repositories are in
 const HERE = dirname(fileURLToPath(import.meta.url))
 
 // ---- item 1: a new worktree starts at the installed commit, not origin's main line ----------------------------------------------------
@@ -132,7 +133,7 @@ await t('item 7: a git-author rule for Tdl338 noreply refuses a commit as the wo
 // ---- item 8: ActivityWatch's real port is refused in any run whose HERDR_APP_HOME is not the real one ----------------------------------
 await t('item 8: awTestRun is true under CHATDECK_AW_TEST or a non-real HERDR_APP_HOME; false for the real home or none', async () => {
   const A = await import(join(BIN, 'aw.mjs'))
-  const { homedir } = await import('node:os')
+  const { userInfo } = await import('node:os'), homedir = () => userInfo().homedir // the real one, whatever HOME says
   assert.equal(A.awTestRun({ HERDR_APP_HOME: w.app }), true)
   assert.equal(A.awTestRun({ CHATDECK_AW_TEST: '1' }), true)
   assert.equal(A.awTestRun({ HERDR_APP_HOME: join(homedir(), '.config', 'herdr-app') }), false)

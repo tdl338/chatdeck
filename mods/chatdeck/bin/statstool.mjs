@@ -17,10 +17,10 @@
 // minute, and only when the log, the board, the markers or a transcript changed; the parsed transcripts stay in memory and in the cache
 // that stats.mjs keeps. Nothing is sent anywhere; the status holds counts, money and times, no text of any conversation.
 // Developer mode only, like self-heal (`team dev on`). CHATDECK_STATS_DIR moves the status file (tests);
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, statSync, appendFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, statSync, appendFileSync, realpathSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { developerOn } from './devmode.mjs'
 import { rollingWindows, addMarker, THIN_TASKS, OPUS_BASELINE, teamIds, viewOf, mergeViews, metricsOf, gitFor } from './stats.mjs'
 
@@ -196,4 +196,4 @@ async function main(argv) {
   if (cmd === 'status' || cmd === undefined) { const r = compute(); process.stdout.write((rest.includes('--json') ? JSON.stringify(r.out, null, 2) : human(r.out, r.rows)) + '\n'); return }
   process.stdout.write('statstool.mjs daemon | status [--json] | refresh | view [more|less] | mark [label]\n'); process.exitCode = 1
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2))
+if (process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) } catch { return false } })()) main(process.argv.slice(2))

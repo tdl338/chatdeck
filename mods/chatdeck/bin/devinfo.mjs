@@ -4,10 +4,10 @@
 // Developer mode only (team dev on): with it off this prints {"error":...} and exits 1. Read-only: the actions of the modal call heal.mjs.
 // Counts, ids and paths only. The Jev key, the helper's token and the content of any conversation are never read into the answer.
 // The mod cannot import this (it runs in Herdr, not node), so it is a command; the pure functions are exported for scripts/test-devinfo.mjs.
-import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync, existsSync, statSync, realpathSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { developerOn } from './devmode.mjs'
 import { KNOWN_RECORDS, KNOWN_BLOCKS, KNOWN_TOOLS } from './known.mjs'
@@ -162,4 +162,4 @@ async function main(argv) {
   process.stdout.write(JSON.stringify(r).replace(/[\u0080-￿]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) + '\n')
   if (r.error) process.exitCode = 1
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2))
+if (process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) } catch { return false } })()) main(process.argv.slice(2))

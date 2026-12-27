@@ -194,6 +194,10 @@ await t('T71: a denylisted word in the commit message, a changed file, its name 
     'a commit message': (r) => { write(r, 'mods/chatdeck/bin/a.mjs', 'x\n'); sh(r, 'add', '-A'); sh(r, 'commit', '-qm', 'built for Foo-Client'); write(r, 'mods/chatdeck/bin/b.mjs', 'y\n') },
     'an added line': (r) => write(r, 'mods/chatdeck/bin/a.mjs', '// made for foo-client\n'),
     'a file name': (r) => write(r, 'mods/chatdeck/bin/bar-person-notes.txt', 'n\n'),
+    'the name of a binary file': (r) => write(r, 'mods/chatdeck/bar-person.png', Buffer.from([0, 1, 2, 0, 255])),
+    'the name of an empty file': (r) => write(r, 'mods/chatdeck/foo-client.txt', ''),
+    'the new name of a file': (r) => sh(r, 'mv', 'mods/chatdeck/bin/a.mjs', 'mods/chatdeck/bin/foo-client.mjs'),
+    'a name git quotes': (r) => write(r, 'mods/chatdeck/é-foo-client.txt', 'n\n'),
     'the changelog': (r) => write(r, 'CHANGELOG.md', '# Changelog\n\n## Unreleased\n\n- a thing for Bar Person\n\n## 0.1.20 (2026-12-09)\n\n- old\n'),
   }
   for (const [what, fn] of Object.entries(cases)) {

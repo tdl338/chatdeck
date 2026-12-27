@@ -6,6 +6,65 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 - Fixed: **changes to a team's task board no longer get lost when they happen at the same moment.** Each change read the whole board and wrote it back, so of two at once (a member's checkpoint and the lead's new task, say) only the later one stayed, and two new tasks could get the same id. Every change now waits for its turn (`board.lock` in the team's folder). `team task next` and the gate never give two members the same open task.
 - Fixed: **a board that can't be read is no longer taken for an empty one when it is changed.** The next change would have saved it as empty. Now the change is refused, with the file to repair. Removing a task also writes the board in one piece, so nothing reads half of it.
+- Fixed: **snapshots of uncommitted work hold all of it, and putting one back never deletes what they left out.** New files that were `git add`ed were in no snapshot, and `team task restore --force` then removed them, like untracked files over 5 MB. Text that isn't UTF-8 now comes back byte for byte, and a member working in a folder inside the repository gets the changes above it back too.
+- Fixed: **Coordination no longer carries panels over to another team.** After switching team, an open "Delete this team?", the permissions, linked teams and ticked answers of the old team stayed on screen and acted on the new one.
+- Fixed: a queued chat message, "Send now" and "Send all now" could be taken for a double send within 5 seconds and dropped without a word.
+- Fixed: a report or result the lead couldn't be handed was shown as sent and lost. It is kept and sent again, and the member is told. Waiting FYIs are also kept when a send fails.
+- Fixed: one damaged line in a team's log made the whole log read as empty.
+- Fixed: `team worktrees --remove` refuses a folder another live member works in, and one whose commits are on no branch.
+- Fixed: **two programs changing a team's questions, asks, FYIs, decisions, settings or other files at once no longer lose one of the changes.** They now take turns, as for the task board, and a file that can't be read is refused instead of saved over as empty. An answer given just as a question's time runs out is not replaced by the default.
+- Fixed: **a release merges only the commit whose checks passed.** Run again after a new commit, `team release` skipped the checks. The denylist now also sees the names of binary, empty and renamed files.
+- Fixed: `team install-dev` run again after a rollback compares with the install as it is now, and tests that were skipped are not recorded as passed.
+- Fixed: after a member hits the weekly limit, nobody is told to carry on, and no held command runs, until the week resets.
+- Fixed: evidence kept two commands apart only by their text without values, so a pass of one could hide a failure of the other. On a branch that parted from the one a task was taken on, it now starts where they part.
+- Fixed: switching a model keeps the permissions of Claude Code's `settings.json`, and a link to it stays a link.
+- Fixed: the command rules read comments, `timeout` and similar wrappers, copies with a redirect or `-t`, and PowerShell's backslash and backtick correctly.
+- Fixed: **`team start --after-reset` waits for the usage limit to reset** instead of starting at once. `--all-tools` works, flags may come before the name, and an unknown flag is refused instead of becoming part of a name.
+- Fixed: a helper that can't be started leaves no subtask behind, and `team new` can be run again when the lead couldn't start.
+- Fixed: `--after` refuses a task that doesn't exist or one that waits for this one, and counts an archived task as finished. A task a member adds for itself that has to wait is no longer put in Doing.
+- Fixed: a task handed to a running member records its branch and commits from the folder it was handed over in, not from the member's own.
+- Fixed: a terminal of your own that belongs to no team counts as you, not as a member.
+- Fixed: the task gate accepts a quoted path to `team.mjs`, the way its own messages write the command.
+- Fixed: when a message sent through the lead couldn't be delivered for two hours, it was dropped without a word. Its sender is now told.
+- Fixed: **"Update now" works on macOS and Linux**, where it needed PowerShell, and an update that fails halfway puts the old files back. `install.ps1 -Update` puts a part back too when copying the new one fails.
+- Fixed: after a restart the watchdog looks for interrupted tasks in every team, not only the first.
+- Fixed: a usage-policy refusal or a conversation that is too long was taken for a usage limit, and "No response requested." for an error.
+- Fixed: a member that worked again before its usage limit reset is not told to carry on. One that isn't resumed by itself is logged once, not at every look, and the lead is told.
+- Fixed: idle members with a task waiting for them in To do are not closed.
+- Fixed: a caller that hung up in the middle of a request ended Chatdeck's helper.
+- Fixed: the Dashboard showed the watchdog in red when no team was running.
+- Fixed: "Reveal" in the Developer window works on Linux: it opens the folder.
+- Fixed: **Rewind and Edit went back to the wrong message** when a later one began with the same words.
+- Fixed: a message to the lead from Coordination that can't be sent stays in the box, with the reason.
+- Fixed: chat commands of the kind "team" run in the chat's folder and for the chat's team (the confirm dialog shows it), keep words in quotes together when edited, and no longer leave `/cd-…` in the reply box.
+- Fixed: a checklist question takes an answer in your own words. A mistyped number is still refused.
+- Fixed: search finds text with quotes, backslashes and backticks, and a space no longer matches folders that only begin with the same letters.
+- Fixed: "Open chat" in a notification leaves the Dashboard.
+- Fixed: a task was shown as waiting for a subtask, or an archived task, that was done.
+- Fixed: "Open saved outputs" works on macOS and Linux.
+- Fixed: finished work in a file that was renamed later, or whose name has accents or spaces, was marked as reverted.
+- Fixed: **chats that start with a large screenshot were missing from the sidebar.**
+- Fixed: checks were called out of date after committing exactly what they had checked.
+- Fixed: a task board that can't be read is said in Coordination and by `team board`, `team task` and `team waiting`, not shown as an empty one.
+- Fixed: `team why --request A1` finds the work of the tasks filed for that request.
+- Fixed: `team relead` starts the watchdog too.
+- Fixed: a tool manifest with an object where a list belongs is refused with the reason, not a crash.
+- Fixed: Chatdeck's scripts work when started through a link.
+- Fixed: on Linux all of `/tmp` counted as Chatdeck's own scratch area when trusting a cloned folder. A spec in the system's own temp folder is refused wherever that folder is.
+- Docs: the README and SECURITY.md name every network request Chatdeck makes.
+- Tests: `node scripts/run-tests.mjs` runs them all, and CI runs it on every pull request. The six test files that failed on Linux pass.
+- `team task take` refuses a task another running member (or you) already has in Doing, and names who. `team task assign` hands it over. A task whose member has ended can still be taken.
+- Fixed: `team worktrees --remove` deleted a folder that a handed-over task is still worked on in, and `team stop` saved the wrong folder for such a task. The member with that task was also reminded to checkpoint again and again.
+- Fixed: a "carry on" after a usage limit that could not be delivered counted against the day's auto-resume cap.
+- `team task take` also refuses a task that someone else finished (in Review or done), and no longer holds the board while it asks Herdr.
+- Fixed: Rewind and Edit after the chat was read again, and when Claude Code's list opens slowly.
+- Fixed: after an answer in your own words, a round's items can still be picked.
+- Fixed: `team scout --after-reset` was held as a command that could not run.
+- Fixed: "out of extra usage" is recognised as a usage limit.
+- Fixed: a message sent through a lead that could not take it could arrive twice.
+- Fixed: chats that start with a large screenshot appear after an update too, not only once they grow.
+- Fixed: a command after a comment with backticks and an apostrophe was not checked.
+- Fixed: search finds text that has bold or code marks in the middle.
 
 ## 0.1.24 (2026-12-19)
 

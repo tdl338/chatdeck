@@ -124,5 +124,17 @@ await t('team\'s own flags are read before the checked command only; verify skip
   const recs = ['cp a ~/.config/herdr-app/mods/chatdeck/a', 'rm -rf /etc/zzz'].map(mk), ev = { git: true, checks: recs, flags: [], files: [], paths: [] }
   const v = E.verifyEvidence(ev, recs, { gate, home: app }); assert.equal(v.skipped.length, 2); assert.equal(v.checks.length, 0)
 })
+await t('two commands that look alike once values are taken out are two checks: a pass of one does not hide a failure of the other', () => {
+  const f = join(tmp, 'alike', 'checks.jsonl'), rec = (line, exit) => E.recordCheck(f, { cmd: E.redact(line), line, exit, tail: '', at: iso(Date.now()), cwd: repo })
+  rec('API_KEY=one node t.mjs', 1); rec('API_KEY=two node t.mjs', 0); const cs = E.readChecks(f); assert.equal(cs[0].cmd, cs[1].cmd); assert.deepEqual(cs.map((c) => c.id), ['C1', 'C2'])
+  const ev = E.buildEvidence(repo, { base, home: app, checks: cs }); assert.ok(ev.flags.some((x) => /fail/.test(x.id)), JSON.stringify(ev.flags)); assert.ok(!JSON.stringify(ev).includes('=one'), 'the value is not in the evidence')
+  writeFileSync(f, readFileSync(f, 'utf8') + '{"id":"C3","cm\n'); assert.equal(E.readChecks(f).length, 2, 'a damaged line hides only itself')
+})
+await t('base on another branch: the evidence starts where the two part, not from the other branch', () => {
+  const r = join(tmp, 'parted'); mkdirSync(r); sh(r, 'init', '-q', '-b', 'main'); writeFileSync(join(r, 'a'), '1\n'); sh(r, 'add', '-A'); sh(r, 'commit', '-qm', 'a'); const fork = sh(r, 'rev-parse', 'HEAD')
+  sh(r, 'switch', '-q', '-c', 'one'); writeFileSync(join(r, 'one'), '1\n'); sh(r, 'add', '-A'); sh(r, 'commit', '-qm', 'one'); const taken = sh(r, 'rev-parse', 'HEAD')
+  sh(r, 'switch', '-q', '-c', 'two', fork); writeFileSync(join(r, 'two'), '1\n'); sh(r, 'add', '-A'); sh(r, 'commit', '-qm', 'two')
+  assert.equal(E.baseFor(r, { base: taken }).sha, fork); assert.equal(E.buildEvidence(r, { base: taken, home: app, checks: [] }).nfiles, 1)
+})
 rmSync(tmp, { recursive: true, force: true })
 if (!process.exitCode) process.stdout.write('evidence: ' + passed + ' tests passed\n')
