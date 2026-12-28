@@ -15,7 +15,7 @@ mkdirSync(tdir, { recursive: true }); mkdirSync(join(tmp, 'stub'))
 writeFileSync(join(data, 'release-denylist.txt'), 'foo-client\n'); writeFileSync(join(data, 'config.json'), JSON.stringify({ release_authors: ['t@t'] }))
 writeFileSync(join(tdir, 'team.json'), JSON.stringify({ id: 'chatdeck', name: 'chatdeck' }))
 const ghlog = join(tmp, 'gh.log')
-writeFileSync(join(tmp, 'stub', 'gh'), `#!/bin/sh\necho "$@" >> "${ghlog}"\ncase "$1 $2" in "pr view") echo none >&2; exit 1;; "pr create") echo https://github.com/o/r/pull/12;; esac\nexit 0\n`); chmodSync(join(tmp, 'stub', 'gh'), 0o755)
+writeFileSync(join(tmp, 'stub', 'gh'), `#!/bin/sh\necho "$@" >> "${ghlog}"\ncase "$1 $2" in "pr view") case "$*" in *mergeCommit*) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; exit 0;; esac; echo none >&2; exit 1;; "pr create") echo https://github.com/o/r/pull/12;; esac\nexit 0\n`); chmodSync(join(tmp, 'stub', 'gh'), 0o755)
 Object.assign(process.env, { GIT_AUTHOR_NAME: 't', GIT_COMMITTER_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_EMAIL: 't@t' })
 const sh = (cwd, ...a) => { const r = spawnSync('git', ['-C', cwd, ...a], { encoding: 'utf8' }); if (r.status) throw new Error('git ' + a.join(' ') + ': ' + r.stderr); return r.stdout.trim() }
 const write = (p, c) => { mkdirSync(dirname(join(repo, p)), { recursive: true }); writeFileSync(join(repo, p), c) }

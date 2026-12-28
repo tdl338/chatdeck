@@ -15,7 +15,7 @@ export class RowMenu extends View {
     this.busy = null;
     this.renaming = false;
     this.nameIn = InputState.new({ placeholder: "Name" });
-    this.nameIn.on("submit", () => (this.billing ? this.setBilling() : this.rename()));
+    this.nameIn.on("submit", (_e, cx) => (this.billing ? this.setBilling(cx) : this.rename(cx)));
     // The billing projects already set, and the session id of the conversation this menu is for: read once, the menu is short-lived.
     cx?.spawn(async (cx) => {
       const j = await readJson(DATA() + "/aw/projects.json");
@@ -32,16 +32,24 @@ export class RowMenu extends View {
     return this.session ? this.projects.convos[this.session] || "" : "";
   }
   // Saved by `team aw project set` (one writer, also used from the shell); an empty name clears it. It applies to time from now on.
-  setBilling() {
+  setBilling(cx) {
     const p = this.p, name = this.nameIn.value().trim();
     const kind = p.kind === "team" ? "team" : p.kind === "space" ? "space" : "convo";
     const id = kind === "team" ? p.team : kind === "space" ? p.space : this.session;
     if (!id) { this.close(); return; }
     const sp = kind === "space" ? spaces().find((s) => s.id === p.space) : null;
     const args = name ? ["aw", "project", "set", kind, id, name, ...(sp ? ["--space-name", sp.name, "--folder", sp.folder || ""] : [])] : ["aw", "project", "clear", kind, id];
-    exec("node", [BIN() + "/team.mjs", ...args]).catch(() => {});
-    this.close();
+    this.save(args, cx);
   }
+  // Runs a team command and closes; when it fails the menu stays, with what was typed and the reason.
+  async save(args, cx) {
+    if (this.saving) return; this.saving = true; this.saveErr = null;
+    const r = await exec("node", [BIN() + "/team.mjs", ...args], { timeout: 60000 }).catch((e) => ({ code: 1, stderr: String(e) }));
+    this.saving = false;
+    if (r.code === 0) { this.close(); return; }
+    this.saveErr = "Not saved: " + (String(r.stderr || r.stdout || "").replace(/^team: /, "").trim().slice(0, 200) || "it gave no reason"); cx?.notify();
+  }
+  errLine(t) { return (e) => e.child(div().px(8).pb(4).text_size(12).line_height(1.4).text_color(t.blocked).child(this.saveErr)); }
   billingItem(t, id) {
     const cur = this.billingNow();
     return this.item(t, id, "edit", cur ? "Billing project: " + cur + "…" : "Billing project…", (cx) => { this.billing = true; this.renaming = true; this.nameIn.set_value(cur); this.nameIn.focus?.(); cx.notify(); });
@@ -54,11 +62,11 @@ export class RowMenu extends View {
     return S("sessSpace", {})[p.item?.session]?.task || p.item?.title || "";
   }
   // A running chat is its tab: renaming the tab is what the sidebar shows. An ended one keeps its name with Chatdeck.
-  rename() {
+  rename(cx) {
     const name = this.nameIn.value().trim();
     const p = this.p;
     if (name === this.currentName()) { this.close(); return; } // unchanged: don't pin the shown name as a fixed one
-    if (p.kind === "team") { if (name) exec("node", [BIN() + "/team.mjs", "rename", name, "--team", p.team]).catch(() => {}); }
+    if (p.kind === "team") { if (name) { this.save(["rename", name, "--team", p.team], cx); return; } }
     else if (p.kind === "space") run("space.rename", { id: p.space, name });
     else if (p.kind === "live") {
       const tab = convos().find((c) => c.address === p.addr)?.tab;
@@ -93,11 +101,12 @@ export class RowMenu extends View {
     if (kind === "resume") { resumePast({ ...it, session: it.session, space: it.space, cwd: it.cwd }); this.close(); return; }
     if (kind === "unarchive") { archivePast(it.session, false); this.close(); return; }
     if (p.kind === "past" && kind === "archive") { archivePast(it.session, true); this.close(); return; }
-    this.busy = kind === "delete" ? "Deleting…" : "Archiving…"; cx.notify();
+    this.busy = kind === "delete" ? "Deleting…" : "Archiving…"; this.saveErr = null; cx.notify();
     cx.spawn(async (cx) => {
       let target = it;
       if (p.kind === "live") { const r = await this.endLive(cx); target = r.path ? { path: r.path, session: r.session } : null; }
-      if (target) { if (kind === "delete") await deletePast(target); else archivePast(target.session, true); }
+      if (target) { if (kind !== "delete") archivePast(target.session, true);
+        else if (!(await deletePast(target))) { this.busy = null; this.saveErr = "Not deleted: its log could not be moved to chatdeck-data/trash."; cx.notify(); return; } }
       this.close();
     });
   }
@@ -146,16 +155,16 @@ export class RowMenu extends View {
     const box = v_flex().id("rowmenu").w_full().p(4).gap(2).bg(t.popover ?? t.surface);
     if (this.busy) return box.child(div().px(10).py(8).text_size(13).text_color(t.muted).child(this.busy));
     if (this.renaming && this.billing) return box.child(div().px(8).pt(6).pb(4).text_size(12.5).line_height(1.4).text_color(t.foreground).child("Billing project for " + (p.kind === "space" ? "this space" : p.kind === "team" ? "this team" : "this conversation") + (p.kind === "team" || p.kind === "space" ? "" : " (instead of its team's or space's)")))
-      .child(div().mx(6).py(4).px(8).rounded(7).border(1).border_color(t.border).bg(t.background).text_size(13).child(Input.new(this.nameIn)))
+      .child(div().mx(6).py(4).px(8).rounded(7).border(1).border_color(t.border).bg(t.background).text_size(13).child(Input.new(this.nameIn))).when(Boolean(this.saveErr), this.errLine(t))
       .child(div().px(8).pb(2).text_size(11.5).line_height(1.4).text_color(t.dim).child("ActivityWatch bills your focused time to this name from now on. Empty: its own name."))
       .child(h_flex().px(6).pb(6).pt(4).gap(6).justify_end()
         .child(btn(t, "bl-no", "Cancel", () => this.close()))
-        .child(btn(t, "bl-yes", "Save", () => this.setBilling(), "primary")));
+        .child(btn(t, "bl-yes", "Save", (_e, cx) => this.setBilling(cx), "primary")));
     if (this.renaming) return box.child(div().px(8).pt(6).pb(4).text_size(12.5).text_color(t.foreground).child(p.kind === "space" ? "Rename this space" : p.kind === "team" ? "Rename this team" : "Rename this conversation"))
-      .child(div().mx(6).py(4).px(8).rounded(7).border(1).border_color(t.border).bg(t.background).text_size(13).child(Input.new(this.nameIn)))
+      .child(div().mx(6).py(4).px(8).rounded(7).border(1).border_color(t.border).bg(t.background).text_size(13).child(Input.new(this.nameIn))).when(Boolean(this.saveErr), this.errLine(t))
       .child(h_flex().px(6).pb(6).pt(4).gap(6).justify_end()
         .child(btn(t, "rn-no", "Cancel", () => this.close()))
-        .child(btn(t, "rn-yes", "Rename", () => this.rename(), "primary")));
+        .child(btn(t, "rn-yes", "Rename", (_e, cx) => this.rename(cx), "primary")));
     if (p.kind === "space") return this.spaceMenu(t, box);
     if (p.kind === "team") return this.teamMenu(t, box);
     if (this.ask) {
@@ -163,7 +172,7 @@ export class RowMenu extends View {
       const text = live
         ? (del ? "Close this conversation and delete its log? The agent stops." : "Close this conversation and archive it? The agent stops; you can resume it later.")
         : "Delete this conversation? Its log moves to chatdeck-data\\trash.";
-      return box.child(div().px(8).pt(6).pb(4).text_size(12.5).line_height(1.4).text_color(t.foreground).child(text))
+      return box.child(div().px(8).pt(6).pb(4).text_size(12.5).line_height(1.4).text_color(t.foreground).child(text)).when(Boolean(this.saveErr), this.errLine(t))
         .child(h_flex().px(6).pb(6).pt(2).gap(6).justify_end()
           .child(btn(t, "rm-no", "Cancel", () => this.close()))
           .child(btn(t, "rm-yes", del ? "Delete" : "Archive", (_e, cx) => this.act(this.ask, cx), "amber")));

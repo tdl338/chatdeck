@@ -1,10 +1,15 @@
 // Item 8 (A34): `team round "<topic>"`: the data for an improvement round gathered into a spec, then the numbered pick filed as ONE team ask
 // with multi-select; the picked numbers become board tasks linked to the request (done in `team answer`, so it cannot be skipped).
 // This file is the pure part: the data text, the options, reading a pick. team.mjs does the files, the question and the tasks.
+import { createHash } from 'node:crypto'
 import { waitingRows } from './whywait.mjs'
 
 const DAY = 86400000
-export const roundSlug = (topic) => String(topic || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'round'
+/** The file name of a topic. Where letters are left out (another alphabet, a long topic), a short mark of the whole topic keeps two rounds apart. */
+export const roundSlug = (topic) => {
+  const text = String(topic || '').trim().toLowerCase(), all = text.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''), cut = all.slice(0, 40).replace(/-+$/, '')
+  return (cut || 'round') + (cut !== all || /[^\x00-\x7f]/.test(text.replace(/[^\p{L}\p{N}]/gu, '')) ? '-' + createHash('sha1').update(text).digest('hex').slice(0, 6) : '')
+}
 
 /** Markdown of what the team already knows, for the lead to read before it proposes items. d = { now, tasks, roster, requests, questions, held, usage } */
 export function gatherRound(topic, d) {

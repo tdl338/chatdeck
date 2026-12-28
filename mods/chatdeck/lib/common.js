@@ -233,7 +233,9 @@ export const railFolded = () => S("railFold", false) === true;
 // ---------- sessions: the status bridge's files and Claude Code's logs ----------
 const cache = new Map();
 export async function readJson(path) {
-  try { const t = await readTextFile(path); return t ? JSON.parse(t) : null; } catch { return null; }
+  try { const t = await readTextFile(path); return t ? JSON.parse(t) : null; } catch {}
+  // Over 1 MiB readTextFile doesn't give the whole file (see readTail).
+  try { const t = await readTail(path, Infinity); return t ? JSON.parse(t) : null; } catch { return null; }
 }
 // The shared watchdog beats into watch.json every 20 s: no beat for BEAT_STALE_MS (the same 2 minutes as teamkit.mjs) means it died or hangs.
 export const BEAT_STALE_MS = 120000;
@@ -590,20 +592,35 @@ const approvals = tracker((addr, e) => recordApproval({ ...e, ...approvalWho(add
 export const noteDialog = (addr, d) => approvals.note(addr, d);          // a dialog is on screen for this terminal
 export const resolvedElsewhere = (addr) => approvals.gone(addr);         // it went away without one of our buttons: answered in the terminal, or by auto mode
 // `shown` is the prompt the button belongs to: the screen is read again first, and nothing is pressed (false) when it asks something else by now.
+// True: answered. "failed": the terminal didn't take the key. Null: an answer is already on its way.
 const answeringNow = new Set();
 export async function answerDialog(addr, picked, shown) {
   if (answeringNow.has(addr)) return null; // a double click answers once: the first one says how it went
   answeringNow.add(addr);
-  try { const o = optionNow(shown, picked, await screen(addr)); if (!o) return false; await pressOption(addr, o); return true; }
-  catch { return false; } finally { answeringNow.delete(addr); }
+  try { const o = optionNow(shown, picked, await screen(addr)); if (!o) return false; return (await pressOption(addr, o)) || "failed"; }
+  catch { return "failed"; } finally { answeringNow.delete(addr); }
 }
+// True once the terminal took every key.
+const took = async (addr, ...k) => (await keysTo(addr, ...k))?.code === 0;
 async function pressOption(addr, o) {
-  approvals.answered(addr, o);
-  if (o.key) return keysTo(addr, o.key);
+  approvals.hold(addr, true);
+  try { const ok = await pressKeys(addr, o); if (ok) approvals.answered(addr, o); return ok; } // recorded only once the terminal took it
+  finally { approvals.hold(addr, false); }
+}
+async function pressKeys(addr, o) {
+  if (o.key) return took(addr, o.key);
   const n = Math.abs(o.steps || 0);
   const k = (o.steps || 0) < 0 ? "up" : "down";
-  if (n) await keysTo(addr, ...Array(n).fill(k));
-  return keysTo(addr, "enter");
+  if (n && !(await took(addr, ...Array(n).fill(k)))) return false; // Enter now would take another choice
+  return took(addr, "enter");
+}
+// The same for a prompt that is shown as the terminal's text: a key goes in only while the terminal shows that text. Claude Code's activity line, whose clock runs on, is left out.
+const sameText = (d) => String(d?.context ?? "").split("\n").filter((l) => !/^\s*\S\s+[A-Z][^()…]{0,40}…\s*(?:\(.*\))?\s*$/.test(l)).map((l) => l.trim()).join("\n");
+export async function pressRaw(addr, key, shown) {
+  if (answeringNow.has(addr)) return null;
+  answeringNow.add(addr);
+  try { const text = await screen(addr); if (!text) return "failed"; const now = rawDialog(text); if (!now || sameText(now) !== sameText(shown)) return false; return (await took(addr, key)) || "failed"; }
+  catch { return "failed"; } finally { answeringNow.delete(addr); }
 }
 
 // ---------- small widgets ----------

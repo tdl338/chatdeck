@@ -10,7 +10,8 @@ export function settingOf(info, globalOn = false) {
 }
 /** Has the task a Doing status and at least one checkpoint? Only such work is resumed by itself. */
 export const resumable = (task) => Boolean(task && task.status === 'doing' && Array.isArray(task.progress) && task.progress.length)
-const dayOf = (ms) => new Date(ms).toISOString().slice(0, 10)
+/** The calendar day on the person's clock: the cap starts over at their midnight. */
+export const dayOf = (ms) => { const d = new Date(ms), p = (n) => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) }
 /** Resumes left today (state.autoResume = { day, n }). */
 export function leftToday(state, now, cap) { const a = state && state.autoResume; return Math.max(0, cap - (a && a.day === dayOf(now) ? a.n : 0)) }
 /** Count one resume against today's cap; false (and nothing counted) when the cap is used up. */
@@ -18,3 +19,5 @@ export function spend(state, now, cap) {
   if (leftToday(state, now, cap) < 1) return false
   const a = state.autoResume && state.autoResume.day === dayOf(now) ? state.autoResume : (state.autoResume = { day: dayOf(now), n: 0 }); a.n++; return true
 }
+/** Gives one back: the resume did not happen. */
+export function refund(state, now) { const a = state && state.autoResume; if (a && a.day === dayOf(now) && a.n > 0) a.n-- }

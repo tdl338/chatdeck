@@ -10,6 +10,7 @@
 // Two baselines for routing: everything on the team's lead model, and everything on one fixed Opus (OPUS_BASELINE), so teams with an Opus lead and
 // teams with a Sonnet lead and an Opus worker compare; a saving can be negative (more spent than the baseline would have).
 // Pure parts (parseTranscript, windowMetrics, ...) are exported and tested in scripts/test-stats.mjs.
+import { changeFile, writeWhole } from './safefile.mjs'
 import { routingOf, routingLine } from './relay.mjs'
 import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, writeFileSync, renameSync, realpathSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
@@ -184,22 +185,33 @@ const HOME = process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app
 import { readLogSince } from './logarchive.mjs'
 const statsDir = (team) => join(HOME, 'chatdeck-data', 'stats', team)
 const readJson = (f, d) => { try { return JSON.parse(readFileSync(f, 'utf8')) } catch { return d } }
-const writeJson = (f, o) => { mkdirSync(dirname(f), { recursive: true }); const tmp = f + '.tmp'; writeFileSync(tmp, JSON.stringify(o)); renameSync(tmp, f) }
+const writeJson = (f, o) => { mkdirSync(dirname(f), { recursive: true }); writeWhole(f, JSON.stringify(o)) }
 const teamDir = (team) => join(HOME, 'chatdeck-data', 'teams', team)
 
 /** The conversations of a team: every terminal each member ran (from the log), and the lead's, with the transcript each one held. */
 export function conversationsOf(team) {
   let entries = []; try { entries = readLogSince(teamDir(team), '0000-01-01T00:00:00Z') } catch {}
   const info = readJson(join(teamDir(team), 'team.json'), {})
+  const ended = readJson(join(teamDir(team), 'ended.json'), {}), sessions = join(HOME, 'chatdeck-data', 'sessions')
   const seen = new Set(), out = []
-  const add = (member, address, lead) => {
+  // Herdr gives an address out again, and what is kept under it is then somebody else's conversation. So: the conversation the member ended with, where
+  // that is known; else what was written under its address while it still ran there. until: when it left it (null: still there).
+  const add = (member, address, lead, until = null) => {
     if (!address) return
-    const j = readJson(join(HOME, 'chatdeck-data', 'sessions', address + '.json'), {})
+    const e = ended[member], sid = e && e.address === address && e.session, own = sid ? readJson(join(sessions, 'session-' + sid + '.json'), null) : null
+    const j = own && own.transcript_path ? own : readJson(join(sessions, address + '.json'), {})
+    if (sid ? j.session_id && j.session_id !== sid : until && Date.parse(j.at) > until + 60000) return
     const p = j.transcript_path; if (!p || !existsSync(p) || seen.has(member + '|' + p)) return
     seen.add(member + '|' + p); out.push({ member, lead, path: p })
   }
   if (info.lead) add('lead', info.lead, true)
-  for (const e of entries) if ((e.kind === 'start' || e.kind === 'resume') && e.address && e.to) add(e.to, e.address, e.role === 'lead')
+  const next = new Map(), runs = [] // from the last entry back: when a member next stopped or started elsewhere, or its address went to another member
+  for (const e of [...entries].reverse()) {
+    const run = (e.kind === 'start' || e.kind === 'resume') && e.address && e.to, t = Date.parse(e.t)
+    if (run) runs.push([e.to, e.address, e.role === 'lead', Math.min(next.get('m ' + e.to) ?? Infinity, next.get('a ' + e.address) ?? Infinity)])
+    if ((run || e.kind === 'stop') && e.to && t) { next.set('m ' + e.to, t); if (run) next.set('a ' + e.address, t) }
+  }
+  for (const [to, address, lead, until] of runs.reverse()) add(to, address, lead, Number.isFinite(until) ? until : null)
   return { entries, convs: out, info }
 }
 
@@ -258,17 +270,14 @@ function gitWindow(cwd, from, to) { // commits, changed lines and added tests on
 const markersFile = (team) => join(statsDir(team), 'markers.json')
 export const markersOf = (team) => readJson(markersFile(team), { markers: [], version: null }).markers
 export function addMarker(team, label, t = Date.now(), auto = false) {
-  const f = readJson(markersFile(team), { markers: [], version: null })
-  f.markers.push({ t, label, ...(auto ? { auto: true } : {}) }); f.markers.sort((a, b) => a.t - b.t); writeJson(markersFile(team), f); return f.markers.length
+  return changeFile(markersFile(team), { markers: [], version: null }, (f) => { f.markers ??= []; f.markers.push({ t, label, ...(auto ? { auto: true } : {}) }); f.markers.sort((a, b) => a.t - b.t); return f.markers.length })
 }
 /** A change of the Chatdeck version since the last look puts a marker at the version's first appearance. */
 export function noteVersion(team, version, t = Date.now()) {
   const f = readJson(markersFile(team), { markers: [], version: null })
   if (f.version === version) return false
-  const first = f.version === null
-  f.version = version
-  if (!first) f.markers.push({ t, label: 'v' + version, auto: true })
-  f.markers.sort((a, b) => a.t - b.t); writeJson(markersFile(team), f); return !first
+  // A file that can't be read stays as it is: the report is still made.
+  try { return changeFile(markersFile(team), { markers: [], version: null }, (g) => { const first = (g.version ?? null) === null; g.version = version; g.markers ??= []; if (!first) g.markers.push({ t, label: 'v' + version, auto: true }); g.markers.sort((a, b) => a.t - b.t); return !first }) } catch { return false }
 }
 
 /** Rolling windows of `days` days ending at `now`, oldest first (the last one is the most recent days, not a calendar week). */

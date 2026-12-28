@@ -5,9 +5,9 @@
 //   wake-causes.jsonl   what started a turn: appended by team.mjs (a message, a report, a resume) and by the watchdog (each nudge).
 // The watchdog reads both when a member's turn ends and writes the wake line. A turn shorter than the watchdog's 20 s look is not seen.
 // `team usage --wakes [--since 7d]` reads them back (reportOf / formatReport), with the Jev override rate from the team log.
-import { appendFileSync, readFileSync, openSync, readSync, fstatSync, closeSync, mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { appendFileSync, readFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs'
 import { teamFile, now } from './teamkit.mjs'
+import { trimOld } from './logarchive.mjs'
 import { byRole } from './jev.mjs'
 import { usageCost } from './prices.mjs'
 
@@ -19,7 +19,7 @@ export const START_WINDOW_MS = 600000
 // Kinds of log entry by a member that count as progress for a nudged turn (task moves and checkpoints are 'task' entries); a commit counts too.
 const PROGRESS_KINDS = ['task']
 
-const addLine = (path, rec) => { try { mkdirSync(dirname(path), { recursive: true }); appendFileSync(path, JSON.stringify(rec) + '\n') } catch {} }
+const addLine = (path, rec) => { try { appendFileSync(path, JSON.stringify(rec) + '\n') } catch {} }
 const readLines = (path) => { try { return readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { return [] } }
 
 /** Record what is about to wake `to` (a member name). cause: 'report' | 'message' | 'nudge:<kind>' | 'resume' | 'limit carry-on' | 'other'. Never throws. */
@@ -29,6 +29,8 @@ export function noteCause(team, to, cause, from) {
 }
 export const readCauses = (team) => readLines(teamFile(team, CAUSES))
 export const readWakes = (team, sinceMs = 0) => readLines(teamFile(team, WAKES)).filter((w) => Date.parse(w.at) >= sinceMs)
+/** Both files only grow and are read whole: causes matter for minutes, wakes for the reports (--since, the replay). */
+export function trimWakes(team) { try { trimOld(teamFile(team, CAUSES), { days: 7, minBytes: 256 * 1024 }); trimOld(teamFile(team, WAKES), { days: 180, minBytes: 2 * 1024 * 1024 }) } catch {} }
 export const appendWake = (team, rec) => addLine(teamFile(team, WAKES), rec)
 
 /** The cause of the turn `member` started (noticed at `startMs`): the earliest unconsumed cause noted up to then and within CAUSE_WINDOW_MS

@@ -46,6 +46,7 @@ for (const f of files) {
     if (o.sessionId) session = o.sessionId
     if (o.type === 'ai-title') title = o.aiTitle || o.title || title
     if (o.isSidechain || o.isMeta) continue
+    if (since && Date.parse(o.timestamp) < since) continue // the file is recent, this message isn't
     if (o.type !== 'user' && o.type !== 'assistant') continue
     const c = o.message && o.message.content
     if (Array.isArray(c) && c.some((x) => x && x.type === 'tool_result')) continue

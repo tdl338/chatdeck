@@ -145,21 +145,23 @@ function sectionEls(t, v, side, popover) {
   }
   return out.filter(Boolean);
 }
-// An action asks twice: the first press turns the button into "Confirm: <label>", the second runs it. `part` holds pending/msg.
+// An action asks twice: the first press turns the button into "Confirm: <label>", the second runs it. `part` holds pending, and in msgs what came of the last action of each tool.
 function actionsEl(t, part, v) {
   if (!v.actions.length) return null;
+  const msgs = (part.msgs ||= {}), msg = msgs[v.id];
   const asking = part.pending && part.pending.startsWith(v.id + ":");
   return v_flex().gap(8)
     .child(h_flex().flex_wrap().gap(8).children(v.actions.map((a) => {
       const key = v.id + ":" + a.i, on = part.pending === key;
       return btn(t, "ta-" + key, on ? "Confirm: " + a.label : a.label, (_e, cx2) => {
-        if (a.confirm && !on) { part.pending = key; part.msg = null; cx2.notify(); return; }
-        part.pending = null; part.msg = "Working…"; cx2.notify();
-        cx2.spawn(async (cx3) => { const r = await runToolAction(v.id, a.i); part.msg = r.ok ? "Done. It shows within a few seconds." : "Failed: " + (r.output || "no output").slice(0, 160); cx3.notify(); });
+        if (msgs[v.id]?.busy) return;
+        if (a.confirm && !on) { part.pending = key; delete msgs[v.id]; cx2.notify(); return; }
+        part.pending = null; msgs[v.id] = { busy: true, ok: true, text: "Working…" }; cx2.notify();
+        cx2.spawn(async (cx3) => { const r = await runToolAction(v.id, a.i); msgs[v.id] = { ok: Boolean(r?.ok), text: r?.ok ? "Done. It shows within a few seconds." : "Failed: " + String(r?.output || "no output").slice(0, 160) }; cx3.notify(); });
       }, on ? "amber" : "plain");
     })))
     .when(Boolean(asking), (e) => e.child(div().text_size(11.5).text_color(t.dim).child("Press again to run it.")))
-    .when(Boolean(part.msg), (e) => e.child(div().text_size(12).text_color(t.done).child(part.msg)));
+    .when(Boolean(msg), (e) => e.child(div().text_size(12).text_color(msg.busy ? t.dim : msg.ok ? t.done : t.blocked).child(msg.text)));
 }
 function cardHead(t, v, extra) {
   return h_flex().items_center().gap(8)
@@ -221,7 +223,7 @@ export class ToolsBar extends View {
 
 // ---------- the card a chip opens ----------
 export class ToolPop extends View {
-  init(_p, _cx) { this.p = props() ?? {}; this.pending = null; this.msg = null; }
+  init(_p, _cx) { this.p = props() ?? {}; this.pending = null; this.msgs = {}; }
   render() {
     const t = theme();
     const v = toolList().find((x) => x.id === this.p.tool);
@@ -236,7 +238,7 @@ export class ToolPop extends View {
 
 // ---------- the hub ----------
 export class Hub extends View {
-  init(_p, _cx) { this.p = props() ?? {}; this.pending = null; this.msg = null; }
+  init(_p, _cx) { this.p = props() ?? {}; this.pending = null; this.msgs = {}; }
   render() {
     const t = theme();
     const inOverlay = Boolean(this.p.overlay);

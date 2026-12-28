@@ -4,6 +4,7 @@ import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the 
 import assert from 'node:assert/strict'
 import { writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { makeWorld, makeRepo } from './lib-fakeherdr.mjs'
 import * as WIP from '../mods/chatdeck/bin/wip.mjs'
 let passed = 0
@@ -53,6 +54,12 @@ await t('only the last 10 snapshots of a task are kept', () => {
   const L = WIP.list(wt, opts); assert.equal(L.length, 10); assert.equal(L[9].n >= 12, true)
 })
 
+await t('restoring the oldest of ten keeps it, and a file marked with git add -N is in the snapshot', () => {
+  const o = { team: 'chatdeck', task: 'T77' }; for (let i = 0; i < 10; i++) { writeFileSync(join(wt, 'n.txt'), 'v' + i + '\n'); WIP.snapshot(wt, o) } const first = WIP.list(wt, o)[0]; writeFileSync(join(wt, 'n.txt'), 'now\n')
+  const r = WIP.restore(wt, { ...o, n: first.n, force: true }); assert.equal(r.ok, true, r.error); assert.equal(readFileSync(join(wt, 'n.txt'), 'utf8'), 'v0\n'); assert.ok(WIP.list(wt, o).some((x) => x.n === first.n), 'still listed'); assert.ok(r.snapshotBefore)
+  writeFileSync(join(wt, 'ita.txt'), 'planned\n'); spawnSync('git', ['add', '-N', 'ita.txt'], { cwd: wt }); const s = WIP.snapshot(wt, o); assert.equal(spawnSync('git', ['show', s.sha + ':ita.txt'], { cwd: wt, encoding: 'utf8' }).stdout, 'planned\n')
+  spawnSync('git', ['reset', '-q', '--hard'], { cwd: wt }); spawnSync('git', ['clean', '-fdq'], { cwd: wt })
+})
 await t('team task wip lists them and team task restore applies one (CLI)', () => {
   const l = w.team('task', 'wip', 'T5'); assert.equal(l.status, 0, l.stderr); assert.match(l.stdout, /Snapshots of T5/)
   g(wt, 'reset', '-q', '--hard'); g(wt, 'clean', '-fdq')

@@ -119,4 +119,9 @@ t('R4: promptsRollup and promptsText: counts per kind and tool, median and longe
   assert.equal(r.seen, 3); assert.equal(r.ended, 2); assert.equal(r.still_open, 1); assert.deepEqual(r.rows, [{ what: 'permission:Bash', n: 2, median_s: 20, max_s: 30 }]); assert.deepEqual(r.members, { x: 1, y: 2 })
   assert.match(promptsText(r, 'team a'), /3 stops \(2 ended, 1 open\)[\s\S]*permission:Bash: 2, median wait 20 s, longest 30 s/); assert.match(promptsText(promptsRollup([]), 'x'), /none recorded/)
 })
+t('tracker: while a button\'s key is on its way, the prompt going away is not somebody else\'s answer; after a key that failed it is', () => {
+  const out = [], T = tracker((_a, e) => out.push(e.outcome + ' ' + e.by)), d = (q) => ({ context: 'Bash command\n\n  npm test\n', question: q || 'Do you want to proceed?', options: [{ label: 'Yes' }, { label: 'No' }] })
+  assert.ok(isPermission(d())); T.note('a', d()); T.hold('a', true); T.gone('a'); T.note('a', d('Another?')); T.answered('a', { label: 'Yes' }); T.hold('a', false); assert.deepEqual(out, ['allow person'])
+  T.note('b', d()); T.hold('b', true); T.gone('b'); T.hold('b', false); T.gone('b'); assert.deepEqual(out, ['allow person', 'resolved terminal'])
+})
 console.log(n + ' passed')

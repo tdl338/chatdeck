@@ -8,11 +8,15 @@ import { readFileSync, statSync } from 'node:fs'
 const MAX_FILE = 2 * 1024 * 1024
 const TEXTUAL = /\.(html?|md|markdown|txt|svg|json|css|jsx?|tsx?)$/i
 const PUBLISH_ACTION = /^(publish|publish_files|create|update|write|patch|save|put|upload|deploy)\b/i
-const PUBLISH_TOOL = /^mcp__[^_]*artifacts?[^_]*__(publish_files?|publish|update_files?|write_files?)$/i
+const PUBLISH_TOOL = /^mcp__[^_]*artifacts?[^_]*__(publish_files?|publish(?:_version)?|update_files?|write_files?)$/i
+// Replaces some text of a page that is there already; what the rest of it says isn't in the call.
+const EDIT_TOOL = /^mcp__[^_]*artifacts?[^_]*__edit_version$/i
 
 /** A publish call's parts, or null when the call is not a publish. mode "patch" changes some files of a page that already exists. */
 export function publishOf(tool, ti) {
   ti = ti && typeof ti === 'object' ? ti : {}
+  // No slug: an edit says nothing about the whole page, so it doesn't count as this page's check having passed.
+  if (EDIT_TOOL.test(String(tool || ''))) return { slug: '', mode: 'edit', files: [], ti }
   // The built-in tool's action names are only partly known (quickstart is not a publish): count one only when the call carries files or inline content.
   const carries = Array.isArray(ti.files) ? ti.files.length > 0 : ['content', 'html', 'source', 'body', 'markdown'].some((k) => typeof ti[k] === 'string' && ti[k])
   const builtin = tool === 'Artifact' && PUBLISH_ACTION.test(String(ti.action || '')) && carries
@@ -34,6 +38,7 @@ export function draftOf(pub, read = readFile) {
     else add(name, '')
   }
   const ti = pub.ti
+  if (pub.mode === 'edit') for (const e of Array.isArray(ti.edits) ? ti.edits : []) if (e && typeof e.new_text === 'string') add('call.edit', e.new_text)
   for (const k of ['content', 'html', 'source', 'body', 'text', 'markdown', 'title', 'description', 'footer', 'metadata', 'meta']) {
     if (ti[k] == null) continue
     add('call.' + k, typeof ti[k] === 'string' ? ti[k] : JSON.stringify(ti[k]))
@@ -55,7 +60,9 @@ export function marksOf(draft) {
 /** What the refusal needs, or null when the publish may go ahead. passedBefore: this page's earlier publish passed, so a patch may leave the marks in files it does not touch. */
 export function publishCheck(pub, { read = readFile, passedBefore = false } = {}) {
   const draft = draftOf(pub, read), m = marksOf(draft)
-  const patch = /patch/i.test(pub.mode) && passedBefore
+  // An edit is stopped only when it takes the line away.
+  const edits = Array.isArray(pub.ti.edits) ? pub.ti.edits.filter((e) => e && typeof e === 'object') : []
+  const patch = pub.mode === 'edit' ? !edits.some((e) => LEFT_OUT.test(String(e.old_text || ''))) : /patch/i.test(pub.mode) && passedBefore
   const missing = []
   if (!m.leftOut && !patch) missing.push('a "left out:" line in the page footer or its metadata (what you left out and why; "left out: nothing" if so)')
   if (!missing.length) return null

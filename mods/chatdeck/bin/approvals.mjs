@@ -16,15 +16,20 @@ const WRAPPERS = new Set(['sudo', 'command', 'nohup', 'time', 'exec', 'nice', 'b
 
 // Split into simple commands at && || ; | and newline that are OUTSIDE quotes, each as its words (quotes removed). An unclosed quote swallows the rest of its command.
 function simpleCommands(text) {
-  const cmds = []; let cur = [], w = '', has = false, q = null
-  const endWord = () => { if (has) cur.push(w); w = ''; has = false }
-  const endCmd = () => { endWord(); if (cur.length) cmds.push(cur); cur = [] }
+  const cmds = []; let cur = [], w = '', has = false, q = null, drop = false // drop: this word is where a redirect goes, not part of the command
+  const endWord = () => { if (has) { if (!drop) cur.push(w); drop = false } w = ''; has = false }
+  const endCmd = () => { endWord(); drop = false; if (cur.length) cmds.push(cur); cur = [] }
   const s = String(text)
   for (let i = 0; i < s.length; i++) {
     const c = s[i]
     if (q) { if (c === q) q = null; else w += c; continue }
     if (c === '"' || c === "'") { q = c; has = true; continue }
     if (c === '\\') { i++; if (i < s.length) { w += s[i]; has = true } continue }
+    if (c === '>' || c === '<' || (c === '&' && s[i + 1] === '>')) { // > file, 2>&1, &> file
+      if (/^\d+$/.test(w)) { w = ''; has = false } endWord(); drop = true
+      while (i + 1 < s.length && /[<>&|]/.test(s[i + 1])) i++
+      continue
+    }
     if (c === '&' || c === '|' || c === ';' || c === '\n') { endCmd(); if ((c === '&' || c === '|') && s[i + 1] === c) i++; continue }
     if (/\s/.test(c)) { endWord(); continue }
     w += c; has = true
@@ -90,15 +95,17 @@ export function tracker(log, now = Date.now) {
   const shown = new Map()
   const done = (addr, outcome, by) => { const c = shown.get(addr); if (!c) return; shown.delete(addr); log(addr, { ev: 'answer', tool: c.tool, cls: c.cls, outcome, by, waitMs: now() - c.at }) }
   return {
+    /** A button's key is on its way: until it is known how that went, the prompt going away is not somebody else's answer. */
+    hold(addr, on) { const c = shown.get(addr); if (c) c.held = on },
     note(addr, d) {
-      if (!isPermission(d)) return
+      if (!isPermission(d) || (shown.get(addr) || {}).held) return
       const key = (d.context || '') + '\0' + d.question, c = shown.get(addr)
       if (c && c.key === key) return
       if (c) done(addr, 'resolved', 'terminal')
       shown.set(addr, { key, at: now(), ...dialogClass(d.context) })
     },
     answered(addr, o) { done(addr, answerKind(o && o.label), 'person') },
-    gone(addr) { done(addr, 'resolved', 'terminal') },
+    gone(addr) { if (!(shown.get(addr) || {}).held) done(addr, 'resolved', 'terminal') },
     open: () => shown.size,
   }
 }

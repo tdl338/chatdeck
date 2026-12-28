@@ -25,10 +25,15 @@ const short = (s, n = 70) => { s = String(s || '').replace(/\s+/g, ' ').trim(); 
 /** The oldest tool call in this log that has no result yet, or null. */
 export function openToolCall(text) {
   const open = new Map()
+  let reply = null
   for (const line of text.split('\n')) {
     if (!line) continue
     let e; try { e = JSON.parse(line) } catch { continue }
     const c = e.message && e.message.content
+    if (e.isSidechain) continue // a subagent's own steps: they come between a call and its result
+    // Every call of a reply has its result before the next reply or message: one still open then was cut off (the session was killed or stopped).
+    if (e.type === 'assistant' && e.message && e.message.id && e.message.id !== reply) { reply = e.message.id; open.clear() }
+    if (e.type === 'user' && !e.isMeta && (typeof c === 'string' || (Array.isArray(c) && !c.some((x) => x.type === 'tool_result')))) open.clear()
     if (!Array.isArray(c)) continue
     if (e.type === 'assistant') for (const x of c) if (x.type === 'tool_use') open.set(x.id, { tool: x.name, input: x.input || {}, since: e.timestamp })
     if (e.type === 'user') for (const x of c) if (x.type === 'tool_result') open.delete(x.tool_use_id)

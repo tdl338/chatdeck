@@ -5,6 +5,7 @@
 //     Off turns off Tier 1 and Tier 2 (no approvals at all); it does not turn off the gate's Tier 0 fixes (Q26: a bug fix, no opt-in).
 //   chatdeck-data/teams/<id>/auto-approvals.jsonl   one line per verdict, WITH the exact command (2 KB), local only, mode 0600, kept 30 days (Q28)
 //   chatdeck-data/approvals.jsonl                   ev 'auto': the class only, as for every other line there
+import { changeFile, withLock, writeWhole } from './safefile.mjs'
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, renameSync, openSync, readSync, closeSync, existsSync, chmodSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -31,7 +32,8 @@ export function switchState(home, team) {
 }
 /** Turn it on or off for one team (team) or for all (team null). by: who; a line goes into changed (the last 50). */
 export function setSwitch(home, { team = null, on, by = 'unknown', now = Date.now() }) {
-  const f = stateFile(home)
+  const f = stateFile(home); mkdirSync(dirname(f), { recursive: true })
+  return withLock(f + '.lock', () => {
   let j = { global: 'on', teams: {}, changed: [] }
   try { if (existsSync(f)) { const r = JSON.parse(readFileSync(f, 'utf8')); if (r && typeof r === 'object') j = { global: r.global === 'off' ? 'off' : 'on', teams: r.teams || {}, changed: r.changed || [] }; else throw new Error('not an object') } } catch (e) {
     // It counts as off for everyone. Written anew for one team, it would turn the others on.
@@ -40,9 +42,13 @@ export function setSwitch(home, { team = null, on, by = 'unknown', now = Date.no
   if (team) j.teams[team] = on ? 'on' : 'off'
   else { j.global = on ? 'on' : 'off'; if (on) for (const k of Object.keys(j.teams)) if (j.teams[k] === 'off') delete j.teams[k] } // all on: back on everywhere
   j.changed = [...j.changed, { t: new Date(now).toISOString(), by, what: (on ? 'on' : 'off') + ' ' + (team ? 'for ' + team : 'for all teams') }].slice(-50)
-  mkdirSync(dirname(f), { recursive: true }); writeFileSync(f + '.tmp', JSON.stringify(j, null, 2)); renameSync(f + '.tmp', f)
+  mkdirSync(dirname(f), { recursive: true }); writeWhole(f, JSON.stringify(j, null, 2))
   return j
+  })
 }
+
+/** A deleted team's own switch goes; what it was. */
+export const dropTeamSwitch = (home, team) => existsSync(stateFile(home)) ? changeFile(stateFile(home), {}, (j) => { const was = j.teams && j.teams[team]; if (!was) return null; delete j.teams[team]; return was }) : null
 
 /** Lines older than KEEP_DAYS go: checked on every append from the first line only (cheap), the file rewritten only when it has old lines. */
 export function trimLog(file, now = Date.now()) {
@@ -53,7 +59,7 @@ export function trimLog(file, now = Date.now()) {
   if (!m || !(Date.parse(m[1]) < cut)) return 0
   const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean)
   const keep = lines.filter((l) => { const x = /"t":"([^"]+)"/.exec(l); return x && Date.parse(x[1]) >= cut })
-  writeFileSync(file + '.tmp', keep.map((l) => l + '\n').join(''), { mode: 0o600 }); renameSync(file + '.tmp', file)
+  writeWhole(file, keep.map((l) => l + '\n').join(''))
   return lines.length - keep.length
 }
 /** One verdict into the team's log (with the exact input) and approvals.jsonl (the class only). */
@@ -61,11 +67,11 @@ export function logVerdict(home, { team, member, tool, ti, d, mode = 'on', via, 
   const t = new Date(now).toISOString()
   const f = logFile(home, team)
   try {
-    mkdirSync(dirname(f), { recursive: true })
-    trimLog(f, now)
+    if (!existsSync(dirname(f))) return // the team was deleted: its folder must not come back
+    withLock(f + '.lock', () => { trimLog(f, now)
     const fresh = !existsSync(f)
     appendFileSync(f, JSON.stringify({ t, member, tool, cls: tool === 'Bash' ? commandClass(ti && ti.command) : tool, input: inputText(tool, ti), tier: d.tier, rule: d.rule, reason: d.reason, mode, verdict: d.verdict === 'approve' ? 'approve' : 'person', via }) + '\n', { mode: 0o600 })
-    if (fresh) try { chmodSync(f, 0o600) } catch {}
+    if (fresh) try { chmodSync(f, 0o600) } catch {} })
   } catch {}
   try { appendFileSync(join(home, 'chatdeck-data', 'approvals.jsonl'), JSON.stringify({ t, ev: 'auto', team, member, tool, cls: tool === 'Bash' ? commandClass(ti && ti.command) : tool, verdict: d.verdict === 'approve' ? 'approve' : 'person', tier: d.tier, rule: d.rule }) + '\n') } catch {}
 }

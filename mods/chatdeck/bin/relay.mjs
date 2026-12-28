@@ -8,9 +8,9 @@ export const RELAY_EXPIRED_MS = 24 * 3600000   // and older than this they are h
 
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim()
 
-/** Relays still to settle: [{ entry, outcome: 'unchanged' | 'changed' | 'timed out' | 'expired', lead?: row }]. A relay that is still
- *  inside its window with no answer yet is left out. Rows already settled (kind 'relay', of = the relay's t) are skipped. */
-export function relayOutcomes(log, nowMs, { ms = RELAY_MS, lookback = RELAY_LOOKBACK_MS, leadName = 'lead' } = {}) {
+/** Relays still to settle: [{ entry, outcome: 'unchanged' | 'changed' | 'answered' | 'timed out' | 'expired', lead?: row }]. A relay that is still
+ *  inside its window with no answer yet is left out ('waiting', only with waiting: true). Rows already settled (kind 'relay', of = the relay's t) are skipped. */
+export function relayOutcomes(log, nowMs, { ms = RELAY_MS, lookback = RELAY_LOOKBACK_MS, leadName = 'lead', waiting = false } = {}) {
   const settled = new Set(log.filter((e) => e.kind === 'relay' && e.of).map((e) => e.of + '|' + e.from + '|' + e.to))
   const relays = log.filter((e) => e.kind === 'msg' && e.route && e.route.choice === 'lead' && e.from !== leadName && e.to !== leadName && nowMs - Date.parse(e.t) <= Math.max(lookback, RELAY_EXPIRED_MS))
   const used = new Set(), out = []
@@ -25,10 +25,22 @@ export function relayOutcomes(log, nowMs, { ms = RELAY_MS, lookback = RELAY_LOOK
     if (exact) { used.add(exact); out.push({ entry: e, outcome: 'unchanged', lead: exact }); continue }
     const loose = later.find((x) => (!x.forwarded || x.forwarded === e.from) && !relays.some((r) => r !== e && r.from === e.from && r.to === e.to && carries(x, r)))
     if (loose) { used.add(loose); out.push({ entry: e, outcome: 'changed', lead: loose }); continue }   // forwarded with other words, or answered by the lead itself
+    // The lead answered that very request to its sender instead: delivered now, it would go against that answer. Any other word from the lead to the sender may be about
+    // something else, so it doesn't count: a question nobody gets is worse than one asked twice.
+    const back = nowMs - at >= ms && e.request && log.find((x) => x.kind === 'msg' && x.from === leadName && x.to === e.from && Date.parse(x.t) >= at && !x.forwarded && x.re === e.request && !used.has(x))
+    if (back) { used.add(back); out.push({ entry: e, outcome: 'answered', lead: back }); continue }
     if (nowMs - at > lookback) out.push({ entry: e, outcome: 'expired' })
     else if (nowMs - at >= ms) out.push({ entry: e, outcome: 'timed out' })
+    else if (waiting) out.push({ entry: e, outcome: 'waiting' })
   }
   return out
+}
+/** Since when the member asked has had each request that went through the lead: a Map of request id to ms, or to null while it still waits with the lead. */
+export function relayedRequests(log, nowMs) {
+  const m = new Map(), at = new Map(log.filter((e) => e.kind === 'relay' && e.request).map((e) => [e.request, Date.parse(e.t)]))
+  for (const [r, t] of at) m.set(r, t)
+  for (const x of relayOutcomes(log, nowMs, { waiting: true })) if (x.entry.request) m.set(x.entry.request, x.lead && x.outcome !== 'answered' ? Date.parse(x.lead.t) : null)
+  return m
 }
 
 /** The envelope the watchdog delivers for a timed-out relay. */

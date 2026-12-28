@@ -6,7 +6,7 @@
 // words, the reason (the assistant's words before the call), and the commit, PR and release where known.
 // A line is found by its fingerprint first (so it still points at the right change after lines moved above it), then by
 // where the change was. Lines with no record fall back to git blame, and the answer says so.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { resolve, isAbsolute, dirname, basename } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { HOME, boardOf, readArchive } from './teamkit.mjs'
@@ -23,11 +23,14 @@ function readDb() {
 }
 
 /** "chat.js:5-9", "chat.js#Chat.render" or "chat.js" -> { file, from, to, symbol } */
-export function parseTarget(spec) {
-  const m = /^(.*?)(?:#(.+)|:(\d+)(?:-(\d+))?)$/.exec(spec)
-  if (!m) return { file: spec }
-  if (m[2]) return { file: m[1], symbol: m[2] }
-  return { file: m[1], from: +m[3], to: m[4] ? +m[4] : +m[3] }
+export function parseTarget(spec, isFile = () => false) {
+  if (isFile(spec)) return { file: spec } // a "#" can be part of the name
+  for (let i = spec.indexOf('#'); i > 0; i = spec.indexOf('#', i + 1)) if (isFile(spec.slice(0, i)) && spec.length > i + 1) return { file: spec.slice(0, i), symbol: spec.slice(i + 1) } // a heading may hold a slash
+  const lines = /^(.*?):(\d+)(?:-(\d+))?$/.exec(spec), m = lines && isFile(lines[1]) ? null : /^(.*?)#([^\\/]+)$/.exec(spec) // no symbol has a slash: in src/C#/Foo.cs the # is the folder's
+  if (m) return { file: m[1], symbol: m[2] }
+  if (!lines) return { file: spec }
+  const a = +lines[2], b = lines[3] ? +lines[3] : a
+  return { file: lines[1], from: Math.min(a, b), to: Math.max(a, b) }
 }
 
 const SELECT = `SELECT h.id AS hunk, h.file, h.old_start, h.old_lines, h.new_start, h.new_lines, h.old_text, h.new_text,
@@ -100,8 +103,14 @@ function blame(abs, root, from, to) {
 /** The changes behind a file, a line range or a symbol. */
 export function whyFile(spec, cwd = process.cwd(), limit = 20) {
   const db = readDb()
-  const t = parseTarget(spec)
+  const t = parseTarget(spec, (f) => { try { return statSync(resolve(cwd, f)).isFile() } catch { return false } })
   const { key, abs, root } = keyOf(t.file, cwd)
+  const res = whyIn(db, t, spec, key, abs, root, limit)
+  // A name that is nowhere: neither on disk nor in the history. Not the same as a file nobody has changed.
+  if (!res.changes.length && !res.blame.length && !existsSync(abs)) { res.missing = true; res.note = 'No ' + (/[\\/.]/.test(t.file) ? '' : 'member or ') + 'file named ' + t.file + ' here' + (db ? ', and none in the code history.' : '.') }
+  return res
+}
+function whyIn(db, t, spec, key, abs, root, limit) {
   const res = { kind: t.symbol ? 'symbol' : t.from ? 'lines' : 'file', target: spec, file: key, changes: [], blame: [], note: null }
   if (db && t.symbol) {
     const base = basename(key), p = base + ' › ' + t.symbol
@@ -233,6 +242,7 @@ export function runWhy(argv, { cwd = process.cwd(), team = null } = {}) {
   if (by.length) res = whyBy(by[0][0], by[0][1], { team: by[0][0] === 'session' ? null : team, ...(limit ? { limit } : {}) })
   else if (a.length === 1) res = whyFile(a[0], cwd, limit)
   else return { code: 1, text: 'team why needs a file or one of --task, --session, --request\n' + USAGE, data: null }
+  if (res.missing && !json) return { code: 1, text: res.note + '\n', data: res }
   return { code: 0, text: json ? JSON.stringify(res, null, 1) + '\n' : format(res), data: res }
 }
 export const USAGE = 'Usage: team why <file>[:line[-line]] | <file>#<Symbol.path> | --task T<n> | --session <id> | --request <id>   [--json] [--limit n]\n'

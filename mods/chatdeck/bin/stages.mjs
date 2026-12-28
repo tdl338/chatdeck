@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { HOME, boardOf, changeTask, readJson, writeJson, now } from './teamkit.mjs'
 import { baseOf } from './handoff.mjs'
+import { addedLines } from './release.mjs'
 
 const git = (cwd, args) => { const r = spawnSync('git', ['-C', cwd, '-c', 'core.quotePath=false', ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }); return { code: r.status ?? 1, out: (r.stdout || '').trim() } }
 export const STAGES = ['done', 'installed', 'released']
@@ -23,9 +24,12 @@ export function gitPosition(cwd, task) {
 }
 /** Is every commit of the task reachable from `ref` in `repo`? A task with no commits cannot be placed. */
 export function inRef(repo, task, ref) {
-  const cs = task.commits && task.commits.length ? task.commits : task.done && task.done.commit ? [task.done.commit] : []
+  const said = task.done && task.done.commit ? [...(task.done.others || []), task.done.commit] : [], own = task.commits || []
+  const cs = said.length > 1 ? [...new Set([...own, ...said])] : own.length ? own : said // the task's own list holds only the repository its owner works in
   if (!cs.length) return false
-  return cs.every((c) => git(repo, ['merge-base', '--is-ancestor', c, ref]).code === 0)
+  // Reported with commits of two repositories: each repository answers for its own.
+  const here = task.done && task.done.others ? cs.filter((c) => git(repo, ['cat-file', '-e', c + '^{commit}']).code === 0) : cs
+  return here.length > 0 && here.every((c) => git(repo, ['merge-base', '--is-ancestor', c, ref]).code === 0)
 }
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 /**
@@ -36,19 +40,21 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
  */
 export function netStands(repo, task, ref) {
   // The commit the task was reported done with (its `commits` list is everything since the branch's base, often 60 commits of other work).
-  const cs = task.done && task.done.commit ? [task.done.commit] : task.commits && task.commits.length ? [task.commits[task.commits.length - 1]] : []
+  const several = task.done && task.done.others && task.done.others.length ? [...task.done.others, task.done.commit].filter((c) => git(repo, ['cat-file', '-e', c + '^{commit}']).code === 0) : []
+  const cs = several.length ? several.slice(-1) : task.done && task.done.commit ? [task.done.commit] : task.commits && task.commits.length ? [task.commits[task.commits.length - 1]] : []
   if (!cs.length || git(repo, ['cat-file', '-e', cs[0] + '^{commit}']).code !== 0) return { stands: true, kept: 0, total: 0 }
   // The done commit alone can be a one-line fixup of a larger task (T186: 0 of 1 lines): start at the task's earliest checkpoint commit still in the repo.
   const early = (task.progress || []).map((p) => p.commit).filter((c) => c && git(repo, ['cat-file', '-e', c + '^{commit}']).code === 0 && git(repo, ['merge-base', '--is-ancestor', c, cs[0]]).code === 0)
   const first = early.length ? early[0] : cs[0], last = cs[cs.length - 1]
   const from = git(repo, ['rev-parse', '--verify', '--quiet', first + '^']).code === 0 ? first + '^' : EMPTY_TREE
-  const d = git(repo, ['diff', '--unified=0', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', from, last])
-  if (d.code !== 0) return { stands: true, kept: 0, total: 0 }
+  // Reported with several commits: what each of them added, never what somebody else committed in between, and without what a later one of them took away again.
   const added = new Map()   // file -> added lines
-  let file = null
-  for (const line of d.out.split('\n')) {
-    if (line.startsWith('+++ ')) { file = line === '+++ /dev/null' ? null : line.replace(/^\+\+\+ b\//, '').replace(/\t$/, ''); if (file && !added.has(file)) added.set(file, []); continue }
-    if (file && line.startsWith('+') && !line.startsWith('+++')) { const l = line.slice(1).trim(); if (l.length >= 8) added.get(file).push(l) }
+  const linesOf = (p, q) => { const d = git(repo, ['diff', '--unified=0', '--no-color', '--no-ext-diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', p, q]); return d.code === 0 ? addedLines(d.out).map(({ path, text }) => [path, text.trim()]).filter(([path, l]) => path && l.length >= 8) : null }
+  for (const [p, q] of several.length > 1 ? several.map((c) => [git(repo, ['rev-parse', '--verify', '--quiet', c + '^']).code === 0 ? c + '^' : EMPTY_TREE, c]) : [[from, last]]) {
+    const plus = linesOf(p, q), minus = several.length > 1 && added.size ? linesOf(q, p) : []; if (!plus || !minus) return { stands: true, kept: 0, total: 0 }
+    const gone = new Map(); for (const [f, l] of minus) if (added.has(f)) { if (!gone.has(f)) gone.set(f, new Set()); gone.get(f).add(l) }
+    for (const [f, ls] of gone) added.set(f, added.get(f).filter((l) => !ls.has(l)))
+    for (const [f, l] of plus) { if (added.has(f)) added.get(f).push(l); else added.set(f, [l]) }
   }
   let kept = 0, total = 0, moved = null
   // A file renamed since then: its lines are under its new name.

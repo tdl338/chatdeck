@@ -3,7 +3,7 @@
 // without switching. Other notifications look like Herdr's own: click to go there.
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { props, closeOverlay, run, theme, agents, hc, checking, setShared, exec, appHome, layout } from "herdr";
+import { props, closeOverlay, run, theme, agents, terminals, hc, checking, setShared, exec, appHome, layout } from "herdr";
 import { rawDialog, looksLikeDialog, parseDialog, optionNow } from "./dialog.mjs"; // a copy of chatdeck/bin/dialog.mjs (a mod cannot import from another): what the terminal shows, when the prompt below can't be read
 
 const findNode = (n, id) => { if (n?.id === id) return n; for (const c of n?.children ?? []) { const f = findNode(c, id); if (f) return f; } return null; };
@@ -37,14 +37,17 @@ export default class ChatdeckToast extends View {
   close() { closeOverlay(this.p.overlay); }
   async screenNow() { try { return (await hc(["read", this.addr, "--lines", "0"])).stdout || ""; } catch { return ""; } }
   answer(picked, cx) {
-    if (this.busy) return; this.busy = true;
+    if (this.busy) return; this.busy = true; this.err = null;
     cx.spawn(async (cx) => {
       // The toast may have been up for a while: the answer is for the question it shows, not for one that came after it.
-      const o = optionNow(this.dialog, picked, await this.screenNow()); this.busy = false;
-      if (!o) { this.done = "Not answered: the agent asks something else now. Open the chat."; cx.notify(); return; }
+      const o = optionNow(this.dialog, picked, await this.screenNow());
+      if (!o) { this.busy = false; this.done = "Not answered: the agent asks something else now. Open the chat."; cx.notify(); return; }
       const n = Math.abs(o.steps || 0), k = (o.steps || 0) < 0 ? "up" : "down";
-      if (o.key) await hc(["keys", this.addr, o.key]); else { if (n) await hc(["keys", this.addr, ...Array(n).fill(k)]); await hc(["keys", this.addr, "enter"]); }
-      this.done = o.label; cx.notify();
+      const press = async (...x) => { try { return (await hc(["keys", this.addr, ...x]))?.code === 0; } catch { return false; } };
+      const ok = o.key ? await press(o.key) : (!n || (await press(...Array(n).fill(k)))) && (await press("enter"));
+      this.busy = false;
+      if (ok) this.done = o.label; else this.err = "Not answered: the terminal didn't take the key. Try again, or open the chat."; // the buttons stay
+      cx.notify();
     });
   }
   sendReply(cx) {
@@ -70,7 +73,8 @@ export default class ChatdeckToast extends View {
     // Going to an agent also leaves Coordination (focusing the agent that was already current changes nothing there otherwise).
     const go = () => {
       if (p.action?.name) run(p.action.name, p.action.args ?? {});
-      if (this.addr && agents().some((a) => a.address === this.addr)) { setShared("chatdeck.cur", this.addr); setShared("chatdeck.mode", "convo"); if (["hub", "dash"].includes(findNode(layout(), "right")?.active)) run("layout.select", { stack: "right", child: "work" }); run("layout.select", { stack: "main", child: "convo" }); }
+      if (this.addr && (agents().some((a) => a.address === this.addr) || (terminals() ?? []).some((x) => x.address === this.addr && x.state === "live" && x.labels?.team))) { // a team member has no tab, so it is among the terminals only
+        setShared("chatdeck.cur", this.addr); setShared("chatdeck.mode", "convo"); if (["hub", "dash"].includes(findNode(layout(), "right")?.active)) run("layout.select", { stack: "right", child: "work" }); run("layout.select", { stack: "main", child: "convo" }); }
       this.close();
     };
     const head = h_flex().gap(10).items_center()

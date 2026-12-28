@@ -6,12 +6,12 @@
 // says "Set model to …", a team member's chatdeck.model label is updated, so Coordination shows the new
 // model and "team resume" starts it with that model. Claude Code also saves the choice as the default for new
 // sessions; the popup switches only this conversation, so the default is put back as it was.
-import { hcSpawn } from './hcguard.mjs'
+import { hcSpawn, terminalNow } from './hcguard.mjs'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
-import { hc, hcJson, labelsOf, writeWhole, SESSIONS } from './teamkit.mjs'
+import { hc, labelsOf, writeWhole, SESSIONS } from './teamkit.mjs'
 
 const [addr, alias] = process.argv.slice(2)
 const MODELS = ['haiku', 'sonnet', 'opus', 'fable']
@@ -19,8 +19,7 @@ if (!addr || !MODELS.includes(alias)) { console.error('usage: setmodel.mjs <term
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 const SETTINGS = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json')
-const readSettings = () => { try { return JSON.parse(readFileSync(SETTINGS, 'utf8')) } catch { return null } }
-const term = () => { const g = hcJson(['get', addr]); return g && (g.terminal || g) }
+const readSettings = () => { try { return JSON.parse(readFileSync(SETTINGS, 'utf8')) } catch (e) { return e.code === 'ENOENT' ? {} : null } } // no file yet: no default either
 // The screen and some history: "Set model to …" may scroll off the screen if the agent keeps working.
 const read = () => hc(['read', addr, '--lines', '200']).stdout
 const switched = (s) => (s.match(/Set model to /g) || []).length
@@ -30,14 +29,16 @@ const bridgeModel = (since) => { try { const j = JSON.parse(readFileSync(join(SE
 
 const before = readSettings()
 const hadModel = before && Object.prototype.hasOwnProperty.call(before, 'model')
-const doneBefore = switched(read())
+// Without knowing how many switches the screen shows already, an old one would be taken for this one: then only the bridge counts.
+const count = () => { for (let i = 0; i < 5; i++) { if (i) sleep(500); const r = hc(['read', addr, '--lines', '200']); if (r.code === 0) return switched(r.stdout) } return Infinity }
+const doneBefore = count()
 const sentAt = Date.now()
 
 // Claude Code saves the choice as the default for new sessions; put the default back however this ends (switched,
-// gave up, or the terminal went away): only the model key, and only if it changed.
+// gave up, or the terminal went away): only the model key, and only if it holds what this switch wrote. A default the person set meanwhile stays.
 function restoreDefault() {
   const after = readSettings()
-  if (!before || !after || after.model === before.model) return
+  if (!before || !after || after.model === before.model || (after.model && !String(after.model).includes(alias))) return
   if (hadModel) after.model = before.model
   else delete after.model
   writeWhole(SETTINGS, JSON.stringify(after, null, 2) + '\n') // keeps its permissions, and a link to it stays a link
@@ -50,9 +51,12 @@ const sent = hcSpawn(['send', addr, '/model ' + alias], { env })
 if (sent.status !== 0) { console.error('could not send /model: ' + String(sent.stderr || sent.stdout).trim()); process.exit(1) }
 
 // A busy agent can take a long turn before it reads /model; give up after 30 minutes.
-let ok = false
+let ok = false, silent = 0
 for (const end = Date.now() + 30 * 60000; Date.now() < end; sleep(1000)) {
-  const t = term()
+  // No answer says nothing about the terminal, and /model is still waiting there: only a minute of it ends this.
+  const t = terminalNow(addr)
+  if (t === undefined) { if (++silent >= 60) break; continue }
+  silent = 0
   if (!t || t.state !== 'live') break
   if (bridgeModel(sentAt).includes(alias)) { ok = true; break }
   // A count that only grew: an older line scrolling out while the new one appears doesn't make it fall short for good,
@@ -73,7 +77,7 @@ sleep(1500)
 restoreDefault()
 if (!ok) { console.error('the switch to ' + alias + ' did not finish'); process.exit(1) }
 
-const t = term()
+const t = terminalNow(addr)
 if (labelsOf(t).team) hc(['label', addr, 'chatdeck.model=' + alias, 'chatdeck.picked=you'])
 
 console.log('switched ' + addr + ' to ' + alias)

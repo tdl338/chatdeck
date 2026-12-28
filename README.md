@@ -110,7 +110,7 @@ limited (up to 3 sessions a day, one working at a time, cool-down after a failur
 
 Chatdeck has a version, and each version is a tagged release on GitHub. Once a day it checks for a newer release; when there is one, **Update to x.y.z** appears at the bottom of the sidebar. Click it to see what changed, then choose **Update now**, **Later** or **Skip this version**. Nothing is installed without your click.
 
-- **Update now** runs that release's `install.ps1 -Update`. It replaces Chatdeck's own files and keeps the old ones in `chatdeck-data/backups`. Your teams, history, settings, layout and keys stay as they are.
+- **Update now** runs that release's own installer (`installfiles.mjs`, on every system). It replaces Chatdeck's own files and keeps the old ones in `chatdeck-data/backups`. Your teams, history, settings, layout and keys stay as they are.
 - From a terminal: `node ~/.config/herdr-app/mods/chatdeck/bin/update.mjs check --force`, then `... apply`.
 - **Don't check for updates** in the same box turns the check off; `update.mjs on` turns it back on. The check is one request to GitHub's public API and sends nothing about you or your work.
 

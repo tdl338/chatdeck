@@ -66,6 +66,7 @@ await t('without a task only the team\'s own commands pass, wherever in the line
 })
 await t('switching a shared folder\'s branch is refused in every form; the member\'s own is not', async () => {
   board(true); const no = async (c) => /would switch the branch/.test((await gate(c)).text)
+  for (const c of ['git checkout other < /dev/null', 'git checkout other <<< x', 'git checkout --conflict merge other', 'git checkout other --']) assert.ok(await no(c), c); for (const c of ['git checkout -- f < /dev/null', 'git checkout HEAD -- f']) assert.ok(!(await no(c)), c)
   for (const c of ['git switch other', 'ls\ngit switch other', 'true | git switch other', 'env A=1 git checkout other', 'x=$(git switch other)', '/usr/bin/git switch other', 'git --no-pager switch other']) assert.ok(await no(c), c)
   for (const c of ['cd ' + join(tmp, 'wt') + '\ngit switch other', 'git -C ' + join(tmp, 'wt') + ' switch other', 'git checkout -- f', 'echo "git switch other"', 'git log --grep "checkout x"']) assert.ok(!(await no(c)), c)
 })

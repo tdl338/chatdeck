@@ -54,11 +54,12 @@ export function markTrusted(file, dir, hooks = {}) {
     const p = j.projects[dir] && typeof j.projects[dir] === 'object' ? j.projects[dir] : (j.projects[dir] = {})
     if (p.hasTrustDialogAccepted === true) return 'already'
     p.hasTrustDialogAccepted = true
-    const tmp = file + '.chatdeck.tmp'; let mode = 0o600; try { mode = statSync(file).mode & 0o777 } catch {}
+    let to = file; try { to = realpathSync(file) } catch {} // through a link, never over it
+    const tmp = to + '.' + process.pid + '.chatdeck.tmp'; let mode = 0o600; try { mode = statSync(file).mode & 0o777 } catch {}
     writeFileSync(tmp, JSON.stringify(j, null, 2), { mode }); try { chmodSync(tmp, mode) } catch {}
     if (hooks.beforeRename) hooks.beforeRename(attempt)
     let now; try { now = readFileSync(file, 'utf8') } catch { return 'no ' + file }
-    if (now === raw) { renameSync(tmp, file); return 'set' }
+    if (now === raw) { renameSync(tmp, to); return 'set' }
     try { unlinkSync(tmp) } catch {}   // someone else wrote meanwhile: merge again on their version
   }
   return 'the file kept changing; not trusted this time'

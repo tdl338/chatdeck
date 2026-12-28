@@ -17,6 +17,16 @@ export function hcRefusal(env = process.env) {
   if (env.FAKE_HERDR_STATE || env.CHATDECK_FAKE_HC) return ''
   return 'refused: HERDR_APP_HOME (' + app + ') is not the real Chatdeck folder and no fake hc is in use (FAKE_HERDR_STATE not set), so the call would reach the real Herdr. Tests: use scripts/lib-fakeherdr.mjs.'
 }
+/**
+ * A terminal as Herdr knows it now: its row (state, status, labels), null when it is gone, undefined when Herdr gave no answer. No answer says nothing
+ * about the terminal: whoever would end, remove or give away something because it is gone waits for null.
+ */
+export function terminalNow(address) {
+  const ask = (a) => { const r = hcSpawn([...a, '--json'], { timeout: 30000, killSignal: 'SIGKILL' }); if (r.status !== 0) return null; try { return JSON.parse(r.stdout) } catch { return null } }
+  const g = ask(['get', address]), row = g && (g.terminal || g); if (row && row.state) return row
+  const ls = ask(['ls']); if (!ls || !Array.isArray(ls.terminals)) return undefined
+  return ls.terminals.find((t) => t.address === address) || null
+}
 export function hcSpawn(args, opts = {}) {
   const why = hcRefusal(opts.env || process.env)
   if (why) { try { if (process.env.NOHC_TRIPWIRE) appendFileSync(process.env.NOHC_TRIPWIRE, 'refused ' + args.join(' ') + '\n') } catch {} }

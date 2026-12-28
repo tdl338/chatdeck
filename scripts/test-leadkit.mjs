@@ -34,7 +34,7 @@ await t('team tools lead refuses a kit without artifacts and allows adding more'
   assert.equal(JSON.parse(readFileSync(kitsFile, 'utf8')).lead, 'lean+artifacts', 'unchanged')
 })
 await t('a kit changed while its member works is queued; the watchdog reloads it once idle, not while working', () => {
-  const addr = w.addMember('kq', {})
+  const addr = w.addMember('kq', { session: 'kq-1' }); writeFileSync(join(w.dir, 'log.jsonl'), JSON.stringify({ t: new Date().toISOString(), kind: 'start', from: 'lead', to: 'kq', address: addr, role: 'implementer', model: 'haiku', effort: 'low' }) + '\n', { flag: 'a' })
   const set = (status) => { const s = w.state(); s.terminals.find((x) => x.address === addr).status = status; w.writeState(s) }
   const qf = join(w.dir, 'kit-reload.json')
   set('working')

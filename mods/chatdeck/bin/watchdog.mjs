@@ -15,27 +15,30 @@
 // team has had no live member for 10 minutes. It runs under a small supervisor: when Chatdeck's code changes on disk
 // it exits and the supervisor starts it again on the new code, so an update reaches it without a restart by hand.
 //   node watchdog.mjs --team <id> [--once]
-import { hcSpawn } from './hcguard.mjs'
+import { hcSpawn, terminalNow } from './hcguard.mjs'
 import { readFileSync, openSync, readSync, fstatSync, closeSync, existsSync, readdirSync } from 'node:fs'
 import { spawn, spawnSync as spawnSyncRaw } from 'node:child_process'
 // Every blocking call has a time limit: a hung hc or team command must not freeze the loop (a frozen watchdog stops beating
 // and looks alive; T148). Past the limit the call is killed and counts as failed (status null).
 const spawnSync = (cmd, args, o = {}) => spawnSyncRaw(cmd, args, { timeout: cmd === 'node' ? 60000 : 30000, killSignal: 'SIGKILL', ...o })
 import { join, dirname } from 'node:path'
-import { snapshot as wipSnapshot } from './wip.mjs'
+import { snapshot as wipSnapshot, lostNote } from './wip.mjs'
 import { loadConfig as healConfig } from './heal.mjs'
-import { settingOf, resumable, leftToday, spend as spendResume } from './autoresume.mjs'
-import { judge, candidateLine, keepsOf, CLOSE, idleCloseOf, closedLine, foldClosed } from './closing.mjs'
+import { settingOf, resumable, leftToday, spend as spendResume, refund as refundResume, dayOf } from './autoresume.mjs'
+import { judge, candidateLine, keepsOf, sweepKeeps, CLOSE, idleCloseOf, closedLine, foldClosed } from './closing.mjs'
 import { readInstalled } from './stages.mjs'
 import { parentOf } from './subtasks.mjs'
 import { CTX, compactWhy, budgetNote, budgetFor } from './compactrules.mjs'
 import { fileURLToPath } from 'node:url'
 import { blockTracker } from './approvals.mjs'
 import { appendFileSync, mkdirSync } from 'node:fs'
-import { noteCause, readCauses, readWakes, causeFor, CAUSE_WINDOW_MS, turnTokens, progressOf, wakeRecord, appendWake } from './wakes.mjs'
-import { sweepSelftestLeaks, answerGroups, answerBatchText, isLocked, unlockedUntold, changeTask, answersDue, teamInfo } from './teamkit.mjs'
-import { relayOutcomes, relayEnvelope, RELAY_MS, RELAY_LOOKBACK_MS } from './relay.mjs'
+import { noteCause, readCauses, readWakes, causeFor, CAUSE_WINDOW_MS, turnTokens, progressOf, wakeRecord, appendWake, trimWakes } from './wakes.mjs'
+import { trimOld } from './logarchive.mjs'
+import { sweepSelftestLeaks, answerGroups, answerBatchText, askerOf, closeRequest, boardToChange, HC_TIMEOUT_MS, isLocked, unlockedUntold, changeTask, answersDue, teamInfo } from './teamkit.mjs'
+import { relayOutcomes, relayedRequests, relayEnvelope, RELAY_MS, RELAY_LOOKBACK_MS } from './relay.mjs'
 import { watchdogCode, idleNudgeLogText, doneIdsOf, byRank, heldReportsOf, takeHeldReports, addHeldReport, REPORT_HOLD_MS, requestsOf, HOME, SESSIONS, hc, hcJson, labelsOf, readJson, writeJson, teamFile, changeTeamFile, appendLog, readLog, usage, holdsOf, updateHold, fyisOf, takeFyis, addFyi, fyiBlock, boardOf, boardSig, idleNudgeDue, questionsOf, checkpointDue, carryOnText, retryStep, RETRY_MAX, interruptedTasks, markInterrupted, clearInterrupted, lastCheckpoint, workdirOf, workFolderOf, sweepQuestions, archiveLog, untoldDefaults, updateQuestion, now, BEAT_STALE_MS, beatAge, pendingWork, pendingExtras, pendingAnswers } from './teamkit.mjs'
+import { isLimit, RATE, NOT_LIMIT } from './usagelimit.mjs'
+import { byTeamStop } from '../lib/resumable.js'
 
 const argv = process.argv.slice(2)
 // --all: one watchdog for every team (Chatdeck starts this one); --team <id>: just that team (one look with --once,
@@ -49,12 +52,12 @@ const ONCE = argv.includes('--once')
 const DRY = argv.includes('--dry')
 // Slash commands go out as from no terminal: from inside one (the watchdog runs in an hc terminal) hc may wrap
 // the text in an <hc from=…> tag, and Claude Code would take it as a chat message instead of a command.
-const sendCommand = (address, text) => { if (DRY) { process.stdout.write('[dry] hc send ' + address + ' "' + text.slice(0, 140) + '"\n'); return { code: 0 } } const env = { ...process.env }; delete env.HC_TERMINAL_ID; const r = hcSpawn(['send', address, text], { env }); return { code: r.status ?? 1, stdout: r.stdout || '', stderr: r.stderr || '' } }
+const sendCommand = (address, text) => { if (DRY) { process.stdout.write('[dry] hc send ' + address + ' "' + text.slice(0, 140) + '"\n'); return { code: 0 } } const env = { ...process.env }; delete env.HC_TERMINAL_ID; const r = hcSpawn(['send', address, text], { env, timeout: HC_TIMEOUT_MS, killSignal: 'SIGKILL' }); return { code: r.status ?? 1, stdout: r.stdout || '', stderr: r.stderr || '' } }
 const send = (args) => DRY ? (process.stdout.write('[dry] hc send ' + args.slice(0, -1).join(' ') + ' "' + String(args.at(-1)).slice(0, 140) + '"\n'), { code: 0 }) : hc(['send', ...args])
 const MIN = 60000
 let blockTeam = ''
 const blocks = blockTracker((e) => { try { mkdirSync(join(HOME, 'chatdeck-data'), { recursive: true }); appendFileSync(join(HOME, 'chatdeck-data', 'approvals.jsonl'), JSON.stringify({ t: new Date().toISOString(), team: blockTeam, ...e }) + '\n') } catch {} })
-const T = { idle: 5 * MIN, blocked: 3 * MIN, noReportTurn: 2 * MIN, compactIdle: 3 * MIN, compactEvery: 30 * MIN, gone: 10 * MIN, review: 10 * MIN, autoAccept: 30 * MIN, stall: 10 * MIN, noStatus: 3 * MIN, retry: 2 * MIN }
+const T = { idle: 5 * MIN, blocked: 3 * MIN, noReportTurn: 2 * MIN, compactIdle: 3 * MIN, compactEvery: 30 * MIN, gone: 10 * MIN, review: 10 * MIN, autoAccept: 30 * MIN, stall: 10 * MIN, noStatus: 3 * MIN, retry: 2 * MIN, resuming: 75000, silent: 60 * MIN, owed: 24 * 60 * MIN }
 // The supervised watchdog (--child) exits with RESTART when its code changed; the supervisor starts it again.
 const CHILD = argv.includes('--child'), RESTART = 75
 const CODE = watchdogCode().stamp, PARENT = process.ppid
@@ -62,6 +65,21 @@ const CODE = watchdogCode().stamp, PARENT = process.ppid
 const TEAM = join(HOME, 'mods', 'chatdeck', 'bin', 'team.mjs')
 
 const say = (to, text) => { if (!DRY) appendLog(id, { kind: 'watch', from: 'watchdog', to, text }); process.stdout.write((DRY ? '[dry] ' : '') + new Date().toLocaleTimeString() + '  ' + to + ': ' + text + '\n') }
+// Nothing is saved for a team that was deleted during the look: that would bring its folder back.
+const save = (S) => { if (DRY) return; try { writeJson(stateFile, S) } catch (e) { if (existsSync(teamFile(id, ''))) throw e } }
+/** What a team command answered on stdout, or {}. Its exit code alone doesn't say whom it left out. */
+const answerOf = (r) => { try { return JSON.parse(r.stdout) || {} } catch { return {} } }
+const firstLine = (r) => (String(r.stderr || '').trim() || String(r.stdout || '').trim() || (r.status === null ? 'no answer in time' : 'no reason given')).split('\n')[0].slice(0, 200)
+/** Did this team resume or team reload bring the member back? { back, why }: why it was left out. */
+function cameBack(r, name) {
+  const a = answerOf(r), inner = a.resumed && !Array.isArray(a.resumed) ? a.resumed : {}, list = Array.isArray(a.resumed) ? a.resumed : inner.resumed
+  const left = [...(a.skipped || []), ...(inner.skipped || [])].find((x) => x && x.name === name)
+  if (left && /^already running/.test(left.why || '')) return { back: true, why: '' } // another command was faster
+  const back = !left && (list ? list.some((x) => (x && x.name || x) === name) : a.resumed === undefined && (a.reloaded || []).includes(name))
+  return { back, why: back ? '' : String((left && left.why) || inner.error || (r.status === 0 ? 'it was not resumed' : firstLine(r))).slice(0, 200) }
+}
+/** '' when a snapshot holds all of a member's work, else what isn't saved. */
+const unsaved = (s) => lostNote(s) || (s && /^no (commit yet|folder)/.test(s.skipped || '') ? 'no snapshot could be made (' + s.skipped + ')' : '')
 let stateFile = id ? teamFile(id, 'watch-state.json') : null
 const setTeam = (t) => { id = t; stateFile = teamFile(t, 'watch-state.json') }
 // The shared watchdog's own state: its code and heartbeat (team.mjs replaces one on older code) and its pid.
@@ -99,7 +117,6 @@ function screenEnd(address) {
 }
 const bridgeOf = (address) => readJson(join(SESSIONS, address + '.json'), null)
 // Claude Code's own messages for a usage limit, and what looks like one: a usage-policy refusal, or a conversation too long for the model.
-const LIMIT = /\b(?:hit|reached|exceeded?)\b[^.]{0,60}\blimit\b|\blimit (?:reached|exceeded)|\b(?:usage|5-hour|weekly|session) limit\b|\blimit will reset\b|\bout of (?:extra )?usage\b|\b429\b|rate.?limit/i, NOT_LIMIT = /usage policy|context (?:limit|window)|max_tokens|prompt is too long/i
 // The newest assistant record of a member's transcript: { error, limit, at, key, text } or null. An API error that is not a usage limit
 // (overloaded, 5xx, a dropped connection) ends the turn the same way, and the member sits idle until told to carry on (B5).
 function lastAssistant(address) {
@@ -111,7 +128,7 @@ function lastAssistant(address) {
     const text = JSON.stringify((e.message && e.message.content) || '')
     // "No response requested." is written the same way, but nothing went wrong: there was nothing to answer.
     const error = Boolean(e.isApiErrorMessage || (e.message && e.message.model === '<synthetic>' && !/No response requested/i.test(text)))
-    return { error, limit: error && LIMIT.test(text) && !NOT_LIMIT.test(text), at: e.timestamp ? Date.parse(e.timestamp) : 0, key: e.uuid || e.timestamp || String(i), id: e.uuid || e.timestamp || null, text: text.slice(0, 160) }
+    return { error, limit: error && isLimit(text), rate: error && RATE.test(text) && !NOT_LIMIT.test(text) && !isLimit(text), at: e.timestamp ? Date.parse(e.timestamp) : 0, key: e.uuid || e.timestamp || String(i), id: e.uuid || e.timestamp || null, text: text.slice(0, 160) }
   }
   return null
 }
@@ -120,42 +137,75 @@ function contextTokens(address) {
   return u ? (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) : 0
 }
 
+let silentSince = null // since when Herdr has not answered
+const mute = new Map() // terminals it doesn't answer about
+// The program a terminal runs, from its argv: members are started through env (env -u NAME claude ...).
+function programOf(argv) {
+  let i = 0; if (/(^|[\\/])env(\.exe)?$/i.test(String(argv[0] || ''))) for (i = 1; i < argv.length && (argv[i].startsWith('-') || /^[A-Za-z_]\w*=/.test(argv[i])); i++) if (/^(-u|--unset|-C|--chdir)$/.test(argv[i])) i++
+  return String(argv[i] || '')
+}
+/** The team's live members, or null when Herdr gave no answer about one: a member left out for that would be taken for gone, and things are decided on it that nothing puts right. */
 function roster() {
-  const ls = lsCache || hcJson(['ls']) || { terminals: [] }
+  const ls = lsCache || hcJson(['ls'])
+  if (!ls || !Array.isArray(ls.terminals)) { silentSince ||= Date.now(); return null }
   const out = []
   for (const t of ls.terminals || []) {
     if (t.state !== 'live' || !t.name || !t.name.startsWith(id.slice(0, 20))) continue
-    const g = hcJson(['get', t.address]); const x = g && (g.terminal || g); const L = labelsOf(x)
+    const g = hcJson(['get', t.address]); let x = g && (g.terminal || g)
+    if (!x) {
+      x = terminalNow(t.address); if (x === null || (x && x.state !== 'live')) continue // it ended since the list was made
+      if (!x || !x.labels) {
+        silentSince ||= Date.now()
+        const k = id + ' ' + t.address, q = mute.get(k) || { since: Date.now(), said: false }; mute.set(k, q)
+        if (!q.said && Date.now() - q.since > 5 * MIN) { q.said = true; say('team', 'Herdr has not answered about the terminal ' + (t.name || t.address) + ' for 5 minutes, so the team is not looked after. If that terminal hangs, end it in Herdr.') }
+        return null
+      }
+    }
+    mute.delete(id + ' ' + t.address)
+    const L = labelsOf(x)
     if (L.team !== id) continue
     const st = x.status && typeof x.status === 'object' ? x.status : { state: x.status || t.status }
     // No status at all from a Claude Code terminal: its session never started (Herdr shows nothing until it does), as
     // when it waits on a prompt before the first turn. tick() treats that as stuck once it lasts.
-    const prog = String((x.argv || (x.foreground && x.foreground.argv) || [])[0] || '')
-    const claude = /(^|[\\/])claude(\.exe|\.cmd)?$/i.test(prog)
+    const claude = /(^|[\\/])claude(\.exe|\.cmd)?$/i.test(programOf(x.argv || (x.foreground && x.foreground.argv) || []))
     out.push({ address: t.address, name: L['chatdeck.name'] || t.name, role: L.role || 'worker', model: L['chatdeck.model'] || null, life: L.life || null, starter: L['chatdeck.starter'] || null, gated: Boolean(L['chatdeck.gate']), state: st.state === 'error' ? 'blocked' : st.state || 'idle', kind: st.kind || null, msg: st.msg || null, noStatus: claude && !st.state })
   }
+  silentSince = null
   return out
 }
 
-function runHeld(h, lead) {
+// Runs as whoever held it, since the team's rules differ: the person (no terminal), or the member at the address it has now. One that is not running any more
+// can't be answered or hold a task, so its command is not sent under another name: the lead hears of it.
+function runHeld(h, ms, lead, owe) {
   if (DRY) { say(h.args[0] || 'team', 'would run held ' + h.id + ' (' + h.cmd + ')'); return }
-  const from = h.from && hcJson(['get', h.from]) ? h.from : lead && lead.address
-  const r = spawnSync('node', [TEAM, h.cmd, ...h.args, '--team', id], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: from || '' } })
+  const person = h.by === 'you', who = person ? null : (h.by ? ms.find((m) => m.name === h.by) : ms.find((m) => m.address === h.from) || lead)
+  const line = 'team ' + h.cmd + ' ' + h.args.map((a) => /\s/.test(a) ? JSON.stringify(a) : a).join(' ')
+  if (!who && h.by === 'lead') return // it goes out once a lead runs again
+  if (!who && h.by && !person) {
+    updateHold(id, h.id, { status: 'failed', doneAt: now(), result: h.by + ' is not running any more' })
+    say(h.args[0] || 'team', 'held ' + h.id + ' (' + h.cmd + ') was not run: ' + h.by + ', who held it, is not running any more')
+    owe('held:' + h.id, 'lead', '<team-message from="watchdog">' + h.by + ' held a command until the usage limit reset, and is not running any more, so it was not run. If it is still needed, run it yourself: ' + line + '</team-message>')
+    return
+  }
+  const from = who && who.address, r = spawnSync('node', [TEAM, h.cmd, ...h.args, '--team', id], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: from || '' } })
   updateHold(id, h.id, { status: r.status === 0 ? 'sent' : 'failed', doneAt: now(), result: (r.stdout || r.stderr || '').slice(0, 300) })
-  say(h.args[0] || 'team', 'usage limit reset: ran held ' + h.id + ' (' + h.cmd + ')' + (r.status === 0 ? '' : ', which failed: ' + (r.stderr || '').trim().slice(0, 200)))
+  say(h.args[0] || 'team', 'usage limit reset: ran held ' + h.id + ' (' + h.cmd + ')' + (r.status === 0 ? '' : ', which failed: ' + firstLine(r)))
   // Refused: the one who held it gets the exact error, so it can fix the command and send it again.
-  if (r.status !== 0 && from) hc(['send', from, '<team-message from="watchdog">Your held command ' + h.id + ' ran after the usage limit reset and was refused, so nothing went out:\n' + (r.stderr || r.stdout || '').trim().slice(0, 1200) + '\nThe command was: team ' + h.cmd + ' ' + h.args.map((a) => /\s/.test(a) ? JSON.stringify(a) : a).join(' ') + '</team-message>'])
+  // One that was cut off for taking too long may have gone out all the same.
+  if (r.status !== 0) owe('held:' + h.id, who ? who.name : 'lead', '<team-message from="watchdog">' + (person ? 'The person\'s' : 'Your') + ' held command ' + h.id + ' ran after the usage limit reset and ' + (r.status === null ? 'gave no answer in time, so it may or may not have gone out. Look first (team log, team ls), then send it again if it did not' : 'was refused, so nothing went out:\n' + (r.stderr || r.stdout || '').trim().slice(0, 1200)) + '\nThe command was: ' + line + '</team-message>')
 }
 
 // The member's git head in its own folder (the wake ledger compares it before and after a turn).
-const headOf = (name) => { const x = boardOf(id).tasks.find((y) => y.owner === name && y.status === 'doing'), cwd = x ? workFolderOf(id, x) : workdirOf(id, name); const r = cwd ? spawnSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8' }) : null; return r && r.status === 0 ? r.stdout.trim() : null }
+const headOf = (name) => { const x = boardOf(id).tasks.filter((y) => y.owner === name && y.status === 'doing').sort(byRank)[0], cwd = x ? workFolderOf(id, x) : workdirOf(id, name); const r = cwd ? spawnSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8' }) : null; return r && r.status === 0 ? r.stdout.trim() : null }
 const startScanned = new Set()   // B7: the look for interrupted tasks is made once per team when this watchdog starts
 function tick() {
   const S = readJson(stateFile, { members: {}, idleSince: null, idleNudged: false, limitStopped: {}, emptySince: null })
+  S.members ||= {}; S.limitStopped ||= {}
   const t = Date.now()
   const ms = roster()
+  if (!ms) { process.stdout.write((DRY ? '[dry] ' : '') + new Date().toLocaleTimeString() + '  ' + id + ': Herdr gave no answer, so this look was skipped\n'); return true }
   const lead = ms.find((m) => m.role === 'lead')
-  if (!ms.length) { S.emptySince = S.emptySince || t; if (!DRY) writeJson(stateFile, S); return t - S.emptySince < T.gone } else S.emptySince = null
+  if (!ms.length) { S.emptySince = S.emptySince || t; save(S); return t - S.emptySince < T.gone } else S.emptySince = null
   const u = usage()
   if (DRY) process.stdout.write('[dry] sees ' + ms.map((m) => m.name + ' ' + m.state + (m.kind ? '(' + m.kind + ')' : '') + ' ' + Math.round(contextTokens(m.address) / 1000) + 'k').join(', ') + '; usage 5h ' + (u.fiveHour ? u.fiveHour.pct + '%' : '?') + ', ' + u.advice + '\n')
   // The weekly limit stops a member like the 5-hour one, but doesn't end with that window: until it resets nobody is told to carry on.
@@ -167,16 +217,25 @@ function tick() {
   S.failed = S.failed || {}
   // T92: what is about to wake a member, for the wake ledger (wakes.mjs). Measuring only; never throws.
   const wakeNote = (address, cause, from) => { if (DRY) return; try { const m = ms.find((y) => y.address === address); if (m) noteCause(id, m.name, cause, from || 'watchdog') } catch {} }
+  const touched = new Set() // members told something in this look: no second reminder on top of it
+  const resting = (key) => Boolean(S.failed[key] && t - S.failed[key] < T.retry)
+  // Something that failed and is tried again every T.retry: said the first time only.
+  const failedAt = (key, to, text) => { if (!S.failed[key]) say(to, text); S.failed[key] = t }
+  const limited = (la) => Boolean(la && (la.limit || (la.rate && limitNear)))
   const tell = (key, to, address, text, what) => {
-    if (S.failed[key] && t - S.failed[key] < T.retry) return false
+    if (resting(key)) return false
     const owed = to === 'lead' && S.closing && S.closing.closedNote && S.closing.closedNote.length ? S.closing.closedNote.slice() : null   // T132: closes ride along with a message the lead gets anyway
     const r = send([address, owed ? foldClosed(text, closedLine(owed)) : text])
     if (r.code === 0 && owed) { S.closing.closedNote = S.closing.closedNote.slice(owed.length); say('lead', 'closes folded into this message: ' + owed.map((c) => c.name).join(', ')) }
-    if (r.code === 0) { delete S.failed[key]; if (what) say(to, what); wakeNote(address, 'nudge:' + String(key).split(':')[0]); return true } // what: null = deliver without a log line (a repeat of a state already logged)
+    if (r.code === 0) { delete S.failed[key]; if (to !== 'lead') { touched.add(to); if (S.members[to]) S.members[to].toldAt = t } if (what) say(to, what); wakeNote(address, 'nudge:' + String(key).split(':')[0]); return true } // what: null = deliver without a log line (a repeat of a state already logged)
     if (!S.failed[key]) say(to, 'could not deliver (' + (what || key) + '): ' + String(r.stderr || r.stdout || 'hc send failed').trim().split('\n')[0].slice(0, 160))
     S.failed[key] = t
     return false
   }
+  // A notice made once is kept until it went out (a day at most): the lead may be at a prompt, or not back yet, at the one look it is made in.
+  const owe = (key, name, text) => { if (DRY) return; S.owed = [...(S.owed || []).filter((o) => o.key !== key), { key, name, text, at: t }] }
+  const payOwed = () => { S.owed = (S.owed || []).filter((o) => { if (t - o.at > T.owed) return false; const m = ms.find((y) => y.name === o.name) || lead; return !(m && tell(o.key, m.role === 'lead' ? 'lead' : m.name, m.address, o.text, null)) }); if (!S.owed.length) delete S.owed }
+  if (!DRY) payOwed()
 
   // B2/B5: snapshot a member's uncommitted work (its Doing task, else its own key); never touches its branch, index or stash.
   const snapshotOf = (m, why) => {
@@ -185,6 +244,7 @@ function tick() {
       const cwd = x ? workFolderOf(id, x) : workdirOf(id, m.name); if (!cwd) return null
       const r = wipSnapshot(cwd, { team: id, task: x ? x.id : '_' + m.name, why, member: m.name })
       if (r.sha) say(m.name, 'snapshot #' + r.n + ' of its uncommitted work (' + why + ')')
+      if (lostNote(r)) say(m.name, 'its uncommitted work is not all saved: ' + lostNote(r))
       return r
     } catch { return null }
   }
@@ -196,6 +256,8 @@ function tick() {
   // Also when it went to someone else or left Doing: a later restart may interrupt it again.
   const doingNow = new Map(boardOf(id).tasks.filter((x) => x.status === 'doing').map((x) => [x.id, x.owner]))
   for (const tid of Object.keys(S.interrupted)) if (liveNames.has(S.interrupted[tid].owner) || doingNow.get(tid) !== S.interrupted[tid].owner) { if (!DRY) { try { clearInterrupted(id, tid) } catch {} } delete S.interrupted[tid] }
+  // A team resume brings members back one at a time, up to a minute apart: until it is through, nobody else brings them back or is told to.
+  const resuming = !DRY && Boolean(Object.keys(S.interrupted).length || !startScanned.has(id) || (S.resumeQueue || []).length) && readLog(id).some((e) => e.kind === 'resume' && t - Date.parse(e.t) < T.resuming && !(Date.parse(e.t) <= (S.autoResumedAt || {})[e.to]))
   if (!startScanned.has(id)) {
     startScanned.add(id)
     const found = interruptedTasks(id, liveNames).filter((f) => !S.interrupted[f.task.id])
@@ -207,7 +269,7 @@ function tick() {
       let snap = null
       try { if (cwd) snap = wipSnapshot(cwd, { team: id, task: x.id, why: 'interrupted by a restart', member: f.owner }) } catch {}
       try { markInterrupted(id, x.id, { owner: f.owner, snapshot: snap && snap.sha ? snap.n : null }) } catch {}
-      S.interrupted[x.id] = { owner: f.owner, at: t }
+      S.interrupted[x.id] = { owner: f.owner, at: t, told: false, lost: unsaved(snap) }
       say(f.owner, x.id + ' interrupted (its conversation is gone)' + (snap && snap.sha ? '; snapshot #' + snap.n + ' of its uncommitted work' : ''))
       names.push(f.owner)
     }
@@ -215,40 +277,53 @@ function tick() {
       // R6: with the team's auto_resume on, members whose task is in Doing with a checkpoint are queued and resumed one at a time (resumeQueueStep below); the rest are told to the lead.
       const ar = arSetting(), queued = ar.on ? names.filter((n) => resumable(boardOf(id).tasks.find((x) => x.owner === n && x.status === 'doing'))) : []
       if (queued.length) S.resumeQueue = [...new Set([...(S.resumeQueue || []), ...queued])]
-      const rest = found.filter((f) => !queued.includes(f.owner))
-      if (rest.length && lead) tell('interrupted', 'lead', lead.address, '<team-message from="watchdog">After the restart these tasks have no conversation: ' + rest.map((f) => f.task.id + ' (' + f.owner + ')').join(', ') + '. Their work is snapshotted. Bring them back: team resume ' + rest.map((f) => f.owner).join(' ') + ' (or team task handoff <T id> --new <name>).' + (ar.on ? ' Not resumed by itself: no checkpoint.' : ' To do this by itself next time: team autoresume on.') + '</team-message>')
     }
   }
   // R6: one queued member per look, never while the last one resumed is still working; each counts against the day's cap and is logged.
-  if (!DRY && S.resumeQueue && S.resumeQueue.length) {
+  if (!DRY && !resuming && S.resumeQueue && S.resumeQueue.length) {
+    const tries = S.resumeTries = S.resumeTries || {}, unqueue = (n) => { S.resumeQueue = S.resumeQueue.filter((y) => y !== n); delete tries[n] }
     const ar = arSetting(), last = S.lastAutoResumed && ms.find((m) => m.name === S.lastAutoResumed)
     if (!ar.on) S.resumeQueue = []
     else if (!(last && last.state === 'working')) {
-      const name = S.resumeQueue[0], x = boardOf(id).tasks.find((y) => y.owner === name && y.status === 'doing')
-      if (liveNames.has(name) || !resumable(x)) S.resumeQueue.shift()
-      else if (!spendResume(S, t, ar.cap)) { const day = new Date(t).toISOString().slice(0, 10); if (S.capSaid !== day) { S.capSaid = day; say('team', 'auto_resume: the daily cap of ' + ar.cap + ' is used up; ' + S.resumeQueue.join(', ') + ' wait for tomorrow or team resume') } }
+      const name = S.resumeQueue.find((n) => !tries[n] || t - tries[n].at >= T.retry), x = boardOf(id).tasks.find((y) => y.owner === name && y.status === 'doing')
+      if (!name) {} // the ones left failed a moment ago
+      else if (liveNames.has(name) || !resumable(x)) unqueue(name)
+      else if (!spendResume(S, t, ar.cap)) { const day = dayOf(t); if (S.capSaid !== day) { S.capSaid = day; say('team', 'auto_resume: the daily cap of ' + ar.cap + ' is used up; ' + S.resumeQueue.join(', ') + ' wait for tomorrow or team resume') } }
       else {
-        S.resumeQueue.shift(); S.lastAutoResumed = name
         const r = spawnSync('node', [TEAM, 'resume', name, '--reason', 'interrupted by a restart', '--team', id], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: '' } })
-        say(name, r.status === 0 ? 'resume by watchdog: ' + x.id + ' (interrupted by a restart; ' + leftToday(S, t, ar.cap) + ' of ' + ar.cap + ' left today)' : 'resume by watchdog failed: ' + String(r.stderr || r.stdout).trim().split('\n')[0].slice(0, 160))
+        const c = cameBack(r, name)
+        if (c.back) { unqueue(name); S.lastAutoResumed = name; (S.autoResumedAt = S.autoResumedAt || {})[name] = Date.now(); if (S.interrupted[x.id]) S.interrupted[x.id].told = true; say(name, 'resume by watchdog: ' + x.id + ' (interrupted by a restart; ' + leftToday(S, t, ar.cap) + ' of ' + ar.cap + ' left today)') }
+        else { // tried again a little later, three times; then the lead is told below
+          refundResume(S, t); const n = (tries[name] ? tries[name].n : 0) + 1; tries[name] = { n, at: t }
+          say(name, 'resume by watchdog failed (try ' + n + ' of 3): ' + c.why)
+          if (n >= 3) { unqueue(name); S.interrupted[x.id] = { owner: name, at: t, lost: '', ...(S.interrupted[x.id] || {}), told: false, why: 'the watchdog tried 3 times: ' + c.why } }
+        }
       }
     }
+  }
+  // The lead hears of the tasks nobody brings back by itself, until a message went out.
+  if (!DRY && !resuming && lead) {
+    const left = Object.entries(S.interrupted).filter(([, v]) => v.told === false && !(S.resumeQueue || []).includes(v.owner)), lost = left.filter(([, v]) => v.lost), on = arSetting().on, owners = [...new Set(left.map(([, v]) => v.owner))]
+    if (left.length && tell('interrupted', 'lead', lead.address, '<team-message from="watchdog">After the restart these tasks have no conversation: ' + left.map(([tid, v]) => tid + ' (' + v.owner + ')').join(', ') + '. '
+      + (lost.length < left.length ? (lost.length ? 'The work of the others is' : 'Their work is') + ' snapshotted. ' : '') + (lost.length ? 'Not all saved: ' + lost.map(([tid, v]) => tid + ', ' + v.lost).join('; ') + '. ' : '')
+      + 'Bring them back: team resume ' + owners.join(' ') + ' (or team task handoff <T id> --new <name>).' + (on ? ' Not resumed by itself: ' + left.map(([tid, v]) => tid + ', ' + (v.why || 'no checkpoint')).join('; ') + '.' : ' To do this by itself next time: team autoresume on.') + '</team-message>')) for (const [, v] of left) v.told = true
   }
   // 0. A limit nearly used up (B5): at 95% or more of the 5-hour use each working member is asked once to checkpoint, and every
   //    member's uncommitted work is snapshotted, so a stop on the limit loses nothing. Once per window.
   const pct5 = u.known && u.fiveHour ? u.fiveHour.pct : 0, winKey = (u.fiveHour && u.fiveHour.resetsAt) || 'window'
-  if (pct5 < 90) S.nearAsked = null
-  else if (pct5 >= 95 && S.nearAsked !== winKey) {
+  if (pct5 < 90) { S.nearAsked = null; delete S.nearLeft }
+  else if (pct5 >= 95 && (S.nearAsked !== winKey || Object.keys(S.nearLeft || {}).length)) {
+    const first = S.nearAsked !== winKey, left = first ? null : S.nearLeft; if (!DRY) S.nearLeft = {} // members the message did not reach, with what isn't saved
     if (DRY) say('team', 'would ask working members to checkpoint and snapshot their trees (5-hour use ' + pct5 + '%)')
     else {
       for (const m of ms) {
         if (m.role === 'lead') continue
         const x = boardOf(id).tasks.filter((y) => y.owner === m.name && y.status === 'doing').sort(byRank)[0]
-        if (!x && m.state !== 'working') continue
-        snapshotOf(m, 'usage limit near (' + pct5 + '%)')
-        if (m.state === 'working') tell('near:' + m.name, m.name, m.address, '<team-message from="watchdog">The 5-hour usage limit is ' + pct5 + '% used and you may be stopped soon' + (u.fiveHour && u.fiveHour.resetsIn ? ' (resets in ' + u.fiveHour.resetsIn + ')' : '') + '. Checkpoint now' + (x ? ': team task progress ' + x.id + ' "<what is done>" --next "<what comes next>"' : '') + ', and commit what works. Your uncommitted work has been saved. Then carry on.</team-message>', null)
+        if ((!x && m.state !== 'working') || (left && !(m.name in left))) continue
+        const lost = first ? unsaved(snapshotOf(m, 'usage limit near (' + pct5 + '%)')) : left[m.name]
+        if (m.state === 'working' && !tell('near:' + m.name, m.name, m.address, '<team-message from="watchdog">The 5-hour usage limit is ' + pct5 + '% used and you may be stopped soon' + (u.fiveHour && u.fiveHour.resetsIn ? ' (resets in ' + u.fiveHour.resetsIn + ')' : '') + '. Checkpoint now' + (x ? ': team task progress ' + x.id + ' "<what is done>" --next "<what comes next>"' : '') + ', and commit what works. ' + (lost ? 'Your uncommitted work is not all saved (' + lost + '): commit it.' : 'Your uncommitted work has been saved.') + ' Then carry on.</team-message>', null)) S.nearLeft[m.name] = lost
       }
-      say('team', '5-hour use at ' + pct5 + '%: asked working members to checkpoint and snapshotted their trees')
+      if (first) say('team', '5-hour use at ' + pct5 + '%: asked working members to checkpoint and snapshotted their trees')
       S.nearAsked = winKey
     }
   }
@@ -258,28 +333,32 @@ function tick() {
   for (const m of ms) {
     if (m.role === 'lead' || S.limitStopped[m.name]) continue
     const la = m.state === 'working' ? null : lastAssistant(m.address), rec = S.errRetry[m.name]
-    if (!la || !la.error || la.limit) { if (rec && m.state !== 'working' && la && !la.error && la.at > (rec.lastTry || rec.since)) delete S.errRetry[m.name]; continue }
-    const step = retryStep(rec && rec.gaveUp && rec.key !== la.key ? null : rec || null, t)   // a new error after giving up starts over
+    if (!la || !la.error || limited(la)) { if (rec && m.state !== 'working' && la && !la.error && la.at > (rec.lastTry || rec.since)) delete S.errRetry[m.name]; continue }
+    const had = rec && rec.gaveUp && rec.key !== la.key ? null : rec || null, step = retryStep(had, t)   // a new error after giving up starts over
     const x = boardOf(id).tasks.filter((y) => y.owner === m.name && y.status === 'doing').sort(byRank)[0]
-    if (step.action === 'none') continue
+    if (step.action === 'none' && had.told !== false) continue
     if (DRY) { say(m.name, 'would ' + step.action + ' after an API error'); continue }
-    S.errRetry[m.name] = { ...step.entry, key: la.key, lastTry: step.entry.lastTry || rec && rec.lastTry }
-    if (step.action === 'wait' && !rec) { snapshotOf(m, 'turn ended on an error'); say(m.name, 'turn ended on an API error (' + la.text.slice(0, 80) + '): will tell it to carry on in 1 minute') }
-    if (step.action === 'try') { if (send([m.address, carryOnText('Your last turn ended on an API error. Carry on where you left off.', x)]).code === 0) { wakeNote(m.address, 'nudge:api-error'); S.errRetry[m.name].lastTry = t; say(m.name, 'API error: told it to carry on (try ' + step.entry.tries + ' of ' + RETRY_MAX + ')') } }
-    if (step.action === 'giveup' && lead) tell('errgive:' + m.name, 'lead', lead.address, '<team-message from="watchdog">' + m.name + ' stopped on an API error and did not recover after ' + RETRY_MAX + ' tries (1, 2, 4, 8 minutes)' + (x ? '; it has ' + x.id + ' in Doing' : '') + '. Its work is snapshotted' + (x ? ' (team task wip ' + x.id + ')' : '') + '. Look at it, or hand the task over: team task handoff ' + (x ? x.id : '<T id>') + ' --new <name>.</team-message>', m.name + ' did not recover from an API error: told the lead')
+    if (step.action === 'try') { // only one that arrived counts
+      if (tell('api-error:' + m.name, m.name, m.address, '<team-message from="watchdog">' + carryOnText('Your last turn ended on an API error. Carry on where you left off.', x) + '</team-message>', 'API error: told it to carry on (try ' + step.entry.tries + ' of ' + RETRY_MAX + ')')) S.errRetry[m.name] = { ...step.entry, key: la.key, lastTry: t }
+      continue
+    }
+    const now0 = S.errRetry[m.name] = { ...step.entry, key: la.key, lastTry: step.entry.lastTry || rec && rec.lastTry, ...(step.action === 'giveup' ? { told: false } : {}) }
+    if (step.action === 'wait' && !had) { now0.lost = unsaved(snapshotOf(m, 'turn ended on an error')); say(m.name, 'turn ended on an API error (' + la.text.slice(0, 80) + '): will tell it to carry on in 1 minute') }
+    if (now0.told === false && lead && tell('errgive:' + m.name, 'lead', lead.address, '<team-message from="watchdog">' + m.name + ' stopped on an API error and did not recover after ' + RETRY_MAX + ' tries (1, 2, 4, 8 minutes)' + (x ? '; it has ' + x.id + ' in Doing' : '') + '. ' + (now0.lost ? 'Its work is not all saved: ' + now0.lost : 'Its work is snapshotted' + (x ? ' (team task wip ' + x.id + ')' : '')) + '. Look at it, or hand the task over: team task handoff ' + (x ? x.id : '<T id>') + ' --new <name>.</team-message>', m.name + ' did not recover from an API error: told the lead')) now0.told = true
   }
 
   // 1. Held commands: run once the 5-hour window they waited for has reset.
   for (const h of holdsOf(id).filter((x) => x.status === 'held')) {
     const due = h.after ? Date.parse(h.after) <= t : u.advice === 'ok'
-    if (due && !limitNear) runHeld(h, lead)
+    if (due && !limitNear) runHeld(h, ms, lead, owe)
   }
+  if (!DRY && S.owed) payOwed()
   // 2. Members that stopped on a usage limit: carry on once it resets.
   S.limitDone = S.limitDone || {}
   for (const m of ms) {
     if (m.state === 'working' || S.limitStopped[m.name]) continue
     const la = lastAssistant(m.address)
-    if (la && la.limit && !(la.id && S.limitDone[m.name] === la.id)) { // a stop already dealt with stays the last thing in its transcript until it works again
+    if (limited(la) && !(la.id && S.limitDone[m.name] === la.id)) { // a stop already dealt with stays the last thing in its transcript until it works again
       S.limitStopped[m.name] = { key: la.id, at: new Date(t).toISOString(), until: (weekFull ? u.week.resetsAt : u.fiveHour && u.fiveHour.resetsAt) || null }
       if (!DRY) snapshotOf(m, 'stopped on a usage limit')   // B2: its uncommitted work is saved at once
     }
@@ -293,15 +372,15 @@ function tick() {
     // Not --if idle: a finished turn nobody has looked at shows "done", which --if idle refuses.
     if (reset && !limitNear && m.state !== 'working') {
       const doing = boardOf(id).tasks.filter((x) => x.owner === name && x.status === 'doing').sort(byRank)[0]
-      // R6: with the team's auto_resume on, only a member with a Doing task and a checkpoint carries on by itself, within the day's cap; otherwise (off) everyone is told, as before.
-      const ar = arSetting(), allowed = !ar.on || (resumable(doing) && (DRY || leftToday(S, t, ar.cap) > 0))
+      // R6: with the team's auto_resume on, only a member (never the lead, whom the whole team waits for) with a Doing task and a checkpoint carries on by itself, within the day's cap; otherwise (off) everyone is told, as before.
+      const ar = arSetting(), allowed = !ar.on || m.role === 'lead' || (resumable(doing) && (DRY || leftToday(S, t, ar.cap) > 0))
       const why = resumable(doing) ? 'the daily cap of ' + ar.cap + ' is used up' : 'no Doing task with a checkpoint'
       let settled = !DRY
-      if (!allowed && lead && m.role !== 'lead') tell('limit:' + name, 'lead', lead.address, '<team-message from="watchdog">' + name + ' stopped on a usage limit, which has reset. It was not told to carry on by itself (' + why + '). If it should: team send ' + name + ' "Carry on where you left off."</team-message>', null)
-      if (!allowed) say(name, 'usage limit reset: not resumed by the watchdog (' + why + ')')
-      else if (send([m.address, carryOnText('Your usage limit has reset. Carry on where you left off.', doing)]).code === 0) { wakeNote(m.address, 'limit carry-on'); say(name, 'usage limit reset: told it to carry on' + (doing ? ' (' + doing.id + ')' : '')); if (ar.on && !DRY) { spendResume(S, t, ar.cap); say(name, 'resume by watchdog: limit reset (' + doing.id + '; ' + leftToday(S, t, ar.cap) + ' of ' + ar.cap + ' left today)') } } // counted once it is delivered
+      if (!allowed) { if (!x.said) say(name, 'usage limit reset: not resumed by the watchdog (' + why + ')'); x.said = true }
+      if (!allowed) settled = Boolean(lead) && tell('limit:' + name, 'lead', lead.address, '<team-message from="watchdog">' + name + ' stopped on a usage limit, which has reset. It was not told to carry on by itself (' + why + '). If it should: team send ' + name + ' "Carry on where you left off."</team-message>', null)
+      else if (send([m.address, '<team-message from="watchdog">' + carryOnText('Your usage limit has reset. Carry on where you left off.', doing) + '</team-message>']).code === 0) { touched.add(name); wakeNote(m.address, 'limit carry-on'); say(name, 'usage limit reset: told it to carry on' + (doing ? ' (' + doing.id + ')' : '')); if (ar.on && !DRY && m.role !== 'lead') { spendResume(S, t, ar.cap); say(name, 'resume by watchdog: limit reset (' + doing.id + '; ' + leftToday(S, t, ar.cap) + ' of ' + ar.cap + ' left today)') } } // counted once it is delivered
       else settled = false // not delivered: tried again
-      if (settled && x.key) S.limitDone[name] = x.key
+      if (settled && !DRY && x.key) S.limitDone[name] = x.key
       if (settled || DRY) delete S.limitStopped[name]
     }
   }
@@ -310,10 +389,10 @@ function tick() {
   for (const m of ms) {
     const p = S.members[m.name] || (S.members[m.name] = {})
     // T170: a resumed or restarted member is a new terminal (new address, or an entry from before addresses were kept: no address but a clock): it keeps nothing of the old idle clock, or it is closed at once.
-    if (p.address !== m.address && (p.address || p.since)) { p.since = t; p.restSince = null; p.state = m.state === 'working' ? null : m.state; if (S.closing) { delete (S.closing.pending || {})[m.name]; delete (S.closing.listed || {})[m.name] } }
+    if (p.address !== m.address && (p.address || p.since)) { p.since = t; p.restSince = null; p.state = m.state === 'working' ? null : m.state; for (const k of ['stall', 'cp', 'turnStart', 'turnOwed', 'toldAt']) delete p[k] /* it is reminded afresh */; if (S.closing) { delete (S.closing.pending || {})[m.name]; delete (S.closing.listed || {})[m.name] } }
     p.address = m.address
     if (m.state === 'working' && p.state !== 'working') {
-      p.turnStart = t; p.turnNudged = false
+      p.turnStart = t; p.turnNudged = false; p.turnOwed = false
       // T92: what started this turn, and the member's git head, for the wake ledger.
       if (!DRY) try { p.wake = { cause: causeFor(readCauses(id), m.name, t, p.causeCursor || 0, CAUSE_WINDOW_MS, !readWakes(id).some((w) => w.member === m.name)), head: headOf(m.name) }; p.causeCursor = t } catch { p.wake = null }
     }
@@ -328,13 +407,17 @@ function tick() {
       p.wake = null
     }
     // a turn ended: did it report anything (message, board, question)? One that waits at a prompt has not ended.
-    if (p.state === 'working' && m.state !== 'working' && m.state !== 'blocked' && m.role !== 'lead' && p.turnStart && t - p.turnStart >= T.noReportTurn && !S.limitStopped[m.name]) {
+    if (p.state === 'working' && m.state !== 'working' && m.state !== 'blocked' && m.role !== 'lead' && p.turnStart && t - p.turnStart >= T.noReportTurn && !S.limitStopped[m.name] && !S.errRetry[m.name]) { // one that ended on an error is told to carry on above
       const since = new Date(p.turnStart).toISOString()
       const said = readLog(id).some((e) => e.from === m.name && e.t >= since && ['msg', 'task', 'ask', 'fyi', 'hold', 'decision'].includes(e.kind))
-      if (!said && !p.turnNudged) {
+      if (!said && !p.turnNudged) p.turnOwed = true
+    }
+    if (p.turnOwed && m.state !== 'working' && m.state !== 'blocked') { // until it went out, or the next turn begins
+      if (S.limitStopped[m.name]) p.turnOwed = false
+      else {
         // Not --if idle: Herdr shows a finished turn nobody has looked at yet as "done", and --if idle refuses it.
         // The member isn't working (checked above), and a message reaching a member that just started is harmless.
-        if (tell('turn:' + m.name, m.name, m.address, '<team-message from="watchdog">Your last turn ended without a report to the lead. If you finished, run team task done <id> "<result in 1-3 lines>" (that reports to the lead); if you are stuck, team report. If you are still mid-task, carry on.</team-message>', 'turn ended without a report: reminded it')) p.turnNudged = true
+        if (tell('turn:' + m.name, m.name, m.address, '<team-message from="watchdog">Your last turn ended without a report to the lead. If you finished, run team task done <id> "<result in 1-3 lines>" (that reports to the lead); if you are stuck, team report. If you are still mid-task, carry on.</team-message>', 'turn ended without a report: reminded it')) { p.turnNudged = true; p.turnOwed = false }
       }
     }
     // Never got past starting up: live, but no status from Claude Code for T.noStatus (it shows none until its session
@@ -366,30 +449,45 @@ function tick() {
   }
   // a request (team send --expect) still unanswered while its member sits idle
   S.reminded = S.reminded || {}
-  for (const r of requestsOf(id).filter((x) => x.status === 'open' && !x.xteam && !S.reminded[x.id] && t - Date.parse(x.at) >= T.idle)) { // T213: a linked team's request (x.xteam) wakes nobody
+  const askedNow = requestsOf(id).filter((x) => x.status === 'open' && !x.xteam && !S.reminded[x.id] && t - Date.parse(x.at) >= T.idle)
+  let relayed = new Map(); if (askedNow.length) try { relayed = relayedRequests(readLog(id), t) } catch {}
+  for (const r of askedNow) { // T213: a linked team's request (x.xteam) wakes nobody
     const m = ms.find((y) => y.name === r.to)
-    // The member asked isn't running any more: tell whoever asked, so it stops waiting.
+    // The member asked isn't running any more: tell whoever asked, so it stops waiting, and close the request: open, it would count as waiting for good.
     if (!m) {
       const asker = ms.find((y) => y.name === r.from)
-      if (!asker || tell('req:' + r.id, r.from, asker.address, '<team-message from="watchdog">' + r.to + ' is not running, so ' + r.id + ' ("' + String(r.text || '').slice(0, 120) + '") will not be answered. Ask the lead (team report) or someone else.</team-message>', r.id + ': ' + r.to + ' is not running, told ' + r.from)) S.reminded[r.id] = true
+      if (!asker || resuming || (S.resumeQueue || []).includes(r.to)) continue // told when it is back; the one asked may be on its way back too
+      // After Stop team the members come back one by one: only ten minutes after the last one did is somebody missing.
+      let rows = []; try { rows = readLog(id) } catch {}
+      const at = rows.findLastIndex((e) => e.kind === 'stop' && e.to === r.to)
+      if (at >= 0 && byTeamStop(rows[at]) && t - Date.parse(rows.slice(at).filter((e) => e.kind === 'resume' || e.kind === 'stop').pop().t) < 10 * MIN) continue
+      if (tell('req:' + r.id, r.from, asker.address, '<team-message from="watchdog">' + r.to + ' is not running, so ' + r.id + ' ("' + String(r.text || '').slice(0, 120) + '") will not be answered. Ask the lead (team report) or someone else.</team-message>', r.id + ': ' + r.to + ' is not running, told ' + r.from)) { S.reminded[r.id] = true; if (!DRY) closeRequest(id, r.id, { status: 'closed', by: 'watchdog', why: r.to + ' is not running' }) }
       continue
     }
+    // One that went through the lead has not reached it while the lead has it; after that it gets the same time to answer as for any other.
+    if (relayed.has(r.id) && !(t - relayed.get(r.id) >= T.idle && relayed.get(r.id))) continue
     if (m.state === 'working' || m.state === 'blocked') continue
     if (tell('req:' + r.id, r.to, m.address, '<team-message from="watchdog">' + r.from + ' is still waiting for your answer to ' + r.id + ': "' + String(r.text || '').slice(0, 200) + '". Answer with: team send ' + r.from + ' "<answer>" --re ' + r.id + '</team-message>', 'reminded it of ' + r.id + ' from ' + r.from)) S.reminded[r.id] = true
   }
   // everyone idle for a while
-  // A reversible question whose deadline passed takes its default (team ask --reversible yes --default ... --deadline ...); the lead is told to go ahead and to say so. Irreversible ones keep waiting.
+  // A reversible question whose deadline passed takes its default (team ask --reversible yes --default ... --deadline ...); the member that asked is told to go ahead (the lead gets an FYI), or the lead, when it asked or the member is not running. Irreversible ones keep waiting.
   // (Never let this stop the other nudges. The lead is told until a message went out: a failed send, or no lead running, is tried again next tick.)
   if (!DRY) try { archiveLog(id) } catch {} // old log entries move to log-archive-<yyyymm>.jsonl (once a day, only for a big log)
   if (!DRY) try {
     sweepQuestions(id, t)
-    if (lead) for (const q of untoldDefaults(id)) {
-      if (tell('qdefault:' + q.id, 'lead', lead.address, '<team-message from="watchdog">Question ' + q.id + ' ("' + String(q.q).slice(0, 160) + '") passed its deadline unanswered. It is reversible, so go ahead with the default: "' + q.default + '". Say so in your next reply to the person (the choice, that it was the default, how to undo it). Do not use team report: you are the lead, it would only message yourself.</team-message>', q.id + ' defaulted: lead told')) updateQuestion(id, q.id, { told: true })
+    for (const q of untoldDefaults(id)) {
+      const who = askerOf(q), m = who === 'lead' ? null : ms.find((x) => x.name === who)
+      if (!m) {
+        if (lead && tell('qdefault:' + q.id, 'lead', lead.address, '<team-message from="watchdog">Question ' + q.id + (who === 'lead' ? '' : ', asked by ' + who + ' (not running),') + ' ("' + String(q.q).slice(0, 160) + '") passed its deadline unanswered. It is reversible, so go ahead with the default: "' + q.default + '". Say so in your next reply to the person (the choice, that it was the default, how to undo it). Do not use team report: you are the lead, it would only message yourself.</team-message>', q.id + ' defaulted: lead told')) updateQuestion(id, q.id, { told: true })
+      } else if (tell('qdefault:' + q.id, who, m.address, '<team-message from="watchdog">Your question ' + q.id + ' ("' + String(q.q).slice(0, 160) + '") passed its deadline unanswered. It is reversible, so go ahead with the default: "' + q.default + '". Say in your next report that it was the default, and how to undo it.</team-message>', q.id + ' defaulted: ' + who + ' told')) {
+        updateQuestion(id, q.id, { told: true })
+        addFyi(id, { from: 'watchdog', to: 'lead', text: q.id + ' (asked by ' + who + ': "' + String(q.q).slice(0, 120) + '") passed its deadline and took its default "' + q.default + '"; ' + who + ' was told to go ahead. Say so in your next reply to the person.' })
+      }
     }
   } catch (e) { try { appendLog(id, { kind: 'watch', from: 'watchdog', to: 'team', text: 'question defaults failed: ' + String(e.message).slice(0, 120) }) } catch {} }
   // T105: the person's answers (queued by team answer) go to the lead in ONE message once no new answer came for answer_debounce seconds. This runs here, not in Coordination, so it works with that window closed.
   // T108: an answer to a member's own question goes straight to that member (the lead gets an FYI line folded into its next message); the lead's own questions, and a member that is not running, go to the lead as before. Batched per asker.
-  if (!DRY && lead) try {
+  if (!DRY) try {
     const groups = answerGroups(id, t, Math.max(0, Number(healConfig().answer_debounce ?? 30)) * 1000)
     for (const [who, due] of Object.entries(groups)) {
       const m = who === 'lead' ? null : ms.find((x) => x.name === who)
@@ -399,7 +497,7 @@ function tick() {
           for (const q of due) updateQuestion(id, q.id, { delivered: true })
           addFyi(id, { from: 'you', to: 'lead', text: due.map((q) => q.id + ' answered "' + String(q.answer).slice(0, 120) + '", sent to ' + who).join('; ') })
         }
-      } else if (tell('answers:' + ids, 'lead', lead.address, '<team-message from="you">' + answerBatchText(due) + '</team-message>', due.length + ' answer' + (due.length === 1 ? '' : 's') + ' from the person delivered in one message (' + ids + ')')) for (const q of due) updateQuestion(id, q.id, { delivered: true })
+      } else if (lead && tell('answers:' + ids, 'lead', lead.address, '<team-message from="you">' + answerBatchText(due) + '</team-message>', due.length + ' answer' + (due.length === 1 ? '' : 's') + ' from the person delivered in one message (' + ids + ')')) for (const q of due) updateQuestion(id, q.id, { delivered: true })
     }
   } catch (e) { try { appendLog(id, { kind: 'watch', from: 'watchdog', to: 'team', text: 'answer delivery failed: ' + String(e.message).slice(0, 120) }) } catch {} }
   // T126: a task with --not-before whose time has come: its owner is told once to start it (the lead, when it has no owner or the owner is not running), and it is logged. Checked on every pass, so it works with Herdr closed in between.
@@ -408,7 +506,7 @@ function tick() {
       const owner = x.owner ? ms.find((m) => m.name === x.owner) : null, to = owner || lead
       if (!to) continue
       const text = owner ? x.id + ' ("' + String(x.title).slice(0, 100) + '") is unlocked, start it: team task take ' + x.id + '.' : x.id + ' ("' + String(x.title).slice(0, 100) + '") is unlocked' + (x.owner ? ' but its owner ' + x.owner + ' is not running (team resume ' + x.owner + ')' : ' and has no owner: give it to a member') + '.'
-      if (tell('unlock:' + x.id, to.name, to.address, '<team-message from="watchdog">' + text + '</team-message>', x.id + ' unlocked: ' + to.name + ' told')) changeTask(id, x.id, { unlock_told: true }, 'watchdog', 'unlocked: ' + to.name + ' told')
+      if (tell('unlock:' + x.id, to === lead ? 'lead' : to.name, to.address, '<team-message from="watchdog">' + text + '</team-message>', x.id + ' unlocked: ' + to.name + ' told')) changeTask(id, x.id, { unlock_told: true }, 'watchdog', 'unlocked: ' + to.name + ' told')
     }
   } catch (e) { try { appendLog(id, { kind: 'watch', from: 'watchdog', to: 'team', text: 'unlock notice failed: ' + String(e.message).slice(0, 120) }) } catch {} }
   const anyBusy = ms.some((m) => m.state === 'working' || m.state === 'blocked')
@@ -445,10 +543,10 @@ function tick() {
   //     and nobody is woken while the 5-hour limit is nearly used up.
   const board = boardOf(id).tasks
   const doneIds = doneIdsOf(id, board)
-  const asking = new Set(requestsOf(id).filter((r) => r.status === 'open').map((r) => r.from))
+  const asking = new Set(requestsOf(id).filter((r) => r.status === 'open' && ms.some((m) => m.name === r.to)).map((r) => r.from)) // nobody waits for an answer from a member that is gone
   for (const m of ms) {
     const p = S.members[m.name]
-    if (m.role === 'lead' || !p || !p.restSince || m.state === 'working' || m.state === 'blocked' || S.limitStopped[m.name] || limitNear) continue
+    if (m.role === 'lead' || !p || !p.restSince || m.state === 'working' || m.state === 'blocked' || S.limitStopped[m.name] || limitNear || touched.has(m.name)) continue
     const mine = board.filter((x) => x.owner === m.name).sort(byRank)
     const doing = mine.find((x) => x.status === 'doing' && (!x.after || doneIds.has(x.after)))
     const x = doing || mine.find((y) => y.status === 'todo' && (!y.after || doneIds.has(y.after)) && !isLocked(y, t))
@@ -476,29 +574,39 @@ function tick() {
 
   // 3d. Checkpoints (B1): a member that has worked 15 minutes, or committed, since its last checkpoint on a task in Doing is
   //     reminded to checkpoint (team task progress). The clock starts at the last checkpoint, or when this watchdog first saw the
-  //     task in Doing. At most once per interval; nobody is woken while the 5-hour limit is nearly used up.
+  //     task in Doing, and stops while the member is at rest: one that has done nothing since is not woken for it. At most once per interval; nobody is woken while the 5-hour limit is nearly used up.
   for (const m of ms) {
     const p = S.members[m.name]
-    if (m.role === 'lead' || !p || m.state === 'blocked' || S.limitStopped[m.name] || limitNear || pct5 >= 95) continue   // at 95% the limit message below has already asked
+    if (m.role === 'lead' || !p || m.state === 'blocked' || S.limitStopped[m.name] || limitNear || pct5 >= 95 || touched.has(m.name) || (m.state !== 'working' && asking.has(m.name))) continue   // at 95% the limit message below has already asked
     const x = board.filter((y) => y.owner === m.name && y.status === 'doing' && (!y.after || doneIds.has(y.after))).sort(byRank)[0]
     if (!x) { p.cp = null; continue }
     const cwd = workFolderOf(id, x), hd = cwd ? spawnSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8' }) : null, head = hd && hd.status === 0 ? hd.stdout.trim() : null
     if (!p.cp || p.cp.task !== x.id) p.cp = { task: x.id, seenAt: t, seenHead: head, remindedAt: null }
     const last = lastCheckpoint(x), lastAt = last ? Date.parse(last.at) : p.cp.seenAt, lastHead = last ? last.commit || null : p.cp.seenHead
-    const why = checkpointDue({ t, lastAt, lastHead, head, remindedAt: p.cp.remindedAt })
+    const until = m.state === 'working' ? t : p.restSince || t // what it worked until
+    const why = checkpointDue({ t: until, lastAt, lastHead, head, remindedAt: p.cp.remindedAt })
     if (!why) continue
     if (DRY) { say(m.name, 'would remind it to checkpoint ' + x.id + ' (' + why + ')'); continue }
-    const text = x.id + ': ' + (why === 'committed' ? 'you committed since your last checkpoint' : 'it has been ' + Math.round((t - lastAt) / MIN) + ' minutes since your last checkpoint') + '. Checkpoint now: team task progress ' + x.id + ' "<what is done>" --next "<what comes next>"' + (x.plan && x.plan.length ? ' --step <n>' : '. (No plan yet: team task plan ' + x.id + ' "step 1|step 2|...")') + '. Then carry on.'
+    const text = x.id + ': ' + (why === 'committed' ? 'you committed since your last checkpoint' : 'you have worked ' + Math.round((until - lastAt) / MIN) + ' minutes since your last checkpoint') + '. Checkpoint now: team task progress ' + x.id + ' "<what is done>" --next "<what comes next>"' + (x.plan && x.plan.length ? ' --step <n>' : '. (No plan yet: team task plan ' + x.id + ' "step 1|step 2|...")') + '. Then carry on.'
     if (tell('cp:' + m.name, m.name, m.address, '<team-message from="watchdog">' + text + '</team-message>', null)) p.cp.remindedAt = t
   }
 
+  // A reload ends the member first: when it does not come back, the lead has to know.
+  const reload = (m, args, done) => {
+    const key = 'reload:' + m.name; if (resting(key)) return false
+    const r = spawnSync('node', [TEAM, 'reload', m.name, ...args, '--team', id], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: '' } }), c = cameBack(r, m.name)
+    if (c.back) { delete S.failed[key]; say(m.name, done); return true }
+    if (/^(working|waiting on a prompt)/.test(c.why)) return false // it started something meanwhile: at its next rest
+    failedAt(key, m.name, 'could not reload it: ' + c.why)
+    if (terminalNow(m.address) === null) { owe('gone:' + m.name, 'lead', '<team-message from="watchdog">' + m.name + ' was restarted to take up new settings and did not come back (' + c.why + '). Bring it back: team resume ' + m.name + '</team-message>'); return true }
+    return false
+  }
   // 3b. Members started before the task-board gate: restart them in their own conversations once idle for a minute.
   for (const m of ms) {
     const p = S.members[m.name]
     if (m.role === 'lead' || m.gated || m.state === 'working' || m.state === 'blocked' || !p.since || t - p.since < MIN) continue
     if (DRY) { say(m.name, 'would reload it to add the task-board gate'); continue }
-    const r = spawnSync('node', [TEAM, 'reload', m.name, '--team', id], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: '' } })
-    say(m.name, r.status === 0 ? 'reloaded in its own conversation to add the task-board gate' : 'could not reload it: ' + (r.stderr || '').trim().slice(0, 200))
+    reload(m, [], 'reloaded in its own conversation to add the task-board gate')
   }
 
   // 3c. A kit changed while its member was working (team tools queues it in kit-reload.json): reload it once it is idle
@@ -511,9 +619,7 @@ function tick() {
       const p = S.members[n]
       if (m.state === 'working' || m.state === 'blocked' || !p || !p.since || t - p.since < 10000) continue
       if (DRY) { say(n, 'would reload it to apply its new kit'); continue }
-      const r = spawnSync('node', [TEAM, 'reload', n, '--reason', 'kit', '--team', id], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: '' } })
-      if (r.status === 0 && !/working|waiting on a prompt/.test(r.stdout || '')) unqueue(n)
-      say(n, r.status === 0 ? 'reloaded in its own conversation to apply its new kit' : 'could not reload it: ' + (r.stderr || '').trim().slice(0, 200))
+      if (reload(m, ['--reason', 'kit'], 'reloaded in its own conversation to apply its new kit')) unqueue(n) // one that is gone takes the kit when it is resumed
     }
   }
 
@@ -539,7 +645,7 @@ function tick() {
         }
       }
     }
-    if (m.state === 'working' || m.state === 'blocked' || !p.since) continue
+    if (m.state === 'working' || m.state === 'blocked' || !p.since || limitNear || S.limitStopped[m.name] || resting('compact:' + m.name)) continue // out of usage, it can't compact either
     const tok = contextTokens(m.address)
     const since = p.compactedAt || 0
     const mine = tasksNow.filter((x) => x.owner === m.name)
@@ -553,12 +659,12 @@ function tick() {
     const flaggedNow = Boolean(p.compactFlag)
     const r = sendCommand(m.address, '/compact Keep: your role and task, decisions made and why, open items, file paths, who you are waiting on, and what you were about to do next.')
     if (r.code === 0) {
-      p.compactedAt = t; p.compactFlag = false; wakeNote(m.address, 'compact')
+      delete S.failed['compact:' + m.name]; p.compactedAt = t; p.compactFlag = false; wakeNote(m.address, 'compact')
       const x = mine.filter((y) => y.status === 'doing').sort(byRank)[0]
       if (x && m.role !== 'lead' && !DRY && flaggedNow && !asking.has(m.name)) p.postCompact = { at: t, task: x.id }   // only after a budget compaction, which cut a turn short; not for a member waiting on an answer
       say(m.name, 'compacted ' + why + ' (' + Math.round(tok / 1000) + 'k tokens of context)')
     }
-    else say(m.name, 'could not compact it: ' + (r.stderr || r.stdout).trim().split('\n')[0].slice(0, 160))
+    else failedAt('compact:' + m.name, m.name, 'could not compact it: ' + (r.stderr || r.stdout).trim().split('\n')[0].slice(0, 160))
   }
   // After a compaction with a task in Doing: once it is done (the member worked on it and is at rest again, or 2 minutes passed), say so and point at the checkpoint.
   for (const m of ms) {
@@ -611,7 +717,10 @@ function tick() {
         if (send([to.address, relayEnvelope(e)]).code !== 0) continue
         wakeNote(to.address, 'message', e.from)
       } else if (DRY) continue
-      else if (r.outcome === 'expired') tryFyi(id, { to: e.from, from: 'watchdog', text: 'Your message to ' + e.to + ' was NOT delivered: the lead did not pass it on and ' + e.to + ' could not be reached for ' + Math.round(RELAY_LOOKBACK_MS / 3600000) + ' hours. Send it again if it still holds: "' + String(e.text || '').slice(0, 300) + '"' })
+      else if (r.outcome === 'answered') {
+        const q = e.request && requestsOf(id).find((x) => x.id === e.request && x.status === 'open'); if (q) closeRequest(id, q.id, { status: 'closed', by: 'lead', why: 'the lead answered it' })
+        tryFyi(id, { to: e.from, from: 'watchdog', text: 'Your message to ' + e.to + ' was not passed on, since the lead answered it (' + e.request + '). If ' + e.to + ' still needs it, send it again with --direct: "' + String(e.text || '').slice(0, 300) + '"' })
+      } else if (r.outcome === 'expired') tryFyi(id, { to: e.from, from: 'watchdog', text: 'Your message to ' + e.to + ' was NOT delivered: the lead did not pass it on and ' + e.to + ' could not be reached for ' + Math.round(RELAY_LOOKBACK_MS / 3600000) + ' hours. Send it again if it still holds: "' + String(e.text || '').slice(0, 300) + '"' })
       appendLog(id, { kind: 'relay', from: e.from, to: e.to, of: e.t, relay: r.outcome, text: String(e.text || '').slice(0, 200), ...(e.request ? { request: e.request } : {}) })
       if (r.outcome === 'timed out') say(e.to, 'relay from ' + e.from + ' not forwarded in ' + Math.round(RELAY_MS / MIN) + ' min: delivered it direct, no copy to the lead')
     }
@@ -631,6 +740,7 @@ function tick() {
     const boss = (pOwner && ms.find((m) => m.name === pOwner)) || (h && h.starter ? ms.find((m) => m.name === h.starter) || lead : lead)
     const short = !!h && h.life === 'short'
     if (!h || (!short && !pOwner) || !boss || boss.state === 'working' || boss.state === 'blocked') continue
+    if (limitNear || S.limitStopped[boss.name]) { delete S.reviews[x.id]; continue } // it can't answer now: the time to answer begins again when it can
     const r = S.reviews[x.id] || (S.reviews[x.id] = {})
     const since = Date.parse(x.reviewAt || x.updated)
     if (!r.nudgedAt && t - since >= T.review) {
@@ -638,7 +748,9 @@ function tick() {
     } else if (r.nudgedAt && t - r.nudgedAt >= T.autoAccept) {
       if (DRY) { say(x.owner, 'would accept ' + x.id + ' (no answer from the lead)'); continue }
       const a = spawnSync('node', [TEAM, 'accept', x.id, '--auto', '--team', id], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: '' } })
-      say(x.owner, a.status === 0 ? x.id + ': no answer from ' + (boss === lead ? 'the lead' : boss.name) + ', accepted it' + (short ? ' and ended ' + x.owner : '') : 'could not accept ' + x.id + ': ' + (a.stderr || a.stdout || '').trim().split('\n')[0].slice(0, 160))
+      const by = answerOf(a), runs = short && by.notStopped // accepted, but the helper could not be ended
+      say(x.owner, a.status === 0 || by.accepted ? x.id + ': no answer from ' + (boss === lead ? 'the lead' : boss.name) + ', accepted it' + (runs ? ', but ' + x.owner + ' could not be ended (' + (by.why || 'no reason given') + ')' : short ? ' and ended ' + x.owner : '') : 'could not accept ' + x.id + ': ' + firstLine(a))
+      if (runs) owe('notstopped:' + x.owner, boss === lead ? 'lead' : boss.name, '<team-message from="watchdog">' + x.id + ' was accepted (no answer in time), but ' + x.owner + ' still runs: ' + (by.why || 'it could not be ended') + '. End it: team stop ' + x.owner + '</team-message>')
       delete S.reviews[x.id]
     }
   }
@@ -647,16 +759,19 @@ function tick() {
   //    work) is settled here; an unclear one goes to the lead in ONE batched line and closes after the countdown unless kept. Closing is team stop
   //    (snapshot + ended record), so team resume brings the member back.
   S.closing = S.closing || { pending: {} }
-  if (!process.env.CHATDECK_NO_IDLE_CLOSE) {
-    const pend = S.closing.pending, bd = boardOf(id).tasks.filter((x) => !isLocked(x, t)), reqs = requestsOf(id).filter((x) => x.status === 'open'), qs = questionsOf(id).filter((q) => q.status === 'open')
+  // Judged by what these files say: one that can't be read looks like a member without a task or a keep.
+  let readable = true
+  if (!DRY) try { boardToChange(id); for (const f of ['requests.json', 'questions.json']) changeTeamFile(id, f, [], () => null); changeTeamFile(id, 'keeps.json', {}, () => null); sweepKeeps(id); delete S.failed.closing } catch (e) { readable = false; failedAt('closing', 'team', 'idle members are not judged: ' + String(e.message).slice(0, 200)) }
+  if (!process.env.CHATDECK_NO_IDLE_CLOSE && readable) {
+    const pend = S.closing.pending, bd = boardOf(id).tasks.filter((x) => !isLocked(x, t)), reqs = requestsOf(id).filter((x) => x.status === 'open'), qs = questionsOf(id).filter((q) => q.status === 'open' || (q.status === 'answered' && q.delivered === false) || (q.status === 'defaulted' && q.told === false)) // also one whose answer is on its way
     const keeps = keepsOf(id), inst = readInstalled(), refs = [inst && inst.commit, 'origin/main', 'main', 'master'].filter(Boolean)
     const cands = []
     for (const m of ms) {
       const p = S.members[m.name]
-      if (m.role === 'lead' || m.life === 'short' || m.state === 'working' || m.state === 'blocked' || !p || !p.since) { delete pend[m.name]; continue }
+      if (m.role === 'lead' || m.life === 'short' || m.state === 'working' || m.state === 'blocked' || !p || !p.since || touched.has(m.name) || S.limitStopped[m.name]) { delete pend[m.name]; continue }
       if (ms.some((h) => h.life === 'short' && h.starter === m.name)) { delete pend[m.name]; continue } // T142: a member with a live helper it started is waiting on it, not idle
       const mine = bd.find((x) => x.owner === m.name && x.status !== 'done' && x.work_in && x.work_in.owner === m.name) // handed over: its work is in the folder it came with
-      const res = judge({ name: m.name, tasks: bd, reqs, questions: qs, keeps, cwd: mine ? workFolderOf(id, mine) : workdirOf(id, m.name), refs, t }, t - p.since)
+      const res = judge({ name: m.name, tasks: bd, reqs, questions: qs, keeps, cwd: mine ? workFolderOf(id, mine) : workdirOf(id, m.name), refs, t }, t - Math.max(p.since, p.toldAt || 0))
       if (res.verdict === 'keep' || res.verdict === 'wait') { delete pend[m.name]; continue }
       // The first pass after a start (or install) sends even a clear close through the batched line and the countdown, so the person can still keep it;
       // once the lead has been told (or there was nothing to tell), a later clear close is settled here at once.
@@ -667,12 +782,12 @@ function tick() {
     let closeOn = false; try { closeOn = idleCloseOf(teamInfo(id), healConfig().idle_close).on } catch {}
     const closeIt = (c) => {
       if (DRY) { say(c.name, 'would close (' + c.why + ')'); return }
+      if (resting('close:' + c.name)) return
       const r = spawnSync('node', [TEAM, 'stop', c.name, '--reason', 'idle close', '--team', id], { encoding: 'utf8', env: { ...process.env, HC_TERMINAL_ID: '' } })
       if (r.status === 0) {
-        say(c.name, 'closed: idle ' + c.idleMin + ' min, ' + c.why + ' (resume: team resume ' + c.name + ')'); delete pend[c.name]
-        if (closeOn) (S.closing.closedNote = S.closing.closedNote || []).push({ name: c.name, idleMin: c.idleMin, at: t })
-        else if (lead) tell('closed:' + c.name, 'lead', lead.address, '<team-message from="watchdog">' + c.name + ' was closed: idle ' + c.idleMin + ' min, ' + c.why + '. Its work is saved; bring it back with team resume ' + c.name + '.</team-message>', null)
-      } else say(c.name, 'could not close: ' + String(r.stderr || r.stdout).trim().split('\n')[0].slice(0, 160))
+        say(c.name, 'closed: idle ' + c.idleMin + ' min, ' + c.why + ' (resume: team resume ' + c.name + ')'); delete pend[c.name]; delete S.failed['close:' + c.name]
+        ;(S.closing.closedNote = S.closing.closedNote || []).push({ name: c.name, idleMin: c.idleMin, at: t }) // goes with the lead's next message
+      } else failedAt('close:' + c.name, c.name, 'could not close: ' + firstLine(r))
     }
     // Idle closing is opt-in (team heal set idle_close=on) (the Coordination countdown and Keep button exist; the default stays off until the lead turns it on): off, the lead only hears who the
     // candidates are, once each, and the watchdog stops nobody.
@@ -683,7 +798,8 @@ function tick() {
       if (DRY) for (const c of cands) say(c.name, 'close candidate (' + c.why + '): idle_close is off, only listed to the lead')
       else if (fresh.length && lead && lead.state !== 'working' && lead.state !== 'blocked' && tell('closing', 'lead', lead.address, '<team-message from="watchdog">' + candidateLine(cands, null) + '</team-message>', 'close candidates: ' + cands.map((c) => c.name).join(', ') + ' (told the lead; idle_close is off, nothing closes by itself)')) for (const c of cands) listed[c.name] = t
       if (!DRY) S.closing.pending = {}
-      if (!DRY) writeJson(stateFile, S)
+      if (!DRY && S.owed) payOwed()
+      save(S)
       return true
     }
     for (const c of cands.filter((x) => x.now)) closeIt(c)
@@ -696,7 +812,8 @@ function tick() {
       for (const c of ask) if (pend[c.name] && t - pend[c.name] >= CLOSE.grace) closeIt(c)
     } else if (ask.length && DRY) for (const c of ask) say(c.name, 'close candidate (' + c.why + '): closes after ' + Math.round(CLOSE.grace / MIN) + ' min')
   }
-  if (!DRY) writeJson(stateFile, S)
+  if (!DRY && S.owed) payOwed()
+  save(S)
   return true
 }
 
@@ -756,7 +873,9 @@ if (!CHILD) {
   }
   // Teams with no live members for 10 minutes: not watched (and nothing written) until a member is back.
   const paused = new Set()
-  let lastSelftestSweep = 0
+  let lastSelftestSweep = 0, lastTrim = 0
+  // Herdr has not answered for a long time: it is gone, and so is what there was to watch. The next team command starts a watchdog again.
+  const gaveUp = () => { if (silentSince && Date.now() - silentSince >= T.silent) { process.stdout.write('Herdr has not answered for an hour: watchdog stopped.\n'); process.exit(0) } }
   const round = () => {
     // The supervisor is gone (its terminal was closed or killed): so is this.
     if (process.ppid !== PARENT) process.exit(0)
@@ -765,6 +884,12 @@ if (!CHILD) {
     if (ALL && Date.now() - lastSelftestSweep >= 10 * MIN) {
       lastSelftestSweep = Date.now()
       try { for (const s of sweepSelftestLeaks()) process.stdout.write(new Date().toLocaleTimeString() + '  removed the leftover self-test team ' + s.team + ' (' + s.ageMin + ' min old, ' + s.terminals.length + ' terminal(s) closed' + (s.temp ? ', temp folder removed' : '') + ')\n') } catch (e) { crash('self-test sweep failed', e) }
+    }
+    // Files that only grow, looked at once a day.
+    if (Date.now() - lastTrim >= 24 * 60 * MIN) {
+      lastTrim = Date.now()
+      try { for (const f of [join(HOME, 'chatdeck-data', 'approvals.jsonl'), CRASHES]) trimOld(f, { days: 180 }) } catch (e) { crash('could not trim a log', e) }
+      for (const t of teams) trimWakes(t)
     }
     // Chatdeck was updated: exit, and the supervisor starts this again on the new code.
     if (watchdogCode().stamp !== CODE) {
@@ -775,6 +900,11 @@ if (!CHILD) {
     // nothing, since writing its state would bring the folder back as an empty team.
     if (!ALL && !existsSync(teamFile(id, ''))) process.exit(0)
     lsCache = ALL ? hcJson(['ls']) : null
+    if (ALL && (!lsCache || !Array.isArray(lsCache.terminals))) { // no answer is not "no terminals": nothing is decided on it, and nobody waits for more calls
+      lsCache = null; silentSince ||= Date.now(); gaveUp()
+      writeJson(GLOBAL, { ...readJson(GLOBAL, {}), code: CODE, beat: now(), pid: process.pid }); return
+    }
+    if (ALL) silentSince = null // it answers
     let active = 0
     for (const t of teams) {
       if (!existsSync(teamFile(t, ''))) { paused.delete(t); continue }
@@ -788,6 +918,7 @@ if (!CHILD) {
       paused.delete(t)
       let go = true
       try { go = tick() } catch (e) { process.stdout.write('tick failed for ' + t + ': ' + (e && e.stack || e) + '\n') }
+      gaveUp()
       if (go === false) {
         // Once: a live team whose name begins the same way makes this one be looked at again each round.
         if (!goneSaid.has(t)) appendLog(t, { kind: 'watch', from: 'watchdog', to: 'team', text: 'no live members for 10 minutes: watchdog stopped' })

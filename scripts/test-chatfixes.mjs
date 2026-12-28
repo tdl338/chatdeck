@@ -21,7 +21,7 @@ const { Chat } = await ui.load('chat.js')
 async function rewind(msgs, i, { slow = 0, reload = false } = {}) {
   let at = msgs.length, picked = null, ups = 0
   let reads = 0; const list = [...msgs.map((m) => m.split('\n')[0].slice(0, 40)), '(current)'], calls = []
-  ui.host.set({ shared: {}, checking: () => false, terminals: () => [], agents: () => [{ address: 't1', status: 'idle' }], hc: async (a) => {
+  ui.host.set({ shared: {}, checking: () => false, terminals: () => [], agents: () => [{ address: 't1', status: 'idle' }], exec: async () => ({ code: 0, stdout: "{}" }), hc: async (a) => {
     calls.push(a); if (a[0] === 'read' && reads++ < slow) return { code: 0, stdout: '❯ /rewind' }; if (a[0] === 'read') return { code: 0, stdout: picked === null ? list.map((l, k) => (k === at ? '❯ ' : '  ') + l).join('\n') : 'Picked' }
     if (a[0] === 'keys') { if (a[2] === 'up') { ups++; at = Math.max(0, at - 1) } if (a[2] === 'enter' && picked === null) picked = at } return { code: 0, stdout: '' } } })
   const items = msgs.map((text, k) => ({ k: 'user', id: 'm' + k, text })), v = Object.create(Chat.prototype), cx = mkCx(); Object.assign(v, { addr: 't1', data: { items }, status: () => 'idle' })
@@ -35,7 +35,7 @@ await t('Rewind picks the message asked for when several begin the same way', as
 })
 await t('a message that is not in the list: it stops at the top and says so', async () => {
   const m = ['a one', 'b two']; const v = await rewind([...m, 'gone'], 2); assert.equal(v.picked, 2)
-  let ups = 0; ui.host.set({ shared: {}, terminals: () => [], agents: () => [], hc: async (a) => { if (a[2] === 'up') ups++; return { code: 0, stdout: '❯ something else' } } })
+  let ups = 0; ui.host.set({ shared: {}, terminals: () => [], agents: () => [], exec: async () => ({ code: 0, stdout: "{}" }), hc: async (a) => { if (a[2] === 'up') ups++; return { code: 0, stdout: '❯ something else' } } })
   const it = { k: 'user', text: 'missing' }, c = Object.create(Chat.prototype), cx = mkCx(); Object.assign(c, { addr: 't1', data: { items: [it] }, status: () => 'idle' }); c.rewind(it, 'both', null, cx); await cx.settle(); assert.match(c.notice.text, /Couldn't find/); assert.ok(ups < 5, ups + ' times up')
 })
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Where a conversation's tokens and (estimated) money go, from its Claude Code transcript.
-//   node costreport.mjs [--since <iso>] [--json] <label>=<transcript.jsonl> ...
+//   node costreport.mjs [--since <90m, 12h, 7d, 2w or a date>] [--json] <label>=<transcript.jsonl> ...
 // Every step re-reads the whole context, so the report counts context reads per step and splits them by what is in the
 // context: thinking (estimated from output tokens, since transcripts don't keep its text), scripts the agent wrote,
 // what tools returned, the fixed part (system prompt, tool definitions), reminders, messages. Costs are estimates at
@@ -9,6 +9,7 @@ import { createReadStream, readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 import { priceOf } from './prices.mjs'
+import { parseSince } from './policy.mjs'
 const T = (s) => (s ? String(s).length : 0) / 3.5
 function userKind(t) {
   t = String(t).replace(/<\/?pasted_content[^>]*>/g, '').trim()
@@ -114,7 +115,9 @@ async function analyze(path, since) {
 }
 
 const argv = process.argv.slice(2)
-const since = argv.includes('--since') ? argv[argv.indexOf('--since') + 1] : null
+const sinceArg = argv.includes('--since') ? argv[argv.indexOf('--since') + 1] : null, since = sinceArg == null ? null : parseSince(sinceArg)
+// Taken as it is, "yesterday" would be later than every time in the transcript: a report of nothing.
+if (sinceArg != null && !since) { process.stderr.write('--since is 90m, 12h, 7d, 2w or a date like 2026-12-01 (not "' + sinceArg + '")\n'); process.exit(1) }
 const asJson = argv.includes('--json')
 const inputs = argv.filter((a, i) => a.includes('=') && argv[i - 1] !== '--since')
 const rows = []

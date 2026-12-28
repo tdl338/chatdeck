@@ -131,6 +131,7 @@ const guardFiles = (dir) => { mkdirSync(join(dir, 'chatdeck-data'), { recursive:
 const relApp = join(tmp, 'relapp'); guardFiles(relApp); process.env.HERDR_APP_HOME = relApp
 const relRepo = mkRepo('rel'); sh(relRepo, 'switch', '-q', '-c', 'feat/ship'); write(relRepo, 'mods/chatdeck/bin/a.mjs', 'ship\n'); sh(relRepo, 'commit', '-qam', 'ship')
 const fake = (over = {}) => { const calls = []; const run = (cmd, args, o = {}) => { calls.push({ cmd, args, token: (o.env || {}).GH_TOKEN }); const key = cmd + ' ' + args.filter((a) => !a.startsWith('-c') && !/credential/.test(a)).join(' ')
+  if (cmd === 'gh' && args.includes('mergeCommit')) return { code: 0, out: 'a'.repeat(40), err: '' } // what GitHub says once the PR is merged
   for (const [re, r] of Object.entries(over)) if (new RegExp(re).test(key)) return r
   if (cmd === 'gh' && args[0] === 'auth') return { code: 0, out: 'ghp_' + 'T'.repeat(30), err: '' }
   if (cmd === 'git' && /\bpush\b/.test(key)) return { code: 0, out: '', err: '' }

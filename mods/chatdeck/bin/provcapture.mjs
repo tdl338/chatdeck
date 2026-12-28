@@ -65,8 +65,9 @@ function snapshot(root, session) {
     const st = statSync(src); utimesSync(idx, st.atime, st.mtime)
   } } } catch {}
   const env = { GIT_INDEX_FILE: idx }
-  if (git(root, ['add', '-A', '--', '.'], env).code !== 0) return null
+  if (git(root, ['add', '-A', '--', '.'], env).code !== 0) { try { rmSync(idx, { force: true }) } catch {} return null }
   const w = git(root, ['write-tree'], env)
+  try { rmSync(idx, { force: true }) } catch {} // made anew each time: left there, every conversation would keep one
   return w.code === 0 ? w.out.trim() : null
 }
 

@@ -199,7 +199,7 @@ await t('the log: exact command text in the team log (0600), only the class in a
   assert.equal(IO.trimLog(f, now), 2); assert.deepEqual(readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l).a), [3, 4])
   assert.equal(IO.trimLog(f, now), 0, 'nothing old: not rewritten')
   // through logVerdict, with a clock
-  const home2 = join(tmp0, 'h2'); IO.logVerdict(home2, { team, member, tool: 'Bash', ti: { command: 'old' }, d: { verdict: 'person', tier: 1, rule: 'x' }, now: now - 40 * 86400e3 })
+  const home2 = join(tmp0, 'h2'); IO.logVerdict(home2, { team, member, tool: 'Bash', ti: { command: 'x' }, d: { verdict: 'person', tier: 1, rule: 'x' }, now }); assert.ok(!existsSync(home2), 'a deleted team does not come back'); mkdirSync(join(home2, 'chatdeck-data', 'teams', team), { recursive: true }); IO.logVerdict(home2, { team, member, tool: 'Bash', ti: { command: 'old' }, d: { verdict: 'person', tier: 1, rule: 'x' }, now: now - 40 * 86400e3 })
   IO.logVerdict(home2, { team, member, tool: 'Bash', ti: { command: 'new' }, d: { verdict: 'approve', tier: 1, rule: 'allow-list' }, now })
   assert.deepEqual(IO.readAuto(home2, team).map((x) => x.input), ['new'])
   // team approvals --auto shows it

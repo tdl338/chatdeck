@@ -5,11 +5,24 @@
 // so the in-terminal status line stays empty and Herdr's bar shows it instead.
 // Set CHATDECK_STATUSLINE_TEXT=1 to also print a one-line summary.
 // Also callable: saveStatus(inputText, env) returns what to print (the helper, helper.mjs, runs it this way).
-import { readFileSync, writeFileSync, mkdirSync, renameSync, realpathSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, renameSync, realpathSync, existsSync, readdirSync, statSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { memberContext, tierStatus } from './tokens.mjs'
+
+// Two files per conversation, for good, would slow down everything that reads this folder. Gone after a month, once Claude Code has deleted the conversation
+// itself: then nothing can be read from them any more.
+const KEEP_MS = 30 * 86400000
+export function prune(dir, now = Date.now()) {
+  let names = []; try { names = readdirSync(dir) } catch {}
+  for (const n of names) try {
+    const f = join(dir, n), age = now - statSync(f).mtimeMs
+    if (/\.tmp$/.test(n) ? age < 3600000 : !n.endsWith('.json') || age < KEEP_MS) continue
+    let j = null; if (n.endsWith('.json')) try { j = JSON.parse(readFileSync(f, 'utf8')) } catch {}
+    if (!j || !j.transcript_path || !existsSync(j.transcript_path)) rmSync(f, { force: true })
+  } catch {}
+}
 
 export function saveStatus(input, env = process.env) {
   let data
@@ -24,6 +37,7 @@ export function saveStatus(input, env = process.env) {
     if (!/^[\w.-]+$/.test(name)) return
     const p = join(dir, name + '.json')
     // A temporary name of its own: the helper and a script started at the same moment never share one.
+    if (!existsSync(p)) prune(dir) // a conversation that just began: rarely enough to look at the whole folder
     const tmp = p + '.' + process.pid + '.' + Math.random().toString(36).slice(2, 8) + '.tmp'
     try { writeFileSync(tmp, record); renameSync(tmp, p) } catch {}
   }

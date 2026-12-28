@@ -4,6 +4,7 @@
 //   git-author   enforced: commits in that repo are made as this author (set in a member's worktree at start; the gate refuses any other)
 // Built-in enforced rules (not stored, listed by `team rules list`): the gate's push/pr/release/install refusals, helpers over members
 // (the lead's `team start` without --helper needs --reason) and the audit/scan defaults (read-only toward external systems, no downloads).
+import { changeFile } from './safefile.mjs'
 import { realpathSync } from 'node:fs'
 import { join, resolve, dirname, basename } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -79,16 +80,16 @@ export function briefText(home, { team, repo } = {}) {
 
 /** Adds a rule. rec: { scope, team?, repo?, source, kind, text?, author? }. Returns the stored rule. */
 export function addRule(home, rec) {
-  const all = readRules(home)
-  const n = all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1
-  const r = { id: 'S' + n, ...rec, at: now() }
-  all.push(r); writeJson(rulesFile(home), all); return r
+  return changeFile(rulesFile(home), [], (all) => {
+    const n = all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1, r = { id: 'S' + n, ...rec, at: now() }
+    all.push(r); return r
+  })
 }
 export function removeRule(home, id) {
-  const all = readRules(home), i = all.findIndex((r) => r.id.toLowerCase() === String(id).toLowerCase())
-  if (i < 0) return null
-  const [gone] = all.splice(i, 1); writeJson(rulesFile(home), all); return gone
+  return changeFile(rulesFile(home), [], (all) => { const i = all.findIndex((r) => r.id.toLowerCase() === String(id).toLowerCase()); return i < 0 ? null : all.splice(i, 1)[0] })
 }
+/** Takes a deleted team's rules away; what they were. */
+export const dropTeamRules = (home, team) => changeFile(rulesFile(home), [], (all) => { const mine = all.filter((r) => r.scope === 'team' && r.team === team); if (!mine.length) return null; for (const r of mine) all.splice(all.indexOf(r), 1); return mine })
 
 export function ruleLine(r) {
   const where = r.scope === 'global' ? 'global' : r.scope === 'team' ? 'team ' + r.team : 'repo ' + r.repo

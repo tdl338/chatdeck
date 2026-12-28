@@ -16,6 +16,7 @@
 // beats (a late beat would bill time you did not spend). Billing projects live in aw/projects.json (set from the sidebar or `team aw project`).
 // CHATDECK_AW_DIR moves the files (tests). With CHATDECK_AW_TEST=1 the daemon refuses AW's real port (5600).
 // T211: test runs are also recognised by a HERDR_APP_HOME that is not the real one (awTestRun).
+import { changeFile } from './safefile.mjs'
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, statSync, appendFileSync, realpathSync } from 'node:fs'
 import { join, dirname, basename, resolve } from 'node:path'
@@ -40,9 +41,7 @@ export function writeJson(f, o) {
 export const files = () => ({ config: join(dir(), 'config.json'), projects: join(dir(), 'projects.json'), focus: join(dir(), 'focus.json'), status: join(dir(), 'status.json'), log: join(dir(), 'aw.log') })
 export const loadConfig = () => normalizeConfig(readJson(files().config, {}))
 export function saveConfig(patch) {
-  const raw = readJson(files().config, {}), next = { ...(raw && typeof raw === 'object' ? raw : {}), ...patch }
-  writeJson(files().config, next)
-  return normalizeConfig(next)
+  return changeFile(files().config, {}, (c) => normalizeConfig(Object.assign(c, patch)), { ascii: true })
 }
 
 // ---- billing projects: {teams: {<team id>: name}, spaces: {<space id>: {project, name, folder}}, convos: {<session id>: name}}
@@ -54,12 +53,13 @@ export function setProject(kind, id, name, meta = {}) {
   id = String(id || '').trim()
   if (!id || id.length > 200) throw new Error('say which ' + kind + ' (its id)')
   name = String(name ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120)
-  const p = loadProjects()
-  if (!name) { delete p[slot][id]; writeJson(files().projects, p); return { cleared: true } }
+  return changeFile(files().projects, {}, (p) => {
+  p[slot] ??= {}
+  if (!name) { const had = p[slot][id]; if (had === undefined) return { cleared: false }; delete p[slot][id]; return { cleared: true, was: had } }
   if (kind === 'space') p.spaces[id] = { project: name, name: String(meta.name || p.spaces[id]?.name || '').slice(0, 120), folder: String(meta.folder || p.spaces[id]?.folder || '').slice(0, 300) }
   else p[slot][id] = name
-  writeJson(files().projects, p)
   return { project: name }
+  }, { ascii: true })
 }
 
 // T211 item 8: a test run never reaches the person's real ActivityWatch (port 5600, their billing time): CHATDECK_AW_TEST is set, or
@@ -205,7 +205,7 @@ async function main(argv) {
       await new Promise((r) => setTimeout(r, 1000))
     }
   }
-  if (cmd === 'on' || cmd === 'off') { saveConfig({ enabled: cmd === 'on' }); say(cmd === 'on' ? 'On. Your focused Herdr time goes to the AW at ' + loadConfig().url + ' within a few seconds (Chatdeck starts the watcher by itself).' : 'Off. Nothing more is sent. What AW already has stays.'); return }
+  if (cmd === 'on' || cmd === 'off') { try { saveConfig({}) } catch (e) { return fail(e.message) } saveConfig({ enabled: cmd === 'on' }); say(cmd === 'on' ? 'On. Your focused Herdr time goes to the AW at ' + loadConfig().url + ' within a few seconds (Chatdeck starts the watcher by itself).' : 'Off. Nothing more is sent. What AW already has stays.'); return }
   if (cmd === 'status' || cmd === undefined) {
     const s = readJson(files().status, null), cfg = loadConfig()
     say(rest.includes('--json') ? { config: cfg, status: s } : human(s, cfg)); return
@@ -219,7 +219,7 @@ async function main(argv) {
     else if (k === 'host') val = !v || v === 'auto' ? null : v
     else if (k === 'title' && v === 'auto') val = null
     else { val = parseOnOff(v); if (val === null) return fail(k + ' takes on, off' + (k === 'title' ? ' or auto' : '')) }
-    saveConfig({ [k]: val }); say('Set ' + k + '.'); return
+    try { saveConfig({ [k]: val }) } catch (e) { return fail(e.message) } say('Set ' + k + '.'); return
   }
   if (cmd === 'project') {
     const [sub, kind, id, ...nameParts] = rest
@@ -238,7 +238,8 @@ async function main(argv) {
       else if (nameParts[i] === '--team') i++
       else words.push(nameParts[i])
     }
-    try { const r = setProject(kind, id, sub === 'clear' ? '' : words.join(' '), meta); say(r.cleared ? 'Cleared.' : 'Billing project for ' + kind + ' ' + id + ': ' + r.project + '. It applies to time from now on.') } catch (e) { fail(String(e.message || e)) }
+    if (sub === 'set' && !words.join('').trim()) return fail('give the project\'s name: project set ' + (kind || 'team') + ' ' + (id || '<id>') + ' <name> (project clear takes it away)')
+    try { const r = setProject(kind, id, sub === 'clear' ? '' : words.join(' '), meta); say(r.cleared === false ? 'There was no billing project for ' + kind + ' ' + id + '.' : r.cleared ? 'Cleared.' : 'Billing project for ' + kind + ' ' + id + ': ' + r.project + '. It applies to time from now on.') } catch (e) { fail(String(e.message || e)) }
     return
   }
   fail('aw.mjs daemon | on | off | status [--json] | set key=value | project list|set|clear')

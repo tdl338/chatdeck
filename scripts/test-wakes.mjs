@@ -25,6 +25,7 @@ t('causeFor: earliest unconsumed cause in the window; none means the person', ()
   assert.equal(W.causeFor(cs, 'a', T0 + W.CAUSE_WINDOW_MS + 20000).cause, 'person', 'a stale cause (an FYI that landed mid-turn) is not what started this turn')
 })
 t('noteCause and appendWake write jsonl under the team folder; readWakes filters by time', () => {
+  W.noteCause('tm', 'a', 'resume', 'you'); assert.deepEqual(W.readCauses('tm'), [], 'a deleted team does not come back'); mkdirSync(join(home, 'chatdeck-data', 'teams', 'tm'), { recursive: true })
   W.noteCause('tm', 'a', 'resume', 'you'); W.appendWake('tm', { at: iso(T0), member: 'a', cause: 'resume', secs: 1, tok: { in: 1, out: 1, cacheRead: 0, cacheWrite: 0, calls: 1 } })
   assert.equal(W.readCauses('tm')[0].cause, 'resume'); assert.equal(W.readWakes('tm', T0 - 1).length, 1); assert.equal(W.readWakes('tm', T0 + 1).length, 0)
   W.noteCause('', 'a', 'x'); W.noteCause('tm', '', 'x')  // ignored, no throw

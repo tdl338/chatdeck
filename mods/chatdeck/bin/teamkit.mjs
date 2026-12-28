@@ -3,11 +3,14 @@
 import { hcSpawn } from './hcguard.mjs'
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, renameSync, existsSync, realpathSync, rmSync, chmodSync } from 'node:fs'
-import { join, dirname, resolve } from 'node:path'
+import { join, dirname, resolve, sep } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { appendLogLine, archiveLog as archiveLogIn, readLogSince } from './logarchive.mjs'
 import { asShaped } from './qshape.mjs'
+import { writeWhole, withLock } from './safefile.mjs'
+import { terminalNow } from './hcguard.mjs'
+export { writeWhole, terminalNow }
 
 export const HOME = process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app')
 export const ROOT = join(HOME, 'chatdeck-data', 'teams')
@@ -22,9 +25,11 @@ export function codeStamp(files) {
   const stamp = files.map((f) => { try { const s = statSync(new URL(f, import.meta.url)); at = Math.max(at, s.mtimeMs); return s.size + '@' + Math.round(s.mtimeMs) } catch { return '-' } }).join(' ')
   return { stamp, at }
 }
-export const watchdogCode = () => codeStamp(['watchdog.mjs', 'teamkit.mjs', 'logarchive.mjs', 'wakes.mjs', 'compactrules.mjs', 'prices.mjs', 'relay.mjs'])
+// Everything the watchdog and the helper load, also by way of another file: one left out of the list changes without them starting again.
+const WATCH_ALSO = ['autoresume.mjs', 'handoff.mjs', 'known.mjs', 'jev.mjs', 'policy.mjs', 'approvals.mjs', 'stages.mjs', 'subtasks.mjs', 'devmode.mjs', 'heal.mjs', 'healtier.mjs', 'qshape.mjs', 'tokens.mjs', 'unhandled.mjs', 'release.mjs', 'usagelimit.mjs', '../lib/resumable.js']
+export const watchdogCode = () => codeStamp(['watchdog.mjs', 'teamkit.mjs', 'logarchive.mjs', 'wakes.mjs', 'compactrules.mjs', 'prices.mjs', 'relay.mjs', 'safefile.mjs', 'hcguard.mjs', 'closing.mjs', 'wip.mjs', ...WATCH_ALSO])
 // Everything the helper (helper.mjs) loads: when any of it changes, the helper starts again on the new code.
-export const HELPER_FILES = ['helper.mjs', 'helperjobs.mjs', 'helperworker.mjs', 'helperhooks.mjs', 'tokens.mjs', 'prices.mjs', 'teamkit.mjs', 'logarchive.mjs', 'transcript.mjs', 'unhandled.mjs', 'history.mjs', 'running.mjs', 'taskgate.mjs', 'gaterules.mjs', 'artifactcheck.mjs', 'statusline.mjs', 'provdb.mjs', 'provcapture.mjs', 'provsym.mjs', 'provworker.mjs', 'provwhy.mjs', 'provlink.mjs']
+export const HELPER_FILES = ['helper.mjs', 'helperjobs.mjs', 'helperworker.mjs', 'helperhooks.mjs', 'tokens.mjs', 'prices.mjs', 'teamkit.mjs', 'safefile.mjs', 'hcguard.mjs', 'logarchive.mjs', 'transcript.mjs', 'unhandled.mjs', 'history.mjs', 'running.mjs', 'taskgate.mjs', 'gaterules.mjs', 'artifactcheck.mjs', 'statusline.mjs', 'provdb.mjs', 'provcapture.mjs', 'provsym.mjs', 'provworker.mjs', 'provwhy.mjs', 'provlink.mjs', 'approvals.mjs', 'autoapprove.mjs', 'autoapproveio.mjs', 'policy.mjs', 'qshape.mjs', 'questions.mjs', 'release.mjs', 'rules.mjs', 'links.mjs', 'wip.mjs', 'artifacts.mjs', 'known.mjs']
 export const helperCode = () => codeStamp(HELPER_FILES)
 
 // A call that does not answer in HC_TIMEOUT_MS is killed and counts as failed: a stuck hc must not freeze the watchdog
@@ -47,14 +52,20 @@ export const hcJson = (args) => { const r = hc([...args, '--json']); try { retur
 export const labelsOf = (t) => (t && (t.labels || (t.terminal && t.terminal.labels))) || {}
 
 export function readJson(path, fallback) { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return fallback } }
-// Written whole to a side file first, so a reader never sees half a file.
-export function writeJson(path, v) { mkdirSync(dirname(path), { recursive: true }); writeWhole(path, JSON.stringify(v, null, 2)) }
-/** Writes a file in one step (a reader never sees half of it), through a link to it and with the permissions it had. The temp name is this process's own: two writers never share one. */
-export function writeWhole(path, text) {
-  let to = path, mode = null; try { to = realpathSync(path); mode = statSync(to).mode & 0o777 } catch {}
-  const tmp = to + '.' + process.pid + '.tmp'
-  try { writeFileSync(tmp, text, mode === null ? {} : { mode }); if (mode !== null) try { chmodSync(tmp, mode) } catch {} ; renameSync(tmp, to) } catch (e) { try { rmSync(tmp, { force: true }) } catch {} throw e }
+// Written whole to a side file first, so a reader never sees half a file. Only team new makes a team's folder: a late write (the watchdog in the middle of a
+// look, a member that still runs) must not bring a deleted team back as an empty one.
+export function writeJson(path, v) {
+  const team = path.startsWith(ROOT + sep) ? path.slice(ROOT.length + 1).split(sep)[0] : null
+  if (team && !existsSync(dirOf(team))) throw boardError('There is no team ' + team + ' any more, so nothing was saved')
+  mkdirSync(dirname(path), { recursive: true }); writeWhole(path, JSON.stringify(v, null, 2))
 }
+/** What the status line saved about the conversation in a terminal, or null. Terminal addresses are given out again: with a session id, a file that is about another conversation is not taken. */
+export function sessionFileOf(address, sessionId = null) {
+  const j = address ? readJson(join(SESSIONS, address + '.json'), null) : null
+  return !j || typeof j !== 'object' || (sessionId && j.session_id !== sessionId) ? null : j
+}
+/** A time as the person's clock shows it: "YYYY-MM-DD HH:MM" ('' when there is none). */
+export const localStamp = (at) => { const d = new Date(at), p = (n) => String(n).padStart(2, '0'); return at == null || Number.isNaN(d.getTime()) ? '' : d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) }
 export const teamFile = (id, name) => join(dirOf(id), name)
 export function appendLog(id, entry) { appendLogLine(dirOf(id), { t: now(), ...entry }) }
 export const readLog = (id) => readLogSince(dirOf(id)) // a damaged line is skipped, the rest is read
@@ -67,17 +78,19 @@ export const readLogSinceOf = (id, since) => readLogSince(dirOf(id), since)
 // ---- Usage limits ----------------------------------------------------------------------------
 // Claude Code reports them in the status-line JSON, which Chatdeck's bridge saves per terminal.
 const span = (ms) => { const m = Math.max(0, Math.round(ms / 60000)); return m >= 1440 ? Math.floor(m / 1440) + 'd ' + Math.floor((m % 1440) / 60) + 'h' : m >= 60 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : m + 'm' }
+// Each window (5-hour, weekly) is taken from the newest session that reported it: the newest session of all may not have both.
 export function latestLimits() {
-  let best = null, bestAt = 0
+  const best = {}, seen = {}; let bestAt = 0
   let files = []; try { files = readdirSync(SESSIONS).filter((f) => f.endsWith('.json')) } catch {}
   for (const f of files) {
     const p = join(SESSIONS, f)
     let mt = 0; try { mt = statSync(p).mtimeMs } catch { continue }
-    if (mt <= bestAt) continue
-    const j = readJson(p, null)
-    if (j && j.rate_limits) { best = j.rate_limits; bestAt = mt }
+    if (mt <= bestAt && mt <= Math.min(seen.five_hour || 0, seen.seven_day || 0)) continue
+    const j = readJson(p, null); if (!j || !j.rate_limits) continue
+    for (const [k, v] of Object.entries(j.rate_limits)) if (v && !(mt <= seen[k])) { best[k] = v; seen[k] = mt }
+    bestAt = Math.max(bestAt, mt)
   }
-  return best ? { limits: best, seenAt: new Date(bestAt).toISOString() } : null
+  return bestAt ? { limits: best, seenAt: new Date(bestAt).toISOString() } : null
 }
 export function usage() {
   const l = latestLimits()
@@ -201,17 +214,6 @@ export function saveBoard(id, b) { writeJson(teamFile(id, 'board.json'), b) }
 // ---- One change to the board at a time ------------------------------------------------------------
 // A change reads the whole board, edits it and writes it all back. Members, the lead, the gate and the watchdog do that at the same moment, and without a
 // lock the later write takes back the earlier one. So every change runs in withBoardLock, and reads the board there with boardToChange.
-const LOCK_STEP_MS = 5, LOCK_GONE_MS = 10000, LOCK_GIVE_UP_MS = 30000
-const heldLocks = new Set()
-const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-const lockText = (f) => { try { return readFileSync(f, 'utf8') } catch { return null } }
-const holderGone = (text) => { const pid = parseInt(text, 10); if (!(pid > 0)) return false; try { process.kill(pid, 0); return false } catch (e) { return e.code === 'ESRCH' } }
-// Takes away a lock whose holder is gone. Only one waiter at a time, and only the lock it looked at: never one that somebody took since.
-function breakLock(lock, holder) {
-  const guard = lock + '.break'
-  try { writeFileSync(guard, '', { flag: 'wx' }) } catch { try { if (Date.now() - statSync(guard).mtimeMs > LOCK_GONE_MS) rmSync(guard, { force: true }) } catch {} return }
-  try { if (lockText(lock) === holder) rmSync(lock, { force: true }) } catch {} finally { try { rmSync(guard, { force: true }) } catch {} }
-}
 /**
  * Runs fn while no other process changes the team's board. Inside another withBoardLock of the same team it just runs. A lock whose program is gone is taken
  * over at once, one that nobody lets go of after 10 s (a change takes milliseconds). When it can't get its turn it throws: a change is never made without the lock.
@@ -219,24 +221,9 @@ function breakLock(lock, holder) {
  */
 export function withBoardLock(id, fn) {
   const lock = teamFile(id, 'board.lock')
-  if (heldLocks.has(lock) || !existsSync(dirOf(id))) return fn() // no team folder: there is no board to protect, and it must not come back
-  const mine = process.pid + ' ' + randomUUID()
-  for (let waited = 0, seen = null, since = 0; ; waited += LOCK_STEP_MS) {
-    try { writeFileSync(lock, mine, { flag: 'wx' }); break } catch (e) { if (e.code !== 'EEXIST' && !(process.platform === 'win32' && ['EPERM', 'EBUSY'].includes(e.code))) throw e } // Windows: a lock that is just being removed
-    const holder = lockText(lock)
-    if (holder !== seen) { seen = holder; since = waited }
-    if (holder !== null && (holderGone(holder) || waited - since >= LOCK_GONE_MS)) breakLock(lock, holder)
-    if (waited >= LOCK_GIVE_UP_MS) throw boardError('The task board is busy, so nothing was changed. Try again. If it stays busy, delete ' + lock)
-    pause(LOCK_STEP_MS)
-  }
-  heldLocks.add(lock)
-  try { return fn() } finally {
-    heldLocks.delete(lock)
-    for (let i = 0; i < 20 && lockText(lock) === mine; i++) { try { rmSync(lock, { force: true }) } catch { pause(LOCK_STEP_MS) } }
-  }
+  if (!existsSync(dirOf(id))) return fn() // no team folder: there is no board to protect, and it must not come back
+  return withLock(lock, fn, () => boardError('The task board is busy, so nothing was changed. Try again. If it stays busy, delete ' + lock))
 }
-// A command that ends in the middle (a refusal exits at once) lets go of the board too.
-process.on('exit', () => { for (const l of heldLocks) if (parseInt(lockText(l), 10) === process.pid) { try { rmSync(l, { force: true }) } catch {} } })
 const boardError = (m) => Object.assign(new Error(m), { code: 'BOARD' })
 /** The board, to change it: like boardOf, but a board that is there and can't be read is an error. Taken for empty, it would be saved as empty. */
 export function boardToChange(id) {
@@ -262,7 +249,7 @@ export const changeTeamFile = (id, name, empty, fn) => withBoardLock(id, () => {
   const r = fn(v); if (r !== null) writeJson(f, v); return r
 })
 const nextNo = (all) => all.reduce((m, x) => Math.max(m, Number(String(x.id).slice(1)) || 0), 0) + 1
-const addTo = (id, name, make) => { mkdirSync(dirOf(id), { recursive: true }); return changeTeamFile(id, name, [], (all) => { const rec = make(all); all.push(rec); return rec }) }
+const addTo = (id, name, make) => changeTeamFile(id, name, [], (all) => { const rec = make(all); all.push(rec); return rec })
 /** Sets fields of team.json. Returns the whole of it. */
 export const setTeam = (id, patch) => changeTeamFile(id, 'team.json', {}, (o) => Object.assign(o, patch))
 /** Adds a decision. Returns { d, before, all }: before is the list without it (the kinds it changes are worked out from the two). */
@@ -318,7 +305,6 @@ export const archiveDone = (id, { olderMs = 0, t = Date.now(), dry = false } = {
   }
   if (dry || !move.length) return { archived: move.map((x) => x.id), kept, dry }
   ensureNextId(id, b) // before the ids leave the board: the counter must already be past them
-  mkdirSync(dirOf(id), { recursive: true })
   appendFileSync(archiveFile(id), move.map((x) => JSON.stringify({ ...x, archivedAt: now() })).join('\n') + '\n')
   const gone = new Set(move.map((x) => x.id)); b.tasks = b.tasks.filter((x) => !gone.has(x.id)); saveBoard(id, b)
   return { archived: move.map((x) => x.id), kept, dry }
@@ -327,7 +313,7 @@ export const archiveDone = (id, { olderMs = 0, t = Date.now(), dry = false } = {
 export const doneIdsOf = (id, tasks = boardOf(id).tasks) => new Set([...tasks.filter((t) => t.status === 'done').map((t) => t.id), ...readArchive(id).map((t) => t.id)])
 // Task titles stay short on the board: a longer one (from a message or a start) is cut to TITLE_MAX and the whole text goes to the brief.
 export const TITLE_MAX = 80
-export function addTask(id, t, by) { mkdirSync(dirOf(id), { recursive: true }); return withBoardLock(id, () => {
+export function addTask(id, t, by) { return withBoardLock(id, () => {
   const b = boardToChange(id); const tid = takeTaskId(id, b)
   const full = String(t.title || '').trim()
   const cut = full.length > TITLE_MAX ? full.slice(0, TITLE_MAX - 1).replace(/\s+\S*$/, '') + '…' : full
@@ -368,8 +354,12 @@ export const orderTasks = (id, ids, by) => withBoardLock(id, () => {
 })
 /** T126: a task with a not_before time (ISO) is locked until then: next/take/start skip it (like an unfinished --after) and nobody is nagged about it. */
 export const isLocked = (t, at = Date.now()) => Boolean(t && t.not_before && Date.parse(t.not_before) > at)
-/** Todo tasks whose unlock time has come and whose owner (or the lead, when unowned) has not been told yet. */
-export const unlockedUntold = (id, at = Date.now()) => boardOf(id).tasks.filter((t) => t.status === 'todo' && t.not_before && Date.parse(t.not_before) <= at && !t.unlock_told)
+/** Todo tasks whose unlock time has come and whose owner (or the lead, when unowned) has not been told yet. One that still waits for another task can't be taken: it is told once that one is done. */
+export const unlockedUntold = (id, at = Date.now()) => {
+  const b = boardOf(id).tasks, open = b.filter((t) => t.status === 'todo' && t.not_before && Date.parse(t.not_before) <= at && !t.unlock_told)
+  const done = open.some((t) => t.after) ? doneIdsOf(id, b) : null
+  return open.filter((t) => !t.after || done.has(t.after))
+}
 export function nextTaskFor(id, name, at = Date.now()) {
   const b = boardOf(id); const done = doneIdsOf(id, b.tasks)
   const ready = b.tasks.filter((t) => t.status === 'todo' && (!t.after || done.has(t.after)) && !isLocked(t, at)).sort(byRank)
@@ -379,17 +369,24 @@ export function nextTaskFor(id, name, at = Date.now()) {
 export const claimNext = (id, name, patch, what) => withBoardLock(id, () => { const t = nextTaskFor(id, name); return t && changeTask(id, t.id, { owner: name, status: 'doing', ...patch }, name, what) })
 
 // ---- Permissions: rules proposed from the commands members actually ran -----------------------
-const RISKY = /^(rm|del|rmdir|rd|remove-item|format|mkfs|dd|sudo|chmod|chown|curl|wget|invoke-webrequest|iwr|invoke-restmethod|irm|ssh|scp|kill|taskkill|stop-process|shutdown|reg|set-executionpolicy|powershell|pwsh|cmd|bash|sh)\b|^git (push|reset|clean|rebase|checkout|restore|branch -D|tag -d)|^npm (publish|unpublish)|^gh (repo delete|release|pr merge)/i
-const SAFE = /^(ls|dir|cat|type|head|tail|wc|rg|grep|find|echo|pwd|cd|which|where|get-childitem|get-content|test-path|sort|uniq|diff|stat|date)\b|^git (status|diff|log|show|blame|ls-files|rev-parse|branch$)|^node --check|^hc (ls|get|read|wait)|^team\b|^node \S*team\.mjs$|^npx (tsc|eslint|prettier --check)/i
+// The patterns end at the end of a word: sort-package-json is not sort.
+const RISKY = /^(rm|del|rmdir|rd|remove-item|format|mkfs|dd|sudo|chmod|chown|curl|wget|invoke-webrequest|iwr|invoke-restmethod|irm|ssh|scp|kill|taskkill|stop-process|shutdown|reg|set-executionpolicy|powershell|pwsh|cmd|bash|sh)(?![\w-])|^git (push|reset|clean|rebase|checkout|restore|branch (.* )?(-[a-zA-Z]*[dDmMfcC]|--(delete|move|copy|force))\b|tag (.* )?(-[a-zA-Z]*[df]|--(delete|force))\b)|^npm (publish|unpublish)\b|^gh (repo (delete|edit|archive|rename)|release|pr (merge|close)|secret|workflow run)\b|^find\b.*\s-(delete|exec|execdir|ok|okdir|fprint\w*|fls)\b|^date\b.*\s(-s|--set)\b/i
+const SAFE = /^(ls|dir|cat|type|head|tail|wc|rg|grep|echo|pwd|cd|which|where|get-childitem|get-content|test-path|sort|uniq|diff|stat)(?![\w-])|^git (status|diff|log|show|blame|ls-files|rev-parse)(?![\w-])|^node --check|^hc (ls|get|read|wait)(?![\w-])|^team(?![\w-])|^node \S*team\.mjs$|^npx (tsc|eslint|prettier --check)/i
 const TWO = /^(npm|npx|pnpm|yarn|git|node|hc|team|expo|eas|gh|python|py|pip|cargo|go|dotnet|deno|bun)$/i
+// The first command of a line, without a cd and NAME=value words in front of it; git -C <folder> is left out, since what git does comes after it.
+const firstCommand = (cmd) => String(cmd || '').trim().replace(/^(?:cd\s+[^&;|]+(?:&&|;)\s*)+/, '').split(/\s*(?:&&|\|\||;|\|)\s*/)[0].trim()
+  .replace(/^(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"']*)\s+)+/, '').replace(/^git((?:\s+-C\s+(?:"[^"]*"|'[^']*'|\S+))+)(?=\s)/, 'git')
 export function prefixOf(cmd) {
-  const c = String(cmd || '').trim().replace(/^(?:cd\s+[^&;|]+(?:&&|;)\s*)+/, '').split(/\s*(?:&&|\|\||;|\|)\s*/)[0].trim()
-  if (!c || /^[\$({]/.test(c)) return null
+  const c = firstCommand(cmd)
+  if (!c || /^[\$({]/.test(c) || /^[A-Za-z_]\w*=/.test(c)) return null
   const w = c.split(/\s+/).map((x) => x.replace(/^['"]|['"]$/g, ''))
   if (w[0].includes('/') || w[0].includes('\\')) return null
-  return TWO.test(w[0]) && w[1] && !w[1].startsWith('-') ? w[0] + ' ' + w[1] : w[0]
+  // git -C <dir> push: a rule is matched from the first word on, so one for "git push" would not cover it, and one for "git" would cover far too much.
+  if (!String(cmd).includes(c) || (TWO.test(w[0]) && w[1] && w[1].startsWith('-'))) return null
+  return TWO.test(w[0]) && w[1] ? w[0] + ' ' + w[1] : w[0]
 }
-export const riskOf = (prefix) => RISKY.test(prefix) ? 'high' : SAFE.test(prefix) ? 'low' : 'medium'
+/** How much a rule for this prefix lets through: also by what was run under it (cmds), since the rule allows those too. */
+export const riskOf = (prefix, cmds = []) => [prefix, ...cmds].some((x) => RISKY.test(x)) ? 'high' : SAFE.test(prefix) ? 'low' : 'medium'
 export const settingsPathOf = (info) => join(info.cwd, '.claude', 'settings.local.json')
 export function appliedRules(info) { const s = readJson(settingsPathOf(info), {}); return (s.permissions && s.permissions.allow) || [] }
 /** The settings file, to change it: one that is there and can't be read is an error. Taken for empty, the rules in it (deny rules too) would be lost. */
@@ -414,6 +411,7 @@ export function proposeRules(info, transcriptPaths) {
     const pre = prefixOf(cmd); if (!pre) return
     const r = seen.get(pre) || { prefix: pre, rule: 'Bash(' + pre + ':*)', count: 0, denied: 0, examples: [] }
     r.count++; if (denied) r.denied++
+    if (riskOf(pre, [firstCommand(cmd)]) === 'high') r.risky = true // any of them, not only the examples kept
     const ex = String(cmd).replace(/\s+/g, ' ').trim().slice(0, 140)
     if (r.examples.length < 3 && !r.examples.includes(ex)) r.examples.push(ex)
     seen.set(pre, r)
@@ -441,7 +439,7 @@ export function proposeRules(info, transcriptPaths) {
   }
   const applied = new Set(appliedRules(info))
   // Worth a rule: run at least 3 times, or refused at least once. The rest is counted, not listed.
-  const all = [...seen.values()].map((r) => ({ ...r, risk: riskOf(r.prefix), applied: applied.has(r.rule) }))
+  const all = [...seen.values()].map(({ risky, ...r }) => ({ ...r, risk: risky ? 'high' : riskOf(r.prefix), applied: applied.has(r.rule) }))
   const keep = all.filter((r) => r.count >= 3 || r.denied).sort((a, b) => (b.denied - a.denied) || (b.count - a.count)).slice(0, 60)
   keep.rare = all.length - keep.length
   return keep
@@ -470,7 +468,7 @@ export function taskText(t, tasks = null) {
   if (t.parent) L.push('Subtask of ' + t.parent + (t.root && t.root !== t.parent ? ' (top task ' + t.root + ')' : '') + (t.step ? ', plan step ' + t.step : '') + (t.split_by ? ', split by ' + t.split_by : '') + ': its result goes to ' + t.parent + "'s owner, who accepts it and merges its branch")
   if (t.base_branch) L.push('Branch: for code, branch from ' + t.base_branch + ' (' + t.parent + "'s branch): git switch -c <branch> " + t.base_branch + '; never squash or rebase it')
   if (t.brief) L.push('Brief: ' + t.brief)
-  if (t.not_before) L.push((isLocked(t) ? 'Locked until ' : 'Unlocked at ') + t.not_before)
+  if (t.not_before) L.push((isLocked(t) ? 'Locked until ' : 'Unlocked at ') + (localStamp(t.not_before) || t.not_before))
   if (t.done_when && t.done_when.length) L.push('Done when:', ...t.done_when.map((x) => '  [ ] ' + x))
   if (t.spec) L.push('Spec: ' + t.spec)
   if (t.read_only) L.push('Read-only: change nothing' + (t.read_only.output ? ' except ' + t.read_only.output : '') + ' (the team\'s specs and scout folders and temp folders stay writable); the gate refuses other edits and git commit/switch/stash/reset')
@@ -480,20 +478,21 @@ export function taskText(t, tasks = null) {
   { const ks = (tasks || []).filter((k) => k.parent === t.id); if (ks.length) L.push('Subtasks (' + ks.filter((k) => k.status === 'done').length + '/' + ks.length + ' accepted; team task tree ' + t.id + '):', ...ks.map((k) => '  ' + k.id + '  [' + k.status + '] ' + (k.owner || 'anyone free') + (k.step ? ' (step ' + k.step + ')' : '') + '  ' + k.title)) }
   if (t.notes) L.push('Notes:', t.notes)
   if (t.result) L.push('Result: ' + t.result)
-  if (t.interrupted) L.push('Interrupted: ' + String(t.interrupted.at).slice(0, 16).replace('T', ' ') + ' (owner ' + (t.interrupted.owner || t.owner) + ' lost its conversation; team resume ' + (t.interrupted.owner || t.owner) + ')')
-  if (t.stage) L.push('Stage: ' + t.stage + (t.branch ? ', branch ' + t.branch : '') + (t.base ? ', base ' + String(t.base).slice(0, 9) : '') + (t.commits && t.commits.length ? ', ' + t.commits.length + ' commit' + (t.commits.length === 1 ? '' : 's') : '') + (t.installed ? '; installed ' + String(t.installed.at || '').slice(0, 16) + (t.installed.branch ? ' (' + t.installed.branch + ')' : '') : '') + (t.released ? '; released v' + t.released.version + (t.released.pr ? ' (PR #' + t.released.pr + ')' : '') : ''))
+  if (t.interrupted) L.push('Interrupted: ' + localStamp(t.interrupted.at) + ' (owner ' + (t.interrupted.owner || t.owner) + ' lost its conversation; team resume ' + (t.interrupted.owner || t.owner) + ')')
+  if (t.stage) L.push('Stage: ' + t.stage + (t.branch ? ', branch ' + t.branch : '') + (t.base ? ', base ' + String(t.base).slice(0, 9) : '') + (t.commits && t.commits.length ? ', ' + t.commits.length + ' commit' + (t.commits.length === 1 ? '' : 's') : '') + (t.installed ? '; installed ' + localStamp(t.installed.at) + (t.installed.branch ? ' (' + t.installed.branch + ')' : '') : '') + (t.released ? '; released v' + t.released.version + (t.released.pr ? ' (PR #' + t.released.pr + ')' : '') : ''))
   if (t.reverted) L.push('Reverted: its commit is in what was installed (' + t.reverted.commit + ') but its change was taken out again (' + t.reverted.kept + ' of ' + t.reverted.total + ' added lines remain), so it is not marked installed')
   if (t.done) L.push(...Object.entries(t.done).filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length)).map(([k, v]) => k + ': ' + (Array.isArray(v) ? v.join(', ') : v)))
-  L.push('Created ' + (t.created || '?') + ' by ' + (t.by || '?') + '; updated ' + (t.updated || '?'))
-  const h = (t.history || []).slice(-5); if (h.length) L.push('History:', ...h.map((x) => '  ' + (x.t || '').slice(0, 16) + '  ' + (x.by || '') + '  ' + (x.what || '')))
+  L.push('Created ' + (localStamp(t.created) || '?') + ' by ' + (t.by || '?') + '; updated ' + (localStamp(t.updated) || '?'))
+  const h = (t.history || []).slice(-5); if (h.length) L.push('History:', ...h.map((x) => '  ' + localStamp(x.t) + '  ' + (x.by || '') + '  ' + (x.what || '')))
   return L.join('\n')
 }
 
 // ---- Structured done (A6) ----------------------------------------------------------------------
 // task done stores done: { summary, commit, files, tests, unverified, risks }; only the parts given are kept.
-export function doneRecord({ summary, commit, files, tests, unverified, risks } = {}) {
+export function doneRecord({ summary, commit, others, files, tests, unverified, risks } = {}) {
   const d = { summary: String(summary || '').trim() }
   if (commit) d.commit = String(commit).trim()
+  if (others && others.length) d.others = others // the commits before that one, when it was reported with several
   if (files) d.files = String(files).split(',').map((x) => x.trim()).filter(Boolean)
   if (tests) d.tests = String(tests).trim()
   if (unverified) d.unverified = String(unverified).trim()
@@ -503,7 +502,7 @@ export function doneRecord({ summary, commit, files, tests, unverified, risks } 
 // The lines the lead's report prints: always the same five, so the lead can scan them ("not given" when a part is missing).
 export function doneLines(d = {}) {
   const files = d.files && d.files.length ? d.files.join(', ') : null
-  return ['Commit: ' + (d.commit || 'not given'), 'Files: ' + (files || 'not given'), 'Tests: ' + (d.tests || 'not given'), 'Unverified: ' + (d.unverified || 'none given'), 'Risks: ' + (d.risks || 'none given')]
+  return ['Commit: ' + (d.commit ? d.commit + (d.others && d.others.length ? ' and ' + d.others.length + ' before it' : '') : 'not given'), 'Files: ' + (files || 'not given'), 'Tests: ' + (d.tests || 'not given'), 'Unverified: ' + (d.unverified || 'none given'), 'Risks: ' + (d.risks || 'none given')]
 }
 
 // ---- Asks (A4): the person's requests, numbered A1, A2... (not the R<n> requests of team send --expect) -------
@@ -563,7 +562,7 @@ export const specLine = (t) => (t && t.spec ? '\n\nSpec for this task (read it b
 
 // A3: a message to a member that has a task in Doing goes into that task's notes, with the time and the sender.
 export function appendTaskNote(id, tid, { from, text, at = now() }) {
-  const line = '[' + String(at).slice(11, 16) + ', from ' + from + '] ' + String(text)
+  const line = '[' + localStamp(at).slice(11) + ', from ' + from + '] ' + String(text)
   return changeTask(id, tid, (t) => ({ notes: (t.notes ? t.notes + '\n' : '') + line }), from, 'message from ' + from + ' added to its notes')
 }
 
@@ -633,7 +632,7 @@ export function planLines(t, last = 3, tasks = null) {
   const kidOf = (n) => (tasks || []).filter((k) => k.parent === t.id && k.step === n).pop()
   if (t.plan && t.plan.length) L.push('Plan:', ...t.plan.map((x, i) => { const k = kidOf(i + 1); return '  [' + (ticked.has(i + 1) || (k && k.status === 'done') ? 'x' : ' ') + '] ' + (i + 1) + '. ' + x + (k ? stepLink(k) : '') }))
   const cps = (t.progress || []).slice(-last)
-  if (cps.length) L.push('Checkpoints (newest last):', ...cps.map((p) => '  ' + String(p.at).slice(5, 16).replace('T', ' ') + '  ' + p.done + (p.step ? ' (step ' + p.step + ')' : '') + (p.commit ? '  @' + String(p.commit).slice(0, 9) + (p.dirty ? '+dirty' : '') : '') + (p.next ? '  -> next: ' + p.next : '')))
+  if (cps.length) L.push('Checkpoints (newest last):', ...cps.map((p) => '  ' + localStamp(p.at).slice(5) + '  ' + p.done + (p.step ? ' (step ' + p.step + ')' : '') + (p.commit ? '  @' + String(p.commit).slice(0, 9) + (p.dirty ? '+dirty' : '') : '') + (p.next ? '  -> next: ' + p.next : '')))
   return L
 }
 
@@ -653,7 +652,7 @@ export function checkpointDue({ t, lastAt, lastHead, head, remindedAt }) {
 export function checkpointQuote(task) {
   const c = lastCheckpoint(task); if (!c) return ''
   const total = task.plan ? task.plan.length : 0
-  return 'Your last checkpoint on ' + task.id + ' (' + String(c.at).slice(11, 16) + '): "' + String(c.done).slice(0, 200) + '"' + (c.step && total ? ' (step ' + c.step + ' of ' + total + ')' : '') + (c.next ? '. Next step: "' + String(c.next).slice(0, 200) + '".' : '.')
+  return 'Your last checkpoint on ' + task.id + ' (' + localStamp(c.at).slice(11) + '): "' + String(c.done).slice(0, 200) + '"' + (c.step && total ? ' (step ' + c.step + ' of ' + total + ')' : '') + (c.next ? '. Next step: "' + String(c.next).slice(0, 200) + '".' : '.')
 }
 /** The message that tells a member to carry on, with its Doing task's last checkpoint and next step quoted. */
 export function carryOnText(lead, task) {
@@ -712,7 +711,7 @@ export const SCOPE_LOCKED_TEXT = 'this team has no answered scope round yet. Ask
 // team selftest) is touched; a real team named 'Selftest …' is never swept. Returns what it swept (or would, with dry).
 export const SELFTEST_MAX_AGE_MS = 60 * 60000
 export function sweepSelftestLeaks({ root = ROOT, tmp = tmpdir(), t = Date.now(), maxAgeMs = SELFTEST_MAX_AGE_MS, dry = false,
-  live = () => (hcJson(['ls']) || {}).terminals || [], kill = (address) => hc(['kill', address]) } = {}) {
+  live = () => (hcJson(['ls']) || {}).terminals || null, kill = (address) => hc(['kill', address]) } = {}) {
   const swept = []
   let names = []
   try { names = readdirSync(root).filter((d) => /^selftest-[a-z0-9]+$/.test(d)) } catch { return swept }
@@ -724,11 +723,12 @@ export function sweepSelftestLeaks({ root = ROOT, tmp = tmpdir(), t = Date.now()
     if (!tj || !(tj.selftest === true || (tj.name === 'Self-test' && tj.goal === 'check the team machinery'))) continue
     const started = Date.parse(tj.started || '')
     if (!Number.isFinite(started) || t - started < maxAgeMs) continue
-    const terminals = live().filter((x) => x.state === 'live' && typeof x.name === 'string' && x.name.startsWith(d + '-')).map((x) => x.address)
+    const all = live(); if (!all) return swept // Herdr gave no answer: its terminals may still run, and without the folder nobody would find them again
+    const terminals = all.filter((x) => x.state === 'live' && typeof x.name === 'string' && x.name.startsWith(d + '-')).map((x) => x.address)
     const temp = join(tmp, 'chatdeck-' + d)
     const rec = { team: d, ageMin: Math.round((t - started) / 60000), terminals, temp: existsSync(temp) ? temp : null }
     if (!dry) {
-      for (const a of terminals) kill(a)
+      if (terminals.map((a) => kill(a)).some((k) => k && k.code)) continue // one would not end: next time, while its folder still says what it is
       rmSync(temp, { recursive: true, force: true })
       rmSync(dir, { recursive: true, force: true })
     }

@@ -23,7 +23,7 @@ export class Rail extends View {
     this.loadTeams(cx);
     this.loadHistory(cx);
     // Updates: tagged releases only, looked up at most once a day (update.mjs caches the answer); never installed by itself.
-    this.upd = null; this.updOpen = false; this.updLater = false; this.updBusy = false; this.updMsg = null; this.updChecking = false; this.updCheckMsg = null;
+    this.upd = null; this.updOpen = false; this.updLater = false; this.updBusy = false; this.updMsg = null; this.updErr = null; this.updChecking = false; this.updCheckMsg = null;
     this.checkUpdate(cx);
     cx.timer.every(3 * 3600 * 1000, (cx) => this.checkUpdate(cx));
     // Past conversations and team badges are only for the screen: while the window is hidden they wait, and they're
@@ -143,9 +143,15 @@ export class Rail extends View {
 
   // The Chatdeck team: made (without a lead) the first time, its lead started if it isn't running, then shown in Coordination's screen.
   startSystem(cx) {
-    exec("node", [BIN() + "/heal.mjs", "lead"]).then((r) => {
-      try { const j = JSON.parse(r.stdout); if (j.team) { if (cx) this.loadTeams(cx); openCoord(j.team); } } catch {}
-    }).catch(() => {});
+    if (this.sysBusy) return; this.sysBusy = true; this.sysErr = null; cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await exec("node", [BIN() + "/heal.mjs", "lead"]).catch((e) => ({ code: 1, stderr: String(e) }));
+      let j = null; try { j = JSON.parse(r.stdout); } catch {}
+      this.sysBusy = false;
+      if (j?.team) { this.loadTeams(cx); openCoord(j.team); }
+      else this.sysErr = "Not started: " + (String(j?.error || r.stderr || "").trim().slice(0, 240) || "it gave no reason");
+      cx.notify();
+    });
   }
   async loadTeams(cx) {
     cx.spawn(async (cx) => {
@@ -223,7 +229,7 @@ export class Rail extends View {
         .child(iconBtn(t, "dash-strip", svg(ICON("dashboard")).size(15).text_color(t.accent), "Dashboard", () => openDash()))
         .when(attN > 0, (e) => e.child(div().id("att-strip").flex_none().min_w(24).h(24).px(6).rounded(12).bg(t.blocked).text_color("#1a1205").text_size(12).font_semibold().flex().items_center().justify_center().cursor_pointer().tooltip("Next: " + att[0].label).on_click(() => this.goNext(att)).child(String(attN))))
         .child(iconBtn(t, "coord-strip", svg(ICON("coord")).size(15).text_color(t.accent), "Coordination", () => openCoord()))
-        .when(this.dev === true, (e) => e.child(iconBtn(t, "system-strip", svg(ICON("fork")).size(15).text_color(t.accent), "System", () => (sysIds.size ? openCoord([...sysIds][0]) : this.startSystem(null)))))
+        .when(this.dev === true, (e) => e.child(iconBtn(t, "system-strip", svg(ICON("fork")).size(15).text_color(this.sysErr ? t.blocked : t.accent), this.sysErr ? "System. " + this.sysErr : "System", (_e, cx) => (sysIds.size ? openCoord([...sysIds][0]) : this.startSystem(cx)))))
         .child(div().flex_none().w(24).h(1).bg(t.border))
         .children(sp.map((s) => v_flex().id("strip-" + s.id).flex_none().w(40).py(6).gap(4).items_center().rounded(8).cursor_pointer().hover((h) => h.bg(t.hover)).tooltip(s.name)
           .on_click(() => { patchS("open", s.id, true); setRailFolded(false); })
@@ -244,14 +250,16 @@ export class Rail extends View {
       .when(this.updOpen && !this.updMsg && Boolean(u), (e) => e.child(v_flex().px(10).py(8).gap(8).rounded(8).border(1).border_color(t.border).bg(t.surface)
         .child(div().text_size(11.5).text_color(t.dim).child("You have " + u.current + ". Updating replaces Chatdeck's own files; your teams, history and settings stay, and the old files are kept in chatdeck-data/backups."))
         .child(div().id("upd-notes").max_h(180).overflow_y_scroll().text_size(12).line_height(1.45).text_color(t.muted).child(TextView.markdown("upd-md-" + (u.latest || ""), String(u.notes || "").replace(/</g, "\\<").trim() || "No notes for this release.")))
+        .when(Boolean(this.updErr), (e2) => e2.child(div().id("upd-err").text_size(12).line_height(1.45).text_color(t.blocked).child(this.updErr)))
         .child(h_flex().flex_wrap().gap(6)
           .child(btn(t, "upd-go", this.updBusy ? "Updating…" : "Update now", (_e, cx) => {
             if (this.updBusy) return;
-            this.updBusy = true; cx.notify();
-            this.updateCmd(["apply", u.latest], cx, (r) => { this.updBusy = false; this.updOpen = false; this.updMsg = r && r.ok ? "Updated to " + r.installed : "Update failed: " + ((r && r.error) || "unknown error"); });
+            this.updBusy = true; this.updErr = null; cx.notify();
+            // A failure stays in the open panel, where Update now is there for another try.
+            this.updateCmd(["apply", u.latest], cx, (r) => { this.updBusy = false; if (r && r.ok) { this.updOpen = false; this.updMsg = "Updated to " + r.installed; } else { this.updOpen = true; this.updErr = "Update failed: " + ((r && r.error) || "unknown error"); } });
           }, "primary"))
-          .child(btn(t, "upd-later", "Later", (_e, cx) => { this.updLater = true; this.updOpen = false; cx.notify(); }))
-          .child(btn(t, "upd-skip", "Skip this version", (_e, cx) => this.updateCmd(["skip", u.latest], cx, (r) => { this.upd = r; this.updOpen = false; }))))
+          .child(btn(t, "upd-later", "Later", (_e, cx) => { this.updErr = null; this.updLater = true; this.updOpen = false; cx.notify(); }))
+          .child(btn(t, "upd-skip", "Skip this version", (_e, cx) => this.updateCmd(["skip", u.latest], cx, (r) => { if (r && r.ok === false) { this.updErr = r.error || "Not skipped."; return; } this.upd = r; this.updOpen = false; }))))
         .child(div().id("upd-off").text_size(11).text_color(t.dim).cursor_pointer().hover((h) => h.text_color(t.muted))
           .on_click((_e, cx) => this.updateCmd(["off"], cx, (r) => { this.upd = r; this.updOpen = false; }))
           .child("Don't check for updates"))));
@@ -266,7 +274,7 @@ export class Rail extends View {
           this.updChecking = true; this.updCheckMsg = null; cx.notify();
           this.updateCmd(["check", "--force"], cx, (r) => {
             this.updChecking = false;
-            if (r && r.available) { this.upd = { ...r, forced: true }; this.updLater = false; this.updMsg = null; this.updOpen = true; }
+            if (r && r.available) { this.upd = { ...r, forced: true }; this.updLater = false; this.updMsg = null; this.updErr = null; this.updOpen = true; }
             else this.updCheckMsg = !r ? "Couldn't check" : r.error ? "Couldn't check: " + r.error : "Up to date (" + r.current + ")";
           });
         })
@@ -428,7 +436,7 @@ export class Rail extends View {
         .child(coordRow)
         .children(teamRows)
         .child(div().flex_none().h(1).mx(8).my(6).bg(t.border))
-        .when(dev, (e) => e.child(sysHead).children(sysRows)
+        .when(dev, (e) => e.child(sysHead).when(Boolean(this.sysErr), (e2) => e2.child(div().id("system-err").flex_none().pl(33).pr(8).pb(6).text_size(11.5).line_height(1.4).text_color(t.blocked).child(this.sysErr))).children(sysRows)
           .when(!sysTeams.length, (x) => x.child(div().pl(34).py(4).text_size(12).text_color(t.dim).child("Nothing yet. Press + to start the Chatdeck team.")))
           .child(div().flex_none().h(1).mx(8).my(6).bg(t.border)))
         .child(spacesHead)

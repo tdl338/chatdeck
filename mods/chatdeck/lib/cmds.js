@@ -72,14 +72,16 @@ function openForm(v, c, cx) {
   f.text = TextareaState.new({ placeholder: "Text to put in the reply box, or the command's words (team)" }); f.text.set_value(f.c.kind === "team" ? commandLine(f.c.argv || []) : f.c.text || "");
   v.cmdModal = { kind: "form", f }; cx.notify();
 }
-const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 40).replace(/-+$/, "");
 function saveForm(v, cx) {
   const f = v.cmdModal.f, c = { ...f.c, name: f.name.value().trim(), description: f.desc.value().trim() };
-  c.id = c.id || slug(c.name);
   const txt = f.text.value().trim();
   if (c.kind === "team") { c.argv = splitLine(txt); delete c.text; if (!c.argv) { f.err = "a quote is not closed"; cx.notify(); return; } } else { c.text = txt; delete c.argv; }
   delete c.builtin; if (!c.gate) delete c.gate;
-  io(["save", JSON.stringify(c)]).then((r) => { if (!r.ok) { f.err = r.why || "could not save"; cx.notify(); return; } v.cmdModal = { kind: "manage" }; v.cmdBusy = false; loadCmds(v, cx); });
+  if (f.saving) return; f.saving = true;
+  // A new command gets an id nobody has: two names can come down to the same letters, or to none.
+  const named = c.id ? Promise.resolve() : io(["list"]).then((all) => { const ids = new Set((Array.isArray(all) ? all : v.cmds || merge([])).map((x) => x.id)), base = slug(c.name) || "command"; c.id = base; for (let i = 2; ids.has(c.id); i++) c.id = base.slice(0, 36).replace(/-+$/, "") + "-" + i; });
+  named.then(() => io(["save", JSON.stringify(c)])).then((r) => { f.saving = false; if (!r.ok) { f.err = r.why || "could not save"; cx.notify(); return; } v.cmdModal = { kind: "manage" }; v.cmdBusy = false; loadCmds(v, cx); });
 }
 
 export function cmdModalView(t, v) {
@@ -112,6 +114,7 @@ export function cmdModalView(t, v) {
     .child(v_flex().id("cmd-manage").gap(4).max_h(320).overflow_y_scroll().children(list.map((c) => h_flex().id("mg-" + c.id).min_h(32).px(10).gap(8).items_center().rounded(8).border(1).border_color(t.border)
       .child(v_flex().flex_1().min_w(0).child(div().truncate().text_size(12.5).text_color(t.foreground).child(c.name)).child(div().truncate().text_size(11).text_color(t.dim).child(c.kind + (c.gate ? ", gate " + c.gate : "") + (c.builtin ? ", built in" : ""))))
       .child(btn(t, "mge-" + c.id, "Edit", (_e, cx) => openForm(v, c, cx)))
-      .when(!c.builtin, (e) => e.child(btn(t, "mgd-" + c.id, "Delete", (_e, cx) => { io(["delete", c.id]).then(() => { v.cmdBusy = false; loadCmds(v, cx); }); }))))))
+      .when(!c.builtin, (e) => e.child(btn(t, "mgd-" + c.id, "Delete", (_e, cx) => { m.err = null; io(["delete", c.id]).then((r) => { if (!r.ok) m.err = c.name + " was not deleted" + (r.why ? ": " + r.why : "."); v.cmdBusy = false; loadCmds(v, cx); }); }))))))
+    .when(Boolean(m.err), (e) => e.child(div().text_size(12).text_color(t.blocked).child(m.err)))
     .child(h_flex().gap(8).justify_end().child(btn(t, "mg-new", "New command", (_e, cx) => openForm(v, null, cx))).child(btn(t, "mg-close", "Close", close, "primary"))));
 }

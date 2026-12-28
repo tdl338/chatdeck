@@ -29,10 +29,12 @@ export class Dev extends View {
   }
   // One section, once: the command prints JSON (an {error} when developer mode is off). Not called from render.
   load(sec, cx) {
-    this.busy[sec] = true; cx.notify();
+    this.busy[sec] = true; const mark = this.changed?.[sec]; cx.notify();
     cx.spawn(async (cx) => {
       let r;
       try { const x = await exec("node", [BIN() + "/devinfo.mjs", sec, "--team", TEAM], { timeout: 90000 }); r = JSON.parse(x.stdout || "null") ?? { error: "no answer" }; } catch (e) { r = { error: "could not read it" }; }
+      // Something was changed here since this read began: another read follows it, and this one is old.
+      if ((this.changed?.[sec] ?? undefined) !== mark && this.data[sec]) return;
       this.data[sec] = r; this.busy[sec] = false; cx.notify();
     });
   }
@@ -40,10 +42,14 @@ export class Dev extends View {
   // A heal.mjs command (dismiss, reopen, pause, resume, now, doctor, set), then the section is read again.
   heal(args, cx, show = false) {
     this.msg = "…"; cx.notify();
-    cx.spawn(async (cx) => {
+    const sec = this.sec, mark = ((this.changed ||= {})[sec] = (this.changed[sec] || 0) + 1), before = this.last;
+    // One after the other: two at once could end in the wrong order, and the older number would stand.
+    this.last = new Promise((done) => cx.spawn(async (cx) => {
+      await before;
       try { const x = await exec("node", [BIN() + "/heal.mjs", ...args], { timeout: 120000 }); const t = ((x.stdout || "") + (x.stderr || "")).trim(); this.msg = show ? "" : t.split("\n")[0].slice(0, 160); this.out = show ? t : ""; } catch { this.msg = "That did not run."; }
-      this.load(this.sec, cx);
-    });
+      done();
+      if (this.changed[sec] === mark) this.load(sec, cx); else cx.notify();
+    }));
   }
   close() { closeOverlay(this.p.overlay); }
 
@@ -77,7 +83,7 @@ export class Dev extends View {
     ];
   }
   healSec(t, d) {
-    const c = d.config, bump = (k, by) => btn(t, "hs-" + k + by, by > 0 ? "+" : "-", (_e, cx) => this.heal(["set", k + "=" + Math.max(0, c[k] + by)], cx));
+    const c = d.config, bump = (k, by) => btn(t, "hs-" + k + by, by > 0 ? "+" : "-", (_e, cx) => { c[k] = Math.max(0, c[k] + by); this.heal(["set", k + "=" + c[k]], cx); }); // changed here at once, so the next click counts from it
     return [
       this.line(t, "Auto-heal", d.auto ? "on" : "paused", d.auto ? undefined : t.blocked),
       this.line(t, "Repository", d.repo || "not found", d.repo ? undefined : t.blocked), this.line(t, "Base branch", (d.base || "-") + (d.base_ok ? "" : " (cannot be used)")),

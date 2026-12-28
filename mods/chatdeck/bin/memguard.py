@@ -74,7 +74,9 @@ DEFAULTS = {
 # An ancestor that marks a process as agent-run: a Claude Code session, its version-named binary, or a Bash-tool shell.
 AGENT_RE = re.compile(r'(^|/)claude(\s|$)|/\.claude/shell-snapshots/|(^|/)\d+\.\d+\.\d+(\s|$)')
 VERSION_NAME = re.compile(r'^\d+\.\d+\.\d+$')
-SECRET_RE = re.compile(r'(?i)((?:token|key|secret|passw(?:or)?d|auth(?:orization)?|bearer|cookie)[\w-]*[=:\s]+)\S+')
+SECRET_RE = re.compile(r'(?i)((?:token|key|secret|passw(?:or)?d|auth(?:orization)?|bearer|cookie)[\w-]*[=:\s]+)(?:(?:bearer|basic|token)\s+)?\S+')
+URL_LOGIN_RE = re.compile(r'(://)(?:[^\s/@\[]*:(?!\d{1,5}[/?#])[^\s@]+|(?=[^\s/@]*\d)[^\s/@:]{8,})@')
+KEY_RE = re.compile(r'\b(?:gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abp]-[A-Za-z0-9-]{10,})')
 
 libproc = ctypes.CDLL('/usr/lib/libproc.dylib')
 libc = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
@@ -88,7 +90,34 @@ def ensure_dir():
     os.makedirs(DIR, mode=0o700, exist_ok=True)
 
 
+def lock_file(path):
+    """The same lock as bin/safefile.mjs: a file next to it that holds the pid of whoever is changing it."""
+    lock, mine, t0 = path + '.lock', '%d memguard' % os.getpid(), time.time()
+    while True:
+        try:
+            with os.fdopen(os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
+                f.write(mine)
+            return lock
+        except FileExistsError:
+            try:  # one whose holder has ended is taken away, as safefile.mjs does
+                with open(lock) as f:
+                    was = f.read()
+                try:
+                    os.kill(int(was.split()[0]), 0)
+                except ProcessLookupError:
+                    with open(lock) as f:
+                        if f.read() == was:
+                            os.unlink(lock)
+                    continue
+            except (OSError, ValueError, IndexError):
+                pass
+            if time.time() - t0 > 30:
+                sys.exit('memguard: another program is changing %s, so nothing was changed. If it stays busy, delete %s' % (path, lock))
+            time.sleep(0.05)
+
+
 def write_json(path, obj):
+    path = os.path.realpath(path)  # a file that is a link stays a link
     tmp = path + '.%d.tmp' % os.getpid()
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
         json.dump(obj, f, separators=(',', ':'))
@@ -136,8 +165,8 @@ def load_cfg():
 
 
 def mask(cmd):
-    """Command lines can carry tokens: blank the value after token/key/secret/password/auth/bearer/cookie."""
-    return SECRET_RE.sub(r'\1***', cmd)[:300]
+    """Command lines can carry tokens: blank the value after token/key/secret/password/auth/bearer/cookie, a login in a URL, and anything shaped like a key."""
+    return SECRET_RE.sub(r'\1***', KEY_RE.sub('***', URL_LOGIN_RE.sub(r'\1***@', cmd)))[:300]
 
 
 # ---------------------------------------------------------------- libproc
@@ -547,11 +576,26 @@ def set_option(spec):
     except Exception:
         val = raw
     ensure_dir()
+    lock = lock_file(CONFIG)
+    try:
+        change_option(key, val)
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+
+
+def change_option(key, val):
     try:
         with open(CONFIG) as f:
             cfg = json.load(f)
-    except Exception:
+    except FileNotFoundError:
         cfg = {}
+    except Exception as e:
+        sys.exit('memguard: %s can\'t be read (%s), so nothing was changed. Repair it, or move it away to start anew' % (CONFIG, e))
+    if not isinstance(cfg, dict):
+        sys.exit('memguard: %s does not hold settings, so nothing was changed' % CONFIG)
     node = cfg
     parts = key.split('.')
     for k in parts[:-1]:

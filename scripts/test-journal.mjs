@@ -30,6 +30,7 @@ const fake = ({ crashAt } = {}) => { const calls = []; const run = (cmd, args, o
   const key = cmd + ' ' + args.filter((a) => !/credential|^-c$/.test(a)).join(' '); calls.push(key)
   if (crashAt && crashAt.test(key)) throw new Error('KILLED at ' + key)
   if (cmd === 'git' && /\bpush\b/.test(key)) return { code: 0, out: '', err: '' }
+  if (cmd === 'gh' && key.includes('mergeCommit')) return { code: 0, out: 'a'.repeat(40), err: '' } // what GitHub says once the PR is merged
   if (cmd === 'gh' && key.startsWith('gh pr view')) return { code: 1, out: '', err: 'no pull requests found' }
   if (cmd === 'gh' && key.startsWith('gh pr create')) return { code: 0, out: 'https://github.com/o/r/pull/12', err: '' }
   if (cmd === 'gh') return { code: 0, out: '', err: '' }

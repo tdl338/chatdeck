@@ -57,7 +57,7 @@ await t('a member stopped and later started anew is found when a restart ends it
 })
 await t('FYIs go back when a resumed member ends at once', () => {
   const w = world(), a = w.addMember('carl', { session: 's-1' }); writeFileSync(join(w.dir, 'log.jsonl'), JSON.stringify({ t: iso(-6e4), kind: 'start', from: 'lead', to: 'carl', address: a, role: 'implementer', model: 'haiku', effort: 'low' }) + '\n'); w.end(a)
-  w.file('fyi.json', [{ to: 'carl', from: 'lead', text: 'the port is 8080', at: iso() }]); w.env.FAKE_HC_ENDS = '1'; const r = json(w.team('resume', 'carl')); assert.match(r.skipped[0].why, /exited at once/); assert.equal(w.file('fyi.json').length, 1)
+  w.file('fyi.json', [{ to: 'carl', from: 'lead', text: 'the port is 8080', at: iso() }]); w.env.FAKE_HC_ENDS = '1'; const rr = w.team('resume', 'carl'), r = JSON.parse(rr.stdout); assert.equal(rr.status, 1, 'somebody asked for by name is not back'); assert.match(r.skipped[0].why, /exited at once/); assert.equal(w.file('fyi.json').length, 1)
 })
 await t('two answers at the same moment make the tasks once', async () => {
   const w = world(); w.addMember('lead', { role: 'lead' }); w.file('questions.json', [{ id: 'Q1', q: 'Which?', multi: true, options: ['1. A', '2. B'], status: 'open', from: 'lead', at: iso(), round: { topic: 'x', spec: 's', request: 'A1', items: [{ n: 1, title: 'A' }, { n: 2, title: 'B' }] } }])
@@ -99,7 +99,7 @@ await t('a task that is locked until later is not announced to its owner yet', (
   const w = world(), a = w.addMember('eve'); json(w.team('task', 'add', 'later', '--for', 'eve', '--not-before', '7d')); assert.equal(w.sent(a).length, 0); json(w.team('task', 'add', 'now', '--for', 'eve')); assert.equal(w.sent(a).length, 1)
 })
 await t('team new takes its flags before the id, and no flag as the id; a team setting needs a team', () => {
-  const w = world(), run = (...a) => spawnSync('node', [join(BIN, 'team.mjs'), ...a], { encoding: 'utf8', cwd: w.home, env: w.env }); assert.equal(json(run('new', '--goal', 'g', '--no-lead', 'shop')).team, 'shop'); refused(run('new', '--gaol', 'g', '--no-lead'), /begins with a letter/); refused(run('new', '--goal', 'g', '--no-lead'), /needs a team id/)
+  const w = world(), run = (...a) => spawnSync('node', [join(BIN, 'team.mjs'), ...a], { encoding: 'utf8', cwd: w.home, env: w.env }); assert.equal(json(run('new', '--goal', 'g', '--no-lead', 'shop')).team, 'shop'); refused(run('new', '--gaol', 'g', '--no-lead'), /does not know --gaol/); refused(run('new', '-x', '--goal', 'g', '--no-lead'), /begins with a letter/); refused(run('new', '--goal', 'g', '--no-lead'), /needs a team id/)
   for (const c of ['idleclose', 'autoresume']) refused(run(c, 'on', '--team', 'typo'), /no team typo/); assert.ok(!existsSync(join(w.dir, '..', 'typo')))
 })
 await t('a task interrupted once is noticed again when its next owner is lost too', () => {

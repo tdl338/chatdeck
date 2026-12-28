@@ -51,7 +51,7 @@ export const withTeam = (argv, team) => (argv[0] === 'team' && team && !argv.inc
 export const spawnArgv = (argv) => (argv[0] === 'team' ? ['node', TEAM_JS, ...argv.slice(1)] : argv)
 function main(argv) {
   const [cmd, a] = argv, flag = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : null }
-  const out = (o) => process.stdout.write(JSON.stringify(o).replace(/[\u0080-￿]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) + '\n')
+  const out = (o) => { if (o.ok === false && cmd !== 'plan') process.exitCode = 1; process.stdout.write(JSON.stringify(o).replace(/[\u0080-￿]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) + '\n') }
   try {
     if (cmd === 'list' || !cmd) return out(listAll())
     if (cmd === 'save') { save(JSON.parse(a)); return out({ ok: true }) }

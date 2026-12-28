@@ -42,7 +42,7 @@ export function onceKinds(decisions) {
  * so in chat)", "forbid install -- after install-dev x"). A word that is not a kind right after the verb ("allow installation", "allow nothing") is no decision.
  */
 export function parseDecision(line) {
-  const m = /^\s*(allow|forbid)\s+(.*)$/i.exec(String(line || '').split(/\s+--(?:\s|$)/)[0] || '')
+  const [said, after = ''] = String(line || '').split(/\s+--(?:\s|$)/), m = /^\s*(allow|forbid)\s+(.*)$/i.exec(said || '')
   if (!m) return null
   const kinds = new Set(); let all = false
   const re = /^(all|push|pr|release|install|rm)\b(?![-\w])\s*/i
@@ -57,8 +57,9 @@ export function parseDecision(line) {
     rest = rest.slice(sep[0].length)
   }
   if (!all && !kinds.size) return null
-  const once = /^once\b/i.test(rest.trim())   // R9: "allow push once": open for exactly one use
-  return { verb: m[1].toLowerCase(), kinds: all ? [...KINDS] : KINDS.filter((x) => kinds.has(x)), once: m[1].toLowerCase() === 'allow' && once, note: rest.replace(/^[\s.:;,!(-]+|[\s)]+$/g, '').replace(/^once\b[\s.:;,!(-]*/i, '').trim() }
+  // "once CI is green" says when, "once this week" and "once the 0.1.23 release" say how often: only a few openings (the, CI, tests, it's ...) with their verb in the same sentence are a condition. Everything else means one use.
+  const ONCE = /^[\s.:;,!(-]*(?:(?:just|only)\s+)?once\b(?!\s+(?:(?:i|we|you|they)'(?:m|re|ve)|(?:it|ci|that|everything)'s|(?:the|it|ci|qa|tests?|checks?|reviews?|that|this|everything|everyone|you|we|i|they|all|prs?|#\d+|t\d+|builds?|lint|main|staging|deploy|both|these|our|your|my)(?:\s+(?!(?:because|since|while|when|as|if|so|but|and|that|which|week|time|month|day|morning|afternoon|evening|sprint)\b)#?[\w'/]+(?:[.-]\w+)*){0,5}?\s+(?:is|are|has|have|pass(?:es|ed)?|lands?|landed|merged?|merges|finish(?:es|ed)?|succeeds?|approves?|approved))\b)/i, once = ONCE.test(rest) || ONCE.test(after)   // R9: "allow push once", "allow push (once)", "allow push -- once": open for exactly one use
+  return { verb: m[1].toLowerCase(), kinds: all ? [...KINDS] : KINDS.filter((x) => kinds.has(x)), once: m[1].toLowerCase() === 'allow' && once, note: rest.replace(ONCE, '').replace(/^[\s.:;,!()-]+|[\s)]+$/g, '').trim() }
 }
 
 /**
@@ -213,23 +214,27 @@ function substEnd(s, from, cases = true) {
 
 // Which ( ), $( ), `...` or sh -c a command is in: a list of ids, outermost first. A cd in one moves only what is in it (folderWalk).
 const scopeAt = new WeakMap()
+// The commands that read what the one before them prints (a | b).
+const pipedAt = new WeakSet()
 let scopeIds = 0
 const scopeOf = (raw) => scopeAt.get(raw) || []
 export function simpleCommands(text, depth = 0, opts = {}, scope = []) {
-  const cmds = [], inner = []; let words = [], qs = [], cur = '', has = false, q = null, qa = -1, tick = false, test = false
+  const cmds = [], inner = []; let words = [], qs = [], cur = '', has = false, q = null, qa = -1, tick = false, test = false, piped = false
   const groups = [scope]
   const endWord = () => { if (has) { if (!words.length && cur === '[[') test = true; else if (cur === ']]') test = false; words.push(cur); qs.push(test && qa < 0 ? 0 : qa) } cur = ''; has = false; qa = -1 } // > in [[ a > b ]] compares
-  const endCmd = () => { endWord(); if (words.length) { cmds.push(words); quoteAt.set(words, qs); scopeAt.set(words, groups[groups.length - 1]) } words = []; qs = []; cmds.push(...inner.splice(0)) }
-  const nested = (body) => simpleCommands(body, depth, opts, [...groups[groups.length - 1], ++scopeIds])
-  const s = stripHeredocs(text, opts)
+  const endCmd = () => { endWord(); if (words.length) { cmds.push(words); quoteAt.set(words, qs); scopeAt.set(words, groups[groups.length - 1]); if (piped) pipedAt.add(words); piped = false } words = []; qs = []; cmds.push(...inner.splice(0)) }
+  const nested = (body, read) => simpleCommands(body, depth, { ...opts, read }, [...groups[groups.length - 1], ++scopeIds])
+  const s = opts.read ? text : stripHeredocs(text, opts) // read: its heredocs were looked at with the line it is in
   for (let i = 0; i < s.length; i++) {
     const c = s[i]
-    // "$(...)" and "`...`" run what is in them, also inside double quotes: read after the command they are in.
-    if (q === '"' && (c === '`' || (c === '$' && s[i + 1] === '(' && s[i + 2] !== '('))) {
+    // $(...) and "`...`" run what is in them, also inside double quotes: read after the command they are in, and part of its word there.
+    if ((q === '"' && c === '`') || (q !== "'" && c === '$' && s[i + 1] === '(' && s[i + 2] !== '(')) {
       let from = i + (c === '`' ? 1 : 2), e = from
       if (c === '`') { while (e < s.length && s[e] !== '`') e += s[e] === '\\' ? 2 : 1; if (e >= s.length) e = -1 } else e = substEnd(s, from)
-      const body = s.slice(from, e < 0 ? s.length : e); inner.push(...nested(c === '`' ? body.replace(/\\([`$\\])/g, '$1') : body))
-      if (e >= 0) { cur += s.slice(i, e + 1); i = e; continue }
+      if (q || e >= 0) {
+      const body = s.slice(from, e < 0 ? s.length : e); inner.push(...nested(c === '`' ? body.replace(/\\([`$\\])/g, '$1') : body, !q))
+      if (e >= 0) { if (!q) { if (qa < 0) qa = cur.length; has = true } cur += s.slice(i, e + 1); i = e; continue }
+      }
     }
     if (q) { if (c === q) q = null; else if (c === '\\' && q === '"' && i + 1 < s.length) { const n = s[++i]; if (n !== '\n') cur += /[$`"\\]/.test(n) ? n : c + n } else cur += c; continue } // sh takes that backslash off only before these: "C:\x" keeps it
     if (c === '"' || c === "'") { q = c; has = true; if (qa < 0) qa = cur.length; continue }
@@ -245,7 +250,7 @@ export function simpleCommands(text, depth = 0, opts = {}, scope = []) {
     if (c === '(') { endCmd(); groups.push([...groups[groups.length - 1], ++scopeIds]); continue }
     if (c === ')') { endCmd(); if (groups.length > 1) groups.pop(); continue }
     if (c === '|' && s[i - 1] === '>' && qa < 0 && /^\d*>$/.test(cur)) continue // >| is > that also replaces
-    if (c === ';' || c === '\n' || c === '|') { if (c === '\n') { endWord(); test = false } endCmd(); continue }
+    if (c === ';' || c === '\n' || c === '|') { if (c === '\n') { endWord(); test = false } endCmd(); if (c === '|') piped = s[i + 1] !== '|' && s[i - 1] !== '|'; continue }
     if (c === '&') { if (s[i + 1] === '>' || s[i - 1] === '>') { if (s[i - 1] !== '>') endWord(); cur += c; has = true } else endCmd(); continue }
     if (/\s/.test(c)) { endWord(); continue }
     if ((c === '>' || c === '<') && has && !(qa < 0 && /^(?:\d+|&>?|\d*[<>]{1,2})$/.test(cur))) endWord() // x>file: the operator ends the word before it
@@ -306,20 +311,82 @@ export function redirectAt(raw, i) {
   if (qa != null && qa >= 0 && qa < raw[i].length - m[1].length) return null
   return m
 }
+/**
+ * A command's options as it reads them: { opts: [[name, value]], rest }. short: the letters that take a value (such a letter ends a cluster: -sXPOST, -ofile),
+ * long: the names that do. --name=value counts for every name. "-" is an argument, not an option.
+ */
+export function optionsOf(args, short, long) {
+  const opts = [], rest = [], names = new Set(long.split(' '))
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === '--') { rest.push(...args.slice(i + 1)); break }
+    if (a.startsWith('--')) { const e = a.indexOf('='); if (e > 0) opts.push([a.slice(2, e), a.slice(e + 1)]); else opts.push([a.slice(2), names.has(a.slice(2)) ? args[++i] ?? '' : null]) }
+    else if (a.startsWith('-') && a.length > 1) { for (let k = 1; k < a.length; k++) if (short.includes(a[k])) { opts.push([a[k], k + 1 < a.length ? a.slice(k + 1).replace(/^=/, '') : args[++i] ?? '']); break } else opts.push([a[k], null]) }
+    else rest.push(a)
+  }
+  const all = (...ns) => opts.filter((o) => ns.includes(o[0])).map((o) => o[1])
+  return { opts, rest, has: (...ns) => opts.some((o) => ns.includes(o[0])), all, get: (...ns) => all(...ns).pop() }
+}
+const CURL = ['AbcCdDeEFHKmoPQrtTuUwxXyYz', 'request data data-raw data-binary data-ascii data-urlencode form form-string upload-file json output output-dir url url-query header user user-agent referer cookie cookie-jar config proxy max-time connect-timeout retry retry-delay retry-max-time write-out cacert cert key resolve range limit-rate oauth2-bearer interface dump-header stderr trace trace-ascii']
+/** What a curl command does: method, sends (a body goes out), saves: the files it writes (a folder for one named by the address). */
+function curlCall(args) {
+  const o = optionsOf(args, ...CURL), dir = o.get('output-dir'), at = (x) => (dir && !isAbsolute(x) ? join(dir, x) : x)
+  return { method: String(o.get('X', 'request') || '').toUpperCase(), sends: o.has('F', 'form', 'form-string', 'T', 'upload-file', 'json') || (!o.has('G', 'get') && o.opts.some(([n]) => n === 'd' || /^data(-|$)/.test(n))),
+    saves: [...o.all('o', 'output').filter((x) => x && x !== '-' && x !== '/dev/null').map(at), ...(o.has('O', 'J', 'remote-name', 'remote-name-all', 'remote-header-name') ? [dir || '.'] : [])] }
+}
+/** The same for wget, which saves unless told -O -. */
+function wgetCall(args) {
+  const o = optionsOf(args, 'aeoOPtTwQUiDXIARlB', 'output-document directory-prefix output-file append-output tries timeout wait header user-agent user password post-data post-file body-data body-file method input-file execute'), out = o.get('O', 'output-document'), dir = o.get('P', 'directory-prefix')
+  return { sends: o.has('post-data', 'post-file', 'body-data', 'body-file') || /^(POST|PUT|PATCH|DELETE)$/i.test(o.get('method') || ''), saves: o.has('spider') || out === '-' || out === '/dev/null' ? [] : [out || dir || '.'] }
+}
+/** A GraphQL text in a here-document whose whole text stands in the command, and which changes nothing. */
+const readable = (x) => { const m = /^query=\$\(\s*cat\s*<<-?\s*(['"\\]?)/.exec(x); return Boolean(m) && !/\bmutation\b/i.test(x) && (m[1] !== '' || !/[$`]/.test(x.slice(m[0].length))) }
+/** What a gh command does: pos (its words), and for gh api whether it writes: 'POST', 'DELETE', ..., 'mutation', or null. */
+export function ghCall(args) {
+  const o = optionsOf(args, 'RXfFHqtpBbTlmLaMrnsjSuwcCD', 'repo hostname method field raw-field header jq template input cache preview'), pos = o.rest
+  if (pos[0] !== 'api') return { pos, writes: null }
+  const m = String(o.get('X', 'method') || '').toUpperCase(), fields = o.all('f', 'F', 'field', 'raw-field')
+  if (pos[1] === 'graphql' && !m && !o.has('input')) return { pos, writes: fields.some((x) => /\bmutation\b|^query=\s*[@$`]/i.test(x) && !readable(x) || /^query=(?!\s*(?:query\b|\{))[\s\S]*(?:\$\(|\$\{|`)/i.test(x) && !readable(x)) ? 'mutation' : null } // a query is sent as POST, and only reads
+  return { pos, writes: m ? (m === 'GET' || m === 'HEAD' ? null : m) : fields.length || o.has('input') ? 'POST' : null }
+}
+/** Whether sed or perl edits its files in place. */
+const inPlace = (cmd, args) => (cmd === 'sed' && args.some((a) => /^-[nErsuzbl]*i/.test(a) || /^--in-place/.test(a))) || (cmd === 'perl' && args.some((a) => /^-[pnlawsWXtTuSU0-7]*(?:C[A-Za-z0-9]*)?i/.test(a)))
+/** The files an in-place sed or perl edits: its words after the script, or all of them when the script is in an option (-es/a/b/, --expression=...). */
+const inPlaceFiles = (args, words) => {
+  const apart = args.filter((_a, i) => i > 0 && /^-[nErsuzblpawWXT0-7]*[ef]$|^--(expression|file)$/.test(args[i - 1])), left = [...words] // -e s/a/b/ -e s/c/d/ f
+  for (const x of apart) { const k = left.indexOf(x); if (k >= 0) left.splice(k, 1) }
+  return apart.length || args.some((a) => /^-[nErsuzbl]*[ef]./.test(a) || /^--(expression|file)=/.test(a)) ? left : words.slice(1)
+}
+/** rm -rf dist* is one name in the session's own folder; rm -rf * and a pattern straight under a temp folder would take what is not its own. */
+export function wideGlob(abs, own, temps) {
+  // */* in the own folder takes as much as * does.
+  while (/^[*?]+$/.test(abs.slice(dirname(abs).length + 1)) && /^[*?]+$/.test(dirname(abs).slice(dirname(dirname(abs)).length + 1))) abs = dirname(abs)
+  const d = dirname(abs), last = abs.slice(d.length); if (!/[*?[]/.test(last)) return false
+  return temps.includes(d) || (d === own && !/\w{2}/.test(last.replace(/\[[^\]]*\]/g, '')))
+}
+/** A command's words without its redirects and their files. */
+const bareWords = (raw) => { const at = (i) => (i < 0 ? null : redirectAt(raw, i) || (/^\d?<(?![<(])/.test(raw[i]) ? [raw[i], raw[i].replace(/^\d?</, '')] : null)); return raw.filter((_x, i) => { const p = at(i - 1); return !at(i) && !(p && !p[1]) }) }
 // Commands that run the command after them, each with its options that take a value (short letters, long names).
 const WRAPPERS = { sudo: ['ugpCDhRrTtU', 'user group prompt close-from chdir host chroot role type other-user'], doas: ['uC', ''], env: ['uCS', 'unset chdir split-string'], timeout: ['ks', 'kill-after signal'], gtimeout: ['ks', 'kill-after signal'],
   nice: ['n', 'adjustment'], ionice: ['cnpPu', 'class classdata'], stdbuf: ['ioe', 'input output error'], caffeinate: ['tw', ''], exec: ['a', ''], time: ['fo', 'format output'], nohup: ['', ''], setsid: ['', ''], builtin: ['', ''], command: ['', ''] }
-export const stripWrappers = (w) => { // sudo, env A=1, timeout 60, command, nohup, time, and the shell keyword in front of a command (do rm x; then rm x; { rm x) (T180), xargs-less: the real command and its arguments
+export const stripWrappers = (w, keep = '') => { // keep: a wrapper that is looked at itself
+  // sudo, env A=1, timeout 60, command, nohup, time, and the shell keyword in front of a command (do rm x; then rm x; { rm x) (T180), xargs-less: the real command and its arguments
+  // $(cat .env | xargs) in front may stand for NAME=value or nothing: the command is what comes after it.
+  const whole = (x) => (x.startsWith('$(') && substEnd(x, 2) === x.length - 1) || /^`[^`]*`$/.test(x)
+  // $(which git) push is git push.
+  const named = (x) => (/^(?:\$\(|`)\s*(?:which|command -v|type -p)\s+([\w./-]+)\s*[)`]$/.exec(x) || [])[1]
   let i = 0
   while (i < w.length) {
+    if (named(w[i])) { w = [...w]; w[i] = named(w[i]) } // only where a command stands: rm $(which x) removes the file it names
+    if (whole(w[i])) { i++; continue }
     if (/^(do|then|else|elif|if|while|until|!|\{)$/.test(w[i]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[i])) { i++; continue }
-    const name = w[i].replace(/^.*\//, ''), opt = Object.hasOwn(WRAPPERS, name) ? WRAPPERS[name] : null; if (!opt) break
+    const name = w[i].replace(/^.*\//, ''), opt = name !== keep && Object.hasOwn(WRAPPERS, name) ? WRAPPERS[name] : null; if (!opt) break
     i++
     while (i < w.length && /^-./.test(w[i]) && !(name === 'command' && /^-[vV]/.test(w[i]))) { // command -v only asks where a command is
       const o = w[i++]; if (o === '--') break
       if (o.startsWith('--') ? opt[1].split(' ').includes(o.slice(2)) : opt[0].includes(o[1]) && o.length === 2) i++
     }
-    if (/^g?timeout$/.test(name) && /^[\d.]+[smhd]?$/.test(w[i] || '')) i++
+    if (/^g?timeout$/.test(name) && /^([\d.]+|\$\{?\w+\}?)[smhd]?$/.test(w[i] || '')) i++
   }
   return w.slice(i)
 }
@@ -341,11 +408,11 @@ export function withChecks(cmds, depth = 0) {
     return withChecks(simpleCommands(inner.length === 1 ? inner[0] : inner.map((x) => (/^[\w@%+=:,./-]+$/.test(x) ? x : "'" + x.replace(/'/g, "'\\''") + "'")).join(' '), 0, {}, [...scopeOf(raw), ++scopeIds]), depth + 1)
   })
 }
-export const expand = (p, home, env) => {
+export const expand = (p, home, env, win = process.platform === 'win32') => {
   const h = home
-  let x = String(p).replace(/^~(?=\/|$)/, h).replace(/^\$\{?HOME\}?(?=\/|$)/, h)
-  if (env && env.HERDR_APP_HOME) x = x.replace(/^\$\{?HERDR_APP_HOME\}?(?=\/|$)/, env.HERDR_APP_HOME)
-  return x
+  let x = String(p).replace(/^(?:~|\$\{?HOME\}?|\$\{?env:(?:USERPROFILE|HOME)\}?)(?=[\\/]|$)/i, () => h)
+  if (env && env.HERDR_APP_HOME) x = x.replace(/^\$\{?(?:env:)?HERDR_APP_HOME\}?(?=[\\/]|$)/i, () => env.HERDR_APP_HOME)
+  return win ? x.replace(/^\/([a-zA-Z])(?=\/|$)/, (_m, d) => d.toUpperCase() + ':/') : x // Git Bash writes C:/ as /c/
 }
 // Variables a command sets itself and temp-folder variables, so that rm -rf "$TMPDIR/x" and D=$(mktemp -d); ...; rm -rf "$D" are read for what they delete.
 // Values: NAME=/path, NAME=$(mktemp ...), NAME=`mktemp ...`; $TMPDIR and ${TMPDIR:-/tmp} come from the environment. Anything else stays unresolved.
@@ -381,6 +448,16 @@ export function variablesOf(text, tmp, env = {}, home = homedir()) {
   }
   return { vars, sub, subAll }
 }
+/** Where an archive goes: the folders named, or the one the command runs in. */
+const orHere = (l) => (l.some(Boolean) ? l : ['.'])
+/** The folder whose files a git command changes (its own, or -C <dir>, clone <url> <dir>). */
+function gitWrites(args) {
+  let i = 0, dir = '.'; while (i < args.length && args[i].startsWith('-')) { if (args[i] === '-C') dir = args[i + 1]; i += /^-[Cc]$|^--(git-dir|work-tree|namespace)$/.test(args[i]) ? 2 : 1 }
+  const sub = args[i], rest = args.slice(i + 1)
+  if (sub === 'clone') { const w = optionsOf(rest, 'bocuj', 'branch origin depth config reference upload-pack template jobs filter').rest; return w.length > 1 ? [w[w.length - 1]] : [dir] }
+  if (rest.some((a) => /^(--help|-h|--dry-run)$/.test(a)) || (sub === 'clean' && rest.some((a) => /^-[a-zA-Z]*n/.test(a))) || (sub === 'stash' && /^(list|show)$/.test(rest[0] || '')) || (sub === 'apply' && rest.some((a) => /^--(check|stat|numstat|summary)$/.test(a)) && !rest.includes('--apply'))) return []
+  return /^(pull|checkout|switch|reset|merge|rebase|cherry-pick|revert|apply|am|restore|clean|stash|rm|mv)$/.test(sub) ? [dir] : []
+}
 /** T180 (c): names of shell functions that only run the team CLI: t(){ node <...>/team.mjs "$@"; } */
 export function teamFunctions(text) {
   const names = new Set()
@@ -392,7 +469,8 @@ export const throughTeamFunctions = (cmds, text) => {
   const fns = teamFunctions(text); if (!fns.size) return cmds
   return cmds.map((raw) => { const w = stripWrappers(raw); if (!w.length || !fns.has(w[0])) return raw; const t = ['team', ...w.slice(1)]; scopeAt.set(t, scopeOf(raw)); return t })
 }
-export const inside = (p, dir) => p === dir || p.startsWith(dir.endsWith(sep) ? dir : dir + sep)
+const same = process.platform === 'win32' ? (x) => x.toLowerCase() : (x) => x // Windows doesn't mind the case of a path
+export const inside = (p, dir) => same(p) === same(dir) || same(p).startsWith(same(dir.endsWith(sep) ? dir : dir + sep))
 
 // ---- T167 (Q27): a command that reads a stored credential is never auto-approved (autoapprove.mjs, never-list "secrets"), and the gate's Tier 0
 // carve-outs never make such a command go silent. The gate does not ask for it by itself (no new prompts): it gets what it got before.
@@ -502,7 +580,7 @@ function baseRules(tool, ti, ctx) {
     F.enter(raw); const w = stripWrappers(raw); if (!w.length || F.cd(w)) continue
     const cur = F.cur
     let cmd = w[0].replace(/^.*\//, ''); const args = w.slice(1)
-    if (tool === 'PowerShell') cmd = /^(remove-item|ri|rd|rm|rmdir|del|erase)$/i.test(cmd) ? 'Remove-Item' : /^(set|add)-content$|^out-file$|^(copy|move)-item$|^set-location$/i.test(cmd) ? cmd.toLowerCase().replace(/(^|-)\w/g, (x) => x.toUpperCase()) : cmd // it doesn't mind the case, and has short names
+    if (tool === 'PowerShell') cmd = /^(remove-item|ri|rd|rm|rmdir|del|erase)$/i.test(cmd) ? 'Remove-Item' : /^(copy|cpi)$/i.test(cmd) ? 'Copy-Item' : /^(move|mi)$/i.test(cmd) ? 'Move-Item' : /^ni$/i.test(cmd) ? 'New-Item' : /^(set|add)-content$|^out-file$|^(copy|move|new)-item$|^set-location$/i.test(cmd) ? cmd.toLowerCase().replace(/(^|-)\w/g, (x) => x.toUpperCase()) : cmd // it doesn't mind the case, and has short names
     if (pass.other) {
     if (cmd === 'git') {
       let i = 0; while (i < args.length && args[i].startsWith('-')) i += /^-[Cc]$|^--(git-dir|work-tree|namespace)$/.test(args[i]) ? 2 : 1
@@ -530,9 +608,8 @@ function baseRules(tool, ti, ctx) {
           const e = expand(s1, home, env)
           const unresolved = /\$|`|\*\*/.test(e) || (sep === '/' && /^[A-Za-z]:[\\/]/.test(e))
           const abs = isAbsolute(e) ? resolve(e) : cur ? resolve(cur, e) : null
-          const roots = [ctx.worktree || ctx.cwd, ctx.tmp || tmpdir(), env.TMPDIR, '/tmp', '/private/tmp'].filter(Boolean).map((d) => resolve(d))
-          // a glob straight under a temp folder (rm -rf /tmp/*) would take other people's files too: asked
-          let safe = abs && roots.some((d) => inside(abs, d) && abs !== d && !(dirname(abs) === d && /[*?[]/.test(abs.slice(d.length))))
+          const own = ctx.worktree || ctx.cwd ? resolve(ctx.worktree || ctx.cwd) : null, temps = [ctx.tmp || tmpdir(), env.TMPDIR, '/tmp', '/private/tmp'].filter(Boolean).map((d) => resolve(d))
+          let safe = abs && [own, ...temps].some((d) => d && inside(abs, d) && abs !== d) && !wideGlob(abs, own, temps)
           if (!safe && tier0 && !unresolved && abs && !/[*?[]/.test(abs)) safe = ownWork(abs) || regenerable(abs)
           if (unresolved || !safe) { const r = hit('rm', 'ask', 'rm -r of ' + t + ' is outside ' + (ctx.worktree ? 'your worktree' : 'your folder') + ' and the temp folder: the person is asked before it runs.', unresolved ? null : abs); if (r) return r }
         }
@@ -541,10 +618,16 @@ function baseRules(tool, ti, ctx) {
     if (!pass.other && !pass.redir) continue
     // Writes under the installed Chatdeck or ~/.local/bin: the target of cp/mv/install/ln is the last argument; the others write to every path they get.
     const ti0 = args.findIndex((a) => /^(-t|--target-directory)$/.test(a)), intoDir = args.find((a) => a.startsWith('--target-directory=')), into = ti0 >= 0 ? args[ti0 + 1] : intoDir ? intoDir.slice(19) : null
-    const writes = !pass.other ? [] : ['rm', 'rmdir', 'touch', 'mkdir', 'chmod', 'chown', 'tee', 'truncate', 'Set-Content', 'Add-Content', 'Out-File', 'Remove-Item', 'Copy-Item', 'Move-Item'].includes(cmd) ? paths
+    const writes = !pass.other ? [] : ['rm', 'rmdir', 'touch', 'mkdir', 'chmod', 'chown', 'tee', 'truncate', 'Set-Content', 'Add-Content', 'Out-File', 'Remove-Item', 'New-Item', 'Move-Item'].includes(cmd) ? paths
+      : cmd === 'Copy-Item' ? [((k) => (k >= 0 ? args[k + 1] : args.filter((p, j) => paths.includes(p) && !/^-(ea|ev|wa|ia|ErrorAction|ErrorVariable|WarningAction|InformationAction|Filter|Include|Exclude|Credential|ToSession|FromSession|Path|LiteralPath)$/i.test(args[j - 1] || '')).pop()))(args.findIndex((a) => /^-dest/i.test(a)))]
       : cmd === 'mv' ? [...(into ? [into] : []), ...paths] // what is moved away is gone from there
       : ['cp', 'install', 'ln', 'rsync'].includes(cmd) ? (into && cmd !== 'rsync' ? [into] : paths.slice(-1))
-      : cmd === 'sed' && args.some((a) => /^-[a-zA-Z]*i/.test(a) || a === '--in-place') ? paths.slice(1)
+      : inPlace(cmd, args) ? inPlaceFiles(args, paths)
+      : cmd === 'curl' ? curlCall(args).saves : cmd === 'wget' ? wgetCall(args).saves
+      : cmd === 'dd' ? args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3))
+      : cmd === 'tar' && args.some((a, k) => /^-[a-zA-Z]*x/.test(a) || a === '--extract' || a === '--get' || (k === 0 && /^[a-zA-Z]*x[a-zA-Z]*$/.test(a))) && !args.some((a, k) => a === '--to-stdout' || /^-[a-zA-Z]*O/.test(a) || (k === 0 && /^[a-zA-Z]*O[a-zA-Z]*$/.test(a))) ? orHere(args.map((a, k) => (/^(-C|--directory)$/.test(args[k - 1] || '') ? a : (/^(?:-C|--directory=)(.+)$/.exec(a) || [])[1])))
+      : cmd === 'unzip' && !args.some((a) => /^-[a-ce-zA-Z]*[lptvzZ]/.test(a)) ? orHere(args.map((a, k) => (args[k - 1] === '-d' ? a : (/^-d(.+)$/.exec(a) || [])[1])))
+      : cmd === 'git' ? gitWrites(args)
       : []
     const redirects = []
     for (let i = 0; pass.redir && i < raw.length; i++) { // a redirect names a file it writes; >&2, 2>&1 and >&- only move a file descriptor
@@ -569,15 +652,14 @@ const wbase = (x) => String(x || '').replace(/^.*\//, '')
 /** What a lead's shell command runs that should be delegated: { kind, what } or null. A single test file is a spot check and stays allowed. */
 export function leadHeavy(text) {
   for (const raw of withChecks(simpleCommands(String(text || '')))) {
-    const w = stripWrappers(raw), b = wbase(w[0]), rest = w.slice(1)
+    const w = stripWrappers(bareWords(raw)); let b = wbase(w[0]), rest = w.slice(1)
     if (!w.length) continue
     // team install-dev | ship | release (also node .../team.mjs, with an optional --team <id>)
     const j = /^(team|team\.cmd|team\.mjs)$/.test(b) ? 1 : b === 'node' && /(^|\/)team\.mjs$/.test(w[1] || '') ? 2 : 0
-    if (j) { let k = j; if (w[k] === '--team') k += 2; if (w[k] === 'install-dev' || w[k] === 'ship' || w[k] === 'release') return { kind: w[k], what: 'team ' + w[k] } ; continue }
+    const plain = (l) => l.filter((x) => !x.startsWith('-'))
+    if (j) { let k = j; if (w[k] === '--team') k += 2; if (w[k] === 'install-dev' || w[k] === 'ship' || w[k] === 'release') return { kind: w[k], what: 'team ' + w[k] } ; if (w[k] === 'test' && plain(w.slice(k + 1).filter((x, i, l) => l[i - 1] !== '--team')).length > 1) return { kind: 'tests', what: 'team test of several files' } ; continue }
     if (b === 'git') {
-      let k = 1
-      while (k < w.length && (w[k] === '-C' || w[k] === '-c')) k += 2
-      while (k < w.length && w[k].startsWith('-') && w[k] !== '-C' && w[k] !== '-c') k++
+      let k = 1; while (k < w.length && w[k].startsWith('-')) k += /^-[Cc]$|^--(git-dir|work-tree|namespace)$/.test(w[k]) ? 2 : 1
       const sub = w[k], args = w.slice(k + 1)
       if ((sub === 'merge' || sub === 'rebase') && !args.some((a) => a === '--abort' || a === '--quit' || a === '-h')) return { kind: 'merge', what: 'git ' + sub }
       continue
@@ -586,10 +668,17 @@ export function leadHeavy(text) {
     if ((/^selftest\.mjs$/.test(b) || (/^(node|bun|deno|bash|sh|zsh)$/.test(b) && !rest.slice(0, rest.findIndex((x) => /selftest\.mjs$/.test(x))).some((x) => x === '--check' || x === '-c'))) && /^selftest\.mjs$/.test(wbase(w.find((x) => /selftest\.mjs$/.test(x)) || ''))) return { kind: 'tests', what: 'the selftest' }
     if (/^(for|node|bash|sh|zsh|xargs)$/.test(b) && w.some((x) => /test-\*/.test(x))) return { kind: 'tests', what: 'a test-suite loop' }
     if (/^(npm|pnpm|yarn)$/.test(b) && (/^(test|t|tst)$/.test(rest[0] || '') || (rest[0] === 'run' && /^test/.test(rest[1] || '')))) return { kind: 'tests', what: b + ' test' }
-    if (b === 'node' && rest[0] === '--test') return { kind: 'tests', what: 'node --test' }
+    // The suite's own runner, unless it is given one test's name.
+    const rt = /^(node|bun|deno)$/.test(b) ? rest.findIndex((x) => /^run-tests\.mjs$/.test(wbase(x))) : -1
+    if (rt >= 0 && !rest.slice(0, rt).some((x) => x === '--check' || x === '-c') && plain(rest.slice(rt + 1).filter((x, i, l) => l[i - 1] !== '--jobs')).length !== 1) return { kind: 'tests', what: 'the whole test suite' }
+    // Only a --test of node's own, before the first file: after it, it is the script's.
+    const takes = /^(-r|-C|--(import|require|loader|experimental-loader|conditions|env-file|test-name-pattern|test-skip-pattern|test-reporter|test-reporter-destination|test-concurrency|test-timeout|test-shard|test-coverage-include|test-coverage-exclude|watch-path))$/
+    let k = 0, own = false; if (b === 'node') while (k < rest.length && rest[k] !== '--' && (rest[k].startsWith('-') || (k > 0 && /^--?\w/.test(rest[k - 1]) && !/^(-(e|p|pe)|--(watch(-preserve-output)?|inspect(-brk)?|enable-source-maps|expose-gc|no-[\w-]+|trace-(?!event)[\w-]+|experimental-(?!default-type|config-file)[\w-]+|preserve-symlinks|test|[\w-]+=.*))$/.test(rest[k - 1]) && !/^\.$|[\\/]|\.\w+$/.test(rest[k])))) { if (rest[k] === '--test') own = true; k += takes.test(rest[k]) ? 2 : 1 } // a bare word before it is the value of an option
+    if (own) { const one = plain(rest.slice(k).filter((x, i, l) => !takes.test(l[i - 1] || ''))); if (one.length === 1 && /\.\w+$/.test(one[0]) && !/[*?[]/.test(one[0])) continue; return { kind: 'tests', what: 'node --test' } }
+    if (/^python[\d.]*$/.test(b) && rest[0] === '-m' && rest[1] === 'pytest') { b = 'pytest'; rest = rest.slice(2) }
     if (b === 'pytest') { const py = rest.filter((a) => /\.py(::.*)?$/.test(a) && !a.startsWith('-')); if (py.length === 1 && !rest.some((a) => !a.startsWith('-') && a !== py[0] && /\/|^tests?$|^\.$/.test(a))) continue } // one file is a spot check
     if (b === 'pytest' || (b === 'cargo' && rest[0] === 'test') || (b === 'go' && rest[0] === 'test')) return { kind: 'tests', what: b + ' test' }
-    if (((/^(npm|pnpm|yarn)$/.test(b) && rest[0] === 'run' && /^build/.test(rest[1] || '')) || (b === 'cargo' && rest[0] === 'build') || b === 'xcodebuild' || b === 'make')) return { kind: 'build', what: 'a long build' }
+    if (((/^(npm|pnpm|yarn)$/.test(b) && rest[0] === 'run' && /^build/.test(rest[1] || '')) || (b === 'cargo' && rest[0] === 'build') || b === 'xcodebuild' || (b === 'make' && !rest.some((a) => /^-[^-CfIjlOWo]*n|^--(dry-run|just-print|recon|version|help)$/.test(a))))) return { kind: 'build', what: 'a long build' }
   }
   return null
 }
@@ -617,9 +706,13 @@ export function commitAuthorRule(tool, ti, ctx) {
   const text = shellOf(tool, ti)
   if (!/\bgit\b/.test(text) || !/\bcommit\b/.test(text)) return null
   const home = ctx.home || homedir(), env = ctx.env || {}, F = folderWalk(ctx.cwd || '/', { home, env, sub: variablesOf(text, ctx.tmp, env, home).sub })
+  const V = variablesOf(text, ctx.tmp, env, home), exported = [] // each with the ( ) it was made in: it ends there
+  const known = (x) => x != null && !/[$`]/.test(x) // "$(git config user.name)": nobody can tell here, so the configured one counts
   for (const raw of withChecks(simpleCommands(text))) {
-    const inline = {}
-    for (const x of raw) { const m = /^(GIT_AUTHOR_NAME|GIT_AUTHOR_EMAIL)=(.*)$/.exec(x); if (m) inline[m[1]] = m[2]; else if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(x) && x !== 'env') break }
+    const inline = {}, sc = scopeOf(raw); for (const e of exported) if (e.sc.every((x, i) => sc[i] === x)) { if (known(e.v)) inline[e.k] = e.v; else delete inline[e.k] }
+    if (raw[0] === 'export') { for (const x of raw.slice(1)) { const m = /^(GIT_AUTHOR_NAME|GIT_AUTHOR_EMAIL)(?:=(.*))?$/.exec(x); if (m) exported.push({ k: m[1], v: m[2] == null ? V.vars.get(m[1]) : V.sub(m[2]), sc }) } continue }
+    if (raw[0] === 'unset') { for (const x of raw.slice(1)) exported.push({ k: x, v: null, sc }); continue }
+    for (const x of raw) { const m = /^(GIT_AUTHOR_NAME|GIT_AUTHOR_EMAIL)=(.*)$/.exec(x); if (m) { const v = V.sub(m[2]); if (known(v)) inline[m[1]] = v; else delete inline[m[1]] } else if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(x) && x !== 'env') break }
     F.enter(raw); const w = stripWrappers(raw); if (!w.length || F.cd(w)) continue
     const cmd = w[0].replace(/^.*\//, ''), args = w.slice(1), cur = F.cur
     if (cmd !== 'git') continue
@@ -662,17 +755,41 @@ export function auditAllowed(decisions) {
   }
   return on
 }
-const WRITE_VERBS = new Set(['create', 'update', 'delete', 'remove', 'add', 'post', 'send', 'edit', 'set', 'upload', 'write', 'move', 'assign', 'unassign', 'archive', 'close', 'merge', 'comment', 'reply', 'publish', 'patch', 'put', 'insert', 'modify', 'rename', 'invite', 'share', 'submit', 'transition', 'schedule', 'cancel', 'approve', 'reject', 'react', 'mark', 'link', 'attach', 'duplicate', 'restore', 'reopen', 'resolve', 'upsert', 'append', 'replace'])
+const WRITE_VERBS = new Set(['create', 'update', 'delete', 'remove', 'add', 'post', 'send', 'edit', 'set', 'upload', 'write', 'move', 'assign', 'unassign', 'archive', 'close', 'merge', 'comment', 'reply', 'publish', 'patch', 'put', 'insert', 'modify', 'rename', 'invite', 'share', 'submit', 'transition', 'schedule', 'cancel', 'approve', 'reject', 'react', 'mark', 'link', 'attach', 'duplicate', 'restore', 'reopen', 'resolve', 'upsert', 'append', 'replace', 'save', 'push', 'fork', 'trigger', 'execute', 'apply', 'deploy'])
+// These change something only as the first word of a name: in performance_start_trace or get_run they do not.
+const FIRST_VERBS = new Set(['start', 'stop', 'run', 'complete', 'enable', 'disable', 'pause', 'resume', 'tag'])
 const READ_VERBS = new Set(['get', 'list', 'search', 'read', 'fetch', 'find', 'describe', 'query', 'count', 'view', 'show', 'lookup'])
 const DOWNLOAD_WORDS = /download|attachment|export/i
 const wordsOf = (s) => String(s).replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
-const NOUN_TOO = new Set(['link', 'mark', 'comment', 'post', 'share', 'set', 'schedule', 'update', 'merge', 'reply', 'move', 'patch'])
+const NOUN_TOO = new Set(['link', 'mark', 'comment', 'post', 'share', 'set', 'schedule', 'update', 'merge', 'reply', 'move', 'patch', 'push', 'fork', 'trigger', 'deploy', 'execute', 'apply'])
+// run_report and run_query ask for something; run_workflow does something. SQL that only selects reads.
+const SQL_BEGINS_WRITE = new RegExp('^\\(*\\s*(?:' + [
+  'insert\\s+(?:(?:or\\s+)?\\w+\\s+)?into', 'insert\\s+\\S+\\s+(?:values|select)\\b', 'replace\\s+into', 'delete\\s+from', 'delete\\s+\\S+\\s+where\\b', 'merge\\s+into', 'merge\\s+\\S+\\s+using\\b', 'update\\s+\\S+(?:\\s+(?:as\\s+)?\\w+)?\\s+set', 'truncate\\s+[^(\\s]',
+  // What can be created or dropped differs by database, so any word counts: a question that happens to begin like this is asked again in other words, a change is not undone.
+  '(?:create|alter|drop)\\s+(?!(?:an?|the|of|in|by|for|from|to|off|rate|date)\\s)\\S',
+  'grant\\s[^;]*\\bto\\s', 'revoke\\s[^;]*\\bfrom\\s', 'call\\s+[\\w."]+\\s*\\(', 'vacuum\\b', 'do\\s+x', 'copy\\s+into\\s', 'copy\\s+\\S+\\s+from', 'exec(?:ute)?\\s+(?!(?:summary|team|overview|time)\\b)[\\w\\[]', 'pragma\\s+[\\w.]+\\s*='].join('|') + ')', 'i')
+/** Does SQL text change something? Statement by statement, by how each (or a line of it) begins: a question in words may name a table to create. */
+const sqlWrites = (q) => [...q.split(';'), ...q.split('\n'), ...q.replace(/^\s*--[^\n]*/gm, '').split(';')].some((s) => SQL_BEGINS_WRITE.test(s.trim()) || (/^\(*\s*(?:with|explain|begin|declare|if\s+(?:\d|not|exists|object_id))\b/i.test(s.trim()) && SQL_WRITES.test(s)))
+const ASKS = /^(quer(y|ies)|reports?|search|tests?|checks?|audits?|lint|sql)$/, SQL_READS = /^\s*(?:--[^\n]*\n\s*)*\(*\s*(?:select|with|show|explain|describe|desc|pragma|values)\b/i
+const SQL_WRITES = /\b(?:insert\s+into|delete\s+from|merge\s+into|update\s+[\w".]+\s+set|truncate\s|(?<!show\s+)(?:create|alter|drop)\s+\w|grant\s|revoke\s)/i
+const sqlOf = (ti) => { const q = ti && (ti.query ?? ti.sql ?? ti.statement ?? ti.sql_query); return typeof q === 'string' ? q.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\$(\w*)\$[\s\S]*?\$\1\$|\/\*[\s\S]*?\*\/|--(?=\s|$)[^\n]*/g, (m) => (/^(\/\*|--)/.test(m) ? ' ' : "x")) : '' } // one pass: a -- in quotes is no comment, a quote in a comment no string
 /** Whether an MCP tool's name only reads: a reading verb first, and no changing one after it, except as the thing read (get_link, list_comments, get_merge_status). */
 export function mcpReads(name) {
   const ws = wordsOf(name), i = ws.findIndex((w) => READ_VERBS.has(w) || WRITE_VERBS.has(w))
   if (i < 0 || !READ_VERBS.has(ws[i]) || ws.includes('or') || ws.includes('and')) return false
   return !ws.some((w, k) => k > i && WRITE_VERBS.has(w) && !NOUN_TOO.has(w) && ws[k - 1] !== 'to')
 }
+const GH_ITEM = /^(create|comment|edit|close|reopen|merge|review|delete|lock|unlock|transfer|pin|unpin|set|add|ready|develop|rename|item-(add|edit|delete|create|archive)|field-(create|delete)|copy|link|unlink|update-branch)$/
+const GH_CHANGES = { label: /^(create|edit|delete|clone)$/, ...Object.fromEntries(['issue', 'pr', 'gist', 'project', 'secret', 'variable', 'ssh-key', 'gpg-key', 'cache'].map((k) => [k, GH_ITEM])), repo: /^(create|delete|edit|rename|archive|unarchive|fork|sync)$/, workflow: /^(run|enable|disable)$/, run: /^(cancel|rerun|delete)$/, release: /^(create|delete|delete-asset|edit|upload)$/ }
+/** The words of an aws or gsutil command without its options, wherever they stand. */
+const bucketWords = (cmd, args) => {
+  if (cmd === 'gsutil') { // its own options, the verb, then the verb's: -u takes a value before rsync and none after it
+    let i = 0; while (i < args.length && args[i].startsWith('-')) i += /^-[hiou]$/.test(args[i]) ? 2 : 1
+    return args[i] ? [args[i], ...optionsOf(args.slice(i + 1), args[i] === 'rsync' ? 'xjy' : 'ajzsL', '').rest] : []
+  }
+  return awsWords(args)
+}
+const awsWords = (args) => optionsOf(args, '', 'profile region output endpoint-url query color ca-bundle cli-read-timeout cli-connect-timeout acl exclude include storage-class sse sse-kms-key-id content-type cache-control content-encoding metadata metadata-directive expires grants page-size request-payer content-disposition content-language website-redirect expected-size checksum-algorithm copy-props source-region sse-c sse-c-key sse-c-copy-source sse-c-copy-source-key').rest
 /** For an audit/scan team: { kind: 'download' | 'external', action: 'deny', message } when the call downloads a file or writes to an external system, or null. */
 export function auditRule(tool, ti, allowed = new Set()) {
   const how = (k) => ' This is an audit/scan team: ' + (k === 'download' ? 'files and attachments are not downloaded' : 'external systems are only read') + ' unless the person says so; then the lead records it: team decided "allow ' + k + '".'
@@ -681,48 +798,65 @@ export function auditRule(tool, ti, allowed = new Set()) {
     const name = tool.split('__').slice(2).join('__') || tool, ws = wordsOf(name)
     if (DOWNLOAD_WORDS.test(name) || (ws.includes('file') && ws.some((w) => ['get', 'fetch', 'read', 'content', 'contents'].includes(w)))) return hit('download', tool + ' fetches a file or attachment')
     // The first verb says what it does: get_link and list_marks read. "get_or_create" does both.
+    const server = wordsOf(tool.split('__')[1] || ''), first = ws.findIndex((w) => !server.includes(w)), lead = ws[first], next = ws[first + 1] || ''
+    if (lead === 'execute' || lead === 'run') {
+      const q = sqlOf(ti), more = ws.slice(first + 1), sql = more.includes('sql'), writes = sqlWrites(q) || (sql && SQL_WRITES.test(q))
+      if (writes && (sql || more.some((x) => /^quer/.test(x)))) return hit('external', tool + ' changes the database')
+      // run_accessibility_audit asks; run_delete_query does not. What an execute_sql gets must be seen to read.
+      if ((ASKS.test(next) || (ASKS.test(more[more.length - 1] || '') && !more.some((x) => WRITE_VERBS.has(x) && (/^(quer|sql)/.test(more[more.length - 1]) || !NOUN_TOO.has(x))))) && !writes && (!sql || SQL_READS.test(q))) return null
+    }
     const verb = ws.find((w) => READ_VERBS.has(w) || WRITE_VERBS.has(w))
     if (verb && mcpReads(name)) return null
-    if (ws.some((w) => WRITE_VERBS.has(w))) return hit('external', tool + ' changes an external system')
+    // deploy_status and run_details ask about one; start_trace and resume_session change nothing outside.
+    if (ws.length <= Math.max(first, 0) + 2 && /^(run|deploy|trigger|execute|apply)$/.test(ws[ws.length - 2] || '') && /^(status|details?|list|history|logs?|info)$/.test(ws[ws.length - 1])) return null
+    if (FIRST_VERBS.has(lead) && /^(trace|tracing|profil\w*|recording|session)$/.test(next) && ws.slice(first + 2).every((x) => /^(recording|session|trace)$/.test(x))) return null
+    if (ws.some((w) => WRITE_VERBS.has(w)) || next && FIRST_VERBS.has(lead) || lead === 'log' && /^(time|work|hours)$/.test(next)) return hit('external', tool + ' changes an external system')
     return null
   }
   if (tool !== 'Bash' && tool !== 'PowerShell') return null
   const text = shellOf(tool, ti)
   if (!/\b(curl|wget|gh|aws|gsutil|scp|rsync|http|https|xh)\b/.test(text)) return null
+  let fetched = null, at = 0
   for (const raw of withChecks(simpleCommands(text, 0, { interp: true }))) { // the > in a script fed to python or node is that language's
     const w = stripWrappers(raw); if (!w.length) continue
     const cmd = w[0].replace(/^.*\//, ''), args = w.slice(1)
     const redirect = raw.some((x, i) => { const m = redirectAt(raw, i); if (!m) return false; const t = m[1] || raw[i + 1] || ''; return !/^&|^\/dev\/null$/.test(t) })
-    if (cmd === 'wget' && !args.includes('--spider')) { const r = hit('download', 'wget downloads files'); if (r) return r }
+    // curl ... | tee file saves it as > file does.
+    if (cmd === 'tee' && pipedAt.has(raw) && fetched && args.some((a) => !a.startsWith('-') && !/^\/dev\/(null|std\w+|tty|fd\/\d+)$|^>/.test(a))) { const r = hit('download', fetched + ' ... | tee saves a download to a file'); if (r) return r }
+    // It goes on through the rest of the pipe (curl | jq | tee f); a command in a $( ) of it is not part of the pipe.
+    const deep = scopeOf(raw).length
+    if (cmd === 'curl' || cmd === 'wget') { fetched = cmd; at = deep } else if (!pipedAt.has(raw) && deep <= at) fetched = null
+    if (cmd === 'wget') {
+      const c = wgetCall(args)
+      if (c.sends) { const r = hit('external', 'wget sends data to (or changes) an external system'); if (r) return r }
+      if (c.saves.length || redirect) { const r = hit('download', 'wget downloads files'); if (r) return r }
+    }
     if (cmd === 'curl') {
-      const method = (() => { const i = args.findIndex((a) => /^-[a-zA-Z]*X$/.test(a) || a === '--request'); return (i >= 0 ? String(args[i + 1] || '') : (/^(?:-[a-zA-Z]*?X|--request=)(\w+)$/.exec(args.find((a) => /^(?:-[a-zA-Z]*?X|--request=)\w+$/.test(a)) || '') || [])[1] || '').toUpperCase() })()
-      const sends = args.some((a) => /^(-d|--data(-\w+)?|-F|--form(-string)?|-T|--upload-file|--json)$/.test(a) || /^-d./.test(a) || /^--data(-\w+)?=/.test(a))
-      if ((method && method !== 'GET' && method !== 'HEAD') || sends) { const r = hit('external', 'curl sends data to (or changes) an external system'); if (r) return r }
-      // -o /dev/null (to read only the status) and -o - save nothing.
-      const outs = args.map((a, i) => (/^-[a-zA-Z]*o$/.test(a) && !/^--/.test(a) || a === '--output' ? args[i + 1] || '' : a.startsWith('--output=') ? a.slice(9) : null)).filter((x) => x !== null)
-      const nowhere = outs.length > 0 && outs.every((x) => x === '/dev/null' || x === '-') && !args.some((a) => /^-[a-zA-Z]*[OJ]/.test(a) || /^--remote-/.test(a))
-      if (!nowhere && args.some((a) => /^(-o|-O|--output|--remote-name(-all)?|-J|--remote-header-name|--output-dir)$/.test(a) || /^--output=/.test(a) || /^-[a-zA-Z]*[oO]$/.test(a) && !/^--/.test(a)) || redirect) { const r = hit('download', 'curl saves a download to a file'); if (r) return r }
+      const c = curlCall(args)
+      if ((c.method && c.method !== 'GET' && c.method !== 'HEAD') || c.sends) { const r = hit('external', 'curl sends data to (or changes) an external system'); if (r) return r }
+      if (c.saves.length || redirect) { const r = hit('download', 'curl saves a download to a file'); if (r) return r }
     }
     if ((cmd === 'http' || cmd === 'https' || cmd === 'xh')) {
       if (args.includes('--download') || args.includes('-d')) { const r = hit('download', cmd + ' --download saves a file'); if (r) return r }
       if (/^(POST|PUT|PATCH|DELETE)$/i.test(args.find((a) => !a.startsWith('-')) || '')) { const r = hit('external', cmd + ' sends a change to an external system'); if (r) return r }
     }
     if (cmd === 'gh') {
-      const pos = args.filter((a, i) => !a.startsWith('-') && !/^(-R|--repo|--hostname|-X|--method|-f|-F|--field|--raw-field|-H|--header|--jq|-q|--input)$/.test(args[i - 1] || ''))
+      const { pos, writes } = ghCall(args)
       if ((pos[0] === 'release' || pos[0] === 'run') && pos[1] === 'download') { const r = hit('download', 'gh ' + pos[0] + ' download saves files'); if (r) return r }
-      if (['issue', 'pr', 'label', 'gist', 'project', 'secret', 'variable'].includes(pos[0]) && /^(create|comment|edit|close|reopen|merge|review|delete|lock|unlock|transfer|pin|unpin|set|add|ready|develop)$/.test(pos[1] || '')) { const r = hit('external', 'gh ' + pos[0] + ' ' + pos[1] + ' changes GitHub'); if (r) return r }
-      if (pos[0] === 'api') {
-        const mi = args.findIndex((a) => a === '-X' || a === '--method'), m = mi >= 0 ? String(args[mi + 1] || '').toUpperCase() : ''
-        if ((m && m !== 'GET') || (!m && args.some((a) => /^(-f|-F|--field|--raw-field|--input)$/.test(a)))) { const r = hit('external', 'gh api ' + (m || 'POST') + ' changes GitHub'); if (r) return r }
-      }
+      if (GH_CHANGES[pos[0]] && GH_CHANGES[pos[0]].test(pos[1] || '')) { const r = hit('external', 'gh ' + pos[0] + ' ' + pos[1] + ' changes GitHub'); if (r) return r }
+      if (writes) { const r = hit('external', 'gh api ' + writes + ' changes GitHub'); if (r) return r }
     }
-    if ((cmd === 'aws' && args[0] === 's3' && /^(cp|sync|mv)$/.test(args[1] || '')) || (cmd === 'gsutil' && /^(cp|rsync|mv)$/.test(args[0] || ''))) {
-      const ps = args.filter((a) => !a.startsWith('-')).slice(cmd === 'aws' ? 2 : 1), remote = (p) => /^(s3|gs):\/\//.test(p || '')
-      if (remote(ps[0]) && !remote(ps[ps.length - 1])) { const r = hit('download', cmd + ' copies files down from the bucket'); if (r) return r }
-      if (remote(ps[ps.length - 1])) { const r = hit('external', cmd + ' writes to the bucket'); if (r) return r }
+    if (cmd === 'aws' || cmd === 'gsutil') {
+      const ps = bucketWords(cmd, bareWords(args)), [verb, ...on] = cmd === 'aws' ? (ps[0] === 's3' ? ps.slice(1) : []) : ps, remote = (p) => /^(s3|gs):\/\//.test(p || ''), last = on[on.length - 1]
+      if (/^(cp|sync|rsync|mv)$/.test(verb || '')) {
+        if (remote(last) && (on.length > 1 || (verb === 'cp' && args.includes('-I')))) { const r = hit('external', cmd + ' writes to the bucket'); if (r) return r }
+        if (verb === 'mv' && on.some(remote)) { const r = hit('external', cmd + ' mv takes files out of the bucket'); if (r) return r }
+        if (on.slice(0, -1).some(remote) && (last !== '-' || redirect)) { const r = hit('download', cmd + ' copies files down from the bucket'); if (r) return r }
+      }
+      if (/^(rm|rb|mb)$/.test(verb || '')) { const r = hit('external', cmd + ' ' + verb + ' changes the bucket'); if (r) return r }
     }
     if (cmd === 'scp' || cmd === 'rsync') {
-      const ps = args.filter((a) => !a.startsWith('-')), remote = (p) => /^[^/\s]*:/.test(p || '') && !/^[A-Za-z]:\\/.test(p)
+      const ps = args.filter((a) => !a.startsWith('-')), remote = (p) => /^[^/\s]*:/.test(p || '') && !/^(?:[A-Za-z]:\\|[A-Z]:\/)/.test(p)
       if (ps.slice(0, -1).some(remote) && !remote(ps[ps.length - 1])) { const r = hit('download', cmd + ' copies files down from another machine'); if (r) return r }
       if (remote(ps[ps.length - 1])) { const r = hit('external', cmd + ' writes to another machine'); if (r) return r }
     }
@@ -764,9 +898,8 @@ export const KEY_HOST = /api\.anthropic\.com/i
 const KEY_DUMP_BIN = /^(?:printenv|lldb|gdb|gcore|dtruss|strace|ltrace|vmmap)$/
 const PS_ARG_OPTS = /^-(?:[opCuUtGgs]|-(?:pid|format|user|sort))$/
 function envDumpIn(w, depth = 0) {
-  let i = 0
-  while (i < w.length && (/^(?:sudo|command|nohup|time|exec|nice|builtin|do|then|else|elif|if|while|until|!|\{)$/.test(w[i]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[i]))) i++
-  if (i >= w.length) return null
+  w = stripWrappers(w, 'env'); const i = 0
+  if (!w.length || /^-[vV]/.test(w[0])) return null
   const cmd = w[i].replace(/^.*[\\/]/, ''), rest = w.slice(i + 1)
   if (KEY_DUMP_BIN.test(cmd)) return cmd === 'printenv' ? 'printenv' : cmd
   if (cmd === 'env') {
@@ -803,7 +936,7 @@ export function keyRule(tool, ti) {
   if (KEY_HOST.test(text)) return deny('the command contacts api.anthropic.com')
   if (/\/proc\/[^\s'"`;|&]*\/environ\b|\/proc\/\S*\benviron\b/.test(text)) return deny('the command reads a process\'s environment')
   if (tool === 'REPL') return null
-  for (const raw of simpleCommands(shellOf(tool, ti))) { const d = envDumpIn(raw); if (d) return deny('the command would print or reach the environment of Chatdeck\'s processes (' + d + ')') }
+  for (const raw of simpleCommands(shellOf(tool, ti))) { const d = envDumpIn(bareWords(raw)); if (d) return deny('the command would print or reach the environment of Chatdeck\'s processes (' + d + ')') }
   return null
 }
 // T211 item 4: git log -S/-G (pickaxe) over every branch walks the whole history of every ref; memguard killed two such runs at 4 GB. Refused
@@ -812,12 +945,14 @@ export function pickaxeAllRule(tool, ti) {
   if (tool !== 'Bash' && tool !== 'PowerShell') return null
   const text = shellOf(tool, ti); if (!/\blog\b/.test(text) || !/(^|\s)-[SG]|--pickaxe|--all\b|--branches|--glob|--remotes/.test(text)) return null
   for (const raw of withChecks(simpleCommands(text))) {
-    const w = stripWrappers(raw); if (w[0] !== 'git' && !/\/git$/.test(w[0] || '')) continue
+    const w = stripWrappers(bareWords(raw)); if (w[0] !== 'git' && !/\/git$/.test(w[0] || '')) continue
     const args = w.slice(1); let i = 0
     while (i < args.length && args[i].startsWith('-')) i += /^-[Cc]$|^--(git-dir|work-tree|namespace)$/.test(args[i]) ? 2 : 1
     if (args[i] !== 'log' && args[i] !== 'whatchanged') continue
     const rest = args.slice(i + 1), dd = rest.indexOf('--')
     const opts = dd >= 0 ? rest.slice(0, dd) : rest, paths = dd >= 0 ? rest.slice(dd + 1) : []
+    // A path may also stand without the --: a word with the ending of a file or a slash at its end (v1.2.x and release/2.x are branches), and not the value of an option or a branch.
+    if (dd < 0) paths.push(...opts.filter((a, k) => !a.startsWith('-') && !/^(-[SGnL]|--(since|until|after|before|author|committer|grep|format|pretty|glob|branches|remotes|date|max-count|skip|exclude|decorate-refs))$/.test(opts[k - 1] || '') && /(\.[A-Za-z]\w*|\/)$|^\.\.?\//.test(a) && !/(^|[/-])v?\d+(\.(\d+|x))*$/.test(a) && !/\.\./.test(a.replace(/^(\.\.\/)+/, ''))))
     const pick = opts.some((a) => /^-[SG]/.test(a) || /^--pickaxe/.test(a))
     const every = opts.some((a) => /^--(all|branches|remotes|tags|glob)(=|$)/.test(a) || a === '--reflog')
     if (pick && every && !paths.length) return { kind: 'pickaxe', action: 'deny', message: 'Not run: git log -S/-G over every branch (--all/--branches/--glob) with no path filter reads the whole history of every ref; memguard killed two such runs at 4 GB. Search one branch with a path filter (git log -S<text> <branch> -- <path>), or search the files with rg / git grep <text> <branch>.' }
@@ -856,6 +991,8 @@ export function readOnlyRule(tool, ti, { output = null, allow = [], cwd = '/', h
       let i = 0; while (i < args.length && args[i].startsWith('-')) i += /^-[Cc]$|^--(git-dir|work-tree|namespace)$/.test(args[i]) ? 2 : 1
       const sub = args[i], rest = args.slice(i + 1).filter((_a, k, all) => !/^--(sort|format|color|column)$/.test(all[k - 1] || ''))
       if (!RO_GIT.has(sub)) continue
+      // Only saying what it would do changes nothing (commit -n is another thing: it skips the hooks).
+      if (rest.includes('--dry-run') || (/^(add|clean|rm|mv)$/.test(sub) && rest.some((a) => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a))) || (sub === 'apply' && rest.some((a) => /^--(check|stat|numstat|summary)$/.test(a)) && !rest.includes('--apply'))) continue
       // Listing: no name given, or one that --list, --contains, --merged and the like take.
       if ((sub === 'branch' || sub === 'tag') && !rest.some((a) => /^-[a-zA-Z]*[dDmMfcCuFs]/.test(a) || /^--(delete|move|force|copy|set-upstream-to|unset-upstream|edit-description|annotate|sign|message|file|create-reflog)\b/.test(a))
         && (!rest.some((a) => !a.startsWith('-')) || rest.some((a) => /^(-l|--list|--contains|--no-contains|--merged|--no-merged|--points-at)(=|$)/.test(a) || (sub === 'tag' && /^-n\d*$/.test(a))))) continue
@@ -863,7 +1000,7 @@ export function readOnlyRule(tool, ti, { output = null, allow = [], cwd = '/', h
       if (sub === 'worktree' && rest[0] === 'list') continue
       return deny('git ' + sub + ' was refused.')
     }
-    if ((cmd === 'sed' || cmd === 'perl') && args.some((a) => /^-[a-zA-Z]*i/.test(a) || a === '--in-place')) { const files = args.filter((a) => !a.startsWith('-') && a !== '').slice(1); if (!files.length || files.some((f) => !okTo(f, at))) return deny(cmd + ' -i (an in-place edit) was refused.') }
+    if (inPlace(cmd, args)) { const files = inPlaceFiles(args, bareWords(raw).slice(bareWords(raw).length - bareWords(w).length + 1).filter((a) => !a.startsWith('-') && a !== '')); if (!files.length || files.some((f) => !okTo(f, at))) return deny(cmd + ' -i (an in-place edit) was refused.') }
   }
   return null
 }
@@ -876,6 +1013,7 @@ export function commitCalls(text, cwd = '/', home = homedir(), env = {}) {
   for (const raw of withChecks(simpleCommands(String(text || '')))) {
     F.enter(raw); const w = stripWrappers(raw); if (!w.length || F.cd(w)) continue
     const cmd = w[0].replace(/^.*\//, ''), args = w.slice(1), cur = F.cur
+    if (cmd === 'xargs' && args.some((a, k) => /(^|\/)git$/.test(a) && args.slice(k + 1).some((x) => x === 'add' || x === 'stage'))) added.push({ dir: cur === null ? cwd : cur, p: ':/', tracked: false }) // the names come from another command: everything
     if (cmd !== 'git') continue
     let i = 0, dir = cur
     while (i < args.length && args[i].startsWith('-')) { if (args[i] === '-C') { dir = F.dir(dir, args[i + 1] || '.'); i += 2; continue } i += /^-c$|^--(git-dir|work-tree|namespace)$/.test(args[i]) ? 2 : 1 }

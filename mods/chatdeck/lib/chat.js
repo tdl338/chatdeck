@@ -7,16 +7,19 @@ import { loadCmds, cmdMenu, cmdRows, cmdModalView, lateNotice } from "./cmds.js"
 import { artifactsFold, readArtifacts, readTeamArtifacts } from "./artifacts.js";
 import { filterCmds, merge as mergeCmds } from "../bin/commands.mjs";
 import { useCx, sendMessage, sendingOf, clearSending, inTranscript, lastSentOf, overlaps, isPast, pastOf, resumePast, parseSuggestion, parseActivity, parseRelay } from "./common.js";
-import { S, setS, patchS, currentAddress, convos, isCoord, viewOf, transcriptPath, transcript, bridge, verdicts, send, keysTo, interrupt, screen, parseDialog, rawDialog, looksLikeDialog, recordDialogMiss, noteStatus, answerDialog, noteDialog, resolvedElsewhere, setView, openConvo,
+import { S, setS, patchS, currentAddress, convos, isCoord, viewOf, transcriptPath, transcript, bridge, verdicts, send, keysTo, interrupt, screen, parseDialog, rawDialog, looksLikeDialog, recordDialogMiss, noteStatus, answerDialog, pressRaw, noteDialog, resolvedElsewhere, setView, openConvo,
   statusColor, statusWord, btn, iconBtn, ICON, effortName, mono, hhmm, isClaudeTerm, nameOf, digestFloats, dot, onScreen } from "./common.js";
 
 // Markdown drops anything shaped like an HTML tag, so placeholders such as "<answer>" or "<title>" in agents' and team
 // messages vanished ("team send reviewer \"\" --re R4"). Escape "<" outside code (fenced blocks, inline code spans),
 // where it already shows as written.
 // Bare web addresses become Markdown links so they can be clicked (trailing punctuation stays outside the link).
-const URL_RE = /https?:\/\/[^\s<>()\[\]`]+/g;
+// An address may hold brackets of its own, in pairs: https://en.wikipedia.org/wiki/Foo_(bar).
+const URL_RE = "https?:\\/\\/(?:[^\\s<>()\\[\\]`]|\\([^\\s<>()\\[\\]`]*\\))+";
+const MD_RE = new RegExp("```[\\s\\S]*?(?:```|$)|`[^`\\n]*`|\\[[^\\]\\n]*\\]\\([^)\\n]*\\)|<https?:\\/\\/[^\\s>]+>|" + URL_RE + "|<", "g");
+const URL_SPLIT = new RegExp("(" + URL_RE + ")");
 const asLink = (u) => { const m = u.match(/[.,;:!?'"*_]+$/); const tail = m ? m[0] : ""; const url = tail ? u.slice(0, -tail.length) : u; return url ? "[" + url.replace(/[\\\[\]]/g, "\\$&") + "](" + url + ")" + tail : u; };
-const keepAngles = (md) => String(md ?? "").replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\)|<https?:\/\/[^\s>]+>|https?:\/\/[^\s<>()\[\]`]+|</g,
+const keepAngles = (md) => String(md ?? "").replace(MD_RE,
   (m) => (m === "<" ? "\\<" : /^https?:/.test(m) ? asLink(m) : m));
 
 // Herdr stops a render that runs longer than about 50 ms and shows "This view could not be rendered". Long team
@@ -34,7 +37,7 @@ const cached = (kind, text, f) => {
 
 // Your own words as Markdown with every formatting character escaped: shown exactly as typed, each line break kept.
 const escMd = (t) => t.replace(/([\\`*_{}\[\]()#+\-.!|<>~&])/g, "\\$1");
-const plainMd = (text) => String(text ?? "").replace(/\r\n?/g, "\n").split(/(https?:\/\/[^\s<>()\[\]`]+)/).map((p, i) => {
+const plainMd = (text) => String(text ?? "").replace(/\r\n?/g, "\n").split(URL_SPLIT).map((p, i) => {
   if (i % 2 === 0) return escMd(p);
   const m = p.match(/[.,;:!?'"*_]+$/); const tail = m ? m[0] : ""; const url = tail ? p.slice(0, -tail.length) : p;
   return url ? "[" + escMd(url) + "](" + url + ")" + escMd(tail) : escMd(p);
@@ -59,6 +62,11 @@ const rewindKey = (text) => (text || "").trim().split("\n")[0].trim().slice(0, 2
 
 // A text put back into the reply box goes before what is typed there.
 const joinDraft = (text, had) => (had && had.trim() ? text + "\n" + had : text);
+
+// Files attached to a message that isn't sent yet, per conversation, as its text is (kept while Herdr runs).
+const chipsBy = new Map();
+// One rewind at a time per conversation: two would press keys into the same list.
+const rewinding = new Map(); // terminal -> since when: one that never ended must not block Rewind for good
 
 export class Chat extends View {
   // Mounted by a layout (props from Herdr) or inside Coordination (props from cx.new).
@@ -170,6 +178,15 @@ export class Chat extends View {
     set(had + added); this.typedFor = now;
   }
 
+  setChips(addr, list) {
+    if (list.length) chipsBy.set(addr, list); else chipsBy.delete(addr);
+    if (addr === this.addr) this.chips = list;
+  }
+  attach(addr, files) {
+    const had = addr === this.addr ? this.chips : chipsBy.get(addr) ?? [];
+    this.setChips(addr, [...had, ...files.filter((x, i) => !had.includes(x) && files.indexOf(x) === i)]);
+  }
+
   saveDraft() {
     if (!this.addr) return;
     const v = this.input.value();
@@ -192,7 +209,7 @@ export class Chat extends View {
       const typed = this.typedFor === addr ? this.input.value() : null; this.typedFor = null;
       if (this.addr && typed === null) this.saveDraft();
       if (this.cmdModal?.at) this.cmdModal = null;
-      this.addr = addr; this.data = null; this.verdicts = []; this.dialog = null; this.rewindFor = null; this.notice = lateNotice(addr); this.chips = []; this.stick = true; this.toBottom = 3; this.showJump = false; this.lastScroll = null;
+      this.addr = addr; this.data = null; this.verdicts = []; this.dialog = null; this.rewindFor = null; this.notice = lateNotice(addr); this.chips = chipsBy.get(addr) ?? []; this.stick = true; this.toBottom = 3; this.showJump = false; this.lastScroll = null;
       this.openTurns = new Set(); this.openTools = new Set(); this.suggest = null; this.sugAt = 0; this.shown = TURNS_SHOWN;
       let d = ""; try { d = localStorage.getItem("draft:" + addr) ?? ""; } catch {}
       this.input.set_value(typed ?? d); this.boxWas = typed ?? d;
@@ -339,10 +356,22 @@ export class Chat extends View {
     cx.spawn(async (cx) => {
       const ok = await answerDialog(addr, o, shown);
       if (this.addr !== addr || ok === null) return;
-      if (this.dialog === shown) this.dialog = null;
-      this.dlgAt = 0; if (!ok) this.notice = { kind: "fail", text: "Not answered: the agent asks something else now. Look again." };
-      cx.notify();
+      this.afterPress(shown, ok, "Not answered", cx);
     });
+  }
+  // Enter or Esc for a prompt shown as the terminal's text: pressed only while the terminal still shows that text.
+  pressShown(key, shown, cx) {
+    const addr = this.addr;
+    cx.spawn(async (cx) => {
+      const ok = await pressRaw(addr, key, shown);
+      if (this.addr !== addr || ok === null) return;
+      this.afterPress(shown, ok, "Not pressed", cx);
+    });
+  }
+  afterPress(shown, ok, not, cx) {
+    if (this.dialog === shown) this.dialog = null;
+    this.dlgAt = 0; if (ok !== true) this.notice = { kind: "fail", text: not + (ok === false ? ": the agent asks something else now. Look again." : ": the terminal didn't take the key. Try again, or open the terminal.") };
+    cx.notify();
   }
 
   submit(cx) {
@@ -354,7 +383,7 @@ export class Chat extends View {
     if (!text && !files.length) return;
     const msg = [text, ...files.map((f) => "@" + f)].filter(Boolean).join(" ");
     this.input.set_value("");
-    this.chips = [];
+    this.setChips(this.addr, []);
     this.saveDraft();
     const st = this.status();
     if (st === "working" || st === "blocked") {
@@ -387,22 +416,27 @@ export class Chat extends View {
   // Drives Claude Code's own /rewind: picks the message, then the kind of restore.
   rewind(item, mode, then, cx) {
     const addr = this.addr;
+    if (Date.now() - (rewinding.get(addr) || 0) < 120000 || isPast(addr)) return; // an ended conversation has no terminal to rewind in
     this.rewindFor = null;
+    if (this.status() === "blocked") { this.notice = { kind: "fail", text: "The agent is waiting for an answer. Answer it first, then rewind." }; cx.notify(); return; }
     this.notice = { kind: "busy", text: "Rewinding…" };
     cx.notify();
     const want = rewindKey(item.text);
     // Claude Code's list starts at the newest message: messages after this one that begin the same way are passed over first.
     const items = this.data?.items ?? [], at = items.findIndex((x) => x === item || (item.id && x.id === item.id));
     if (at < 0) { this.notice = { kind: "fail", text: "The chat changed in the meantime, so nothing was rewound. Try again." }; cx.notify(); return; }
-    let skip = want ? items.slice(at + 1).filter((x) => x.k === "user" && rewindKey(x.text) === want).length : 0;
+    let skip = want ? items.slice(at + 1).filter((x) => x.k === "user" && rewindKey(x.text).startsWith(want)).length : 0;
     const pick = { both: (l) => /code/i.test(l) && /conversation/i.test(l), chat: (l) => /conversation/i.test(l) && !/code/i.test(l), code: (l) => /code/i.test(l) && !/conversation/i.test(l) }[mode];
+    const since = Date.now(); rewinding.set(addr, since);
     cx.spawn(async (cx) => {
       const here = () => this.addr === addr; // another chat may be shown by the time it ends
-      const fail = (why) => { if (here()) this.notice = { kind: "fail", text: why + " Finish it in the terminal (shown on the right)." }; setView(addr, "split"); cx.notify(); };
+      const fail = (why) => { if (here()) this.notice = { kind: "fail", text: why + " Finish it in the terminal (shown on the right)." }; if (here()) setView(addr, "split"); else patchS("views", addr, "split"); cx.notify(); };
       try {
         if (this.status() === "working") { await interrupt(addr); await cx.sleep(800); }
         const was = await screen(addr);
-        await send(addr, "/rewind");
+        const sent = await send(addr, "/rewind");
+        // Nothing was typed, so no list is open: any key now would go to something else.
+        if (!sent.ok) { if (here()) this.notice = { kind: "fail", text: sent.blocked ? "Not rewound: the agent is waiting for an answer. Answer it first." : "Not rewound: " + sent.why }; cx.notify(); return; }
         await cx.sleep(1100);
         for (let i = 0; i < 20 && (await screen(addr)) === was; i++) await cx.sleep(250); // a slow start: the list isn't there yet
         let found = false, before = null, still = 0;
@@ -429,6 +463,7 @@ export class Chat extends View {
         if (then) then(here());
         this.lastLoad = 0;
       } catch (e) { fail("The rewind didn't finish."); }
+      finally { if (rewinding.get(addr) === since) rewinding.delete(addr); }
       cx.notify();
     });
   }
@@ -583,7 +618,7 @@ export class Chat extends View {
     const from = w.addr ? nameOf(w.addr) : null, text = w.text;
     const showActs = this.hover === it.id || this.rewindFor?.id === it.id;
     // The row under the bubble is as tall as the actions, so showing them on hover moves nothing. Narrow chats get icons only.
-    const tight = (this.w || 800) < 520;
+    const tight = (this.w || 800) < 520, past = isPast(this.addr);
     const act = (id, icon, label, f, tip) => h_flex().id(id + it.id + (tight ? "i" : "")).h(22).px(tight ? 7 : 8).gap(5).items_center().rounded(6).text_size(12).text_color(t.muted).cursor_pointer().hover((h) => h.bg(t.hover).text_color(t.foreground))
       .when(Boolean(tip) || tight, (e) => e.tooltip(tip ?? label))
       .on_click((e, cx) => f(e, cx)).child(svg(ICON(icon)).size(13)).when(!tight, (e) => e.child(label));
@@ -593,8 +628,8 @@ export class Chat extends View {
       .child(div().max_w_full().min_w(0).overflow_hidden().rounded_tl(14).rounded_tr(14).rounded_bl(14).rounded_br(4).bg(t.raised).py(10).px(14).text_size(14).line_height(1.5).text_color(t.foreground).child(this.plainText("ubt-" + it.id, text)))
       .child(h_flex().flex_wrap().justify_end().gap(6).items_center().min_h(28)
         .when(showActs, (e) => e.child(h_flex().p(2).gap(0).rounded(8).border(1).border_color(t.border).bg(t.surface)
-          .child(act("rw-", "rewind", "Rewind", (_e, cx) => { this.rewindFor = { id: it.id, item: it }; cx.notify(); }))
-          .child(act("ed-", "edit", "Edit", (_e, cx) => { const to = this.addr; this.rewind(it, "chat", (here) => { if (here) { this.input.set_value(joinDraft(it.text, this.input.value())); this.input.focus(); } else try { localStorage.setItem("draft:" + to, joinDraft(it.text, localStorage.getItem("draft:" + to))); } catch {} }, cx); }))
+          .when(!past, (e2) => e2.child(act("rw-", "rewind", "Rewind", (_e, cx) => { this.rewindFor = { id: it.id, item: it }; cx.notify(); }))
+          .child(act("ed-", "edit", "Edit", (_e, cx) => { const to = this.addr; this.rewind(it, "chat", (here) => { if (here) { this.input.set_value(joinDraft(it.text, this.input.value())); this.input.focus(); } else try { localStorage.setItem("draft:" + to, joinDraft(it.text, localStorage.getItem("draft:" + to))); } catch {} }, cx); })))
           .child(act("fk-", "fork", "Fork", () => this.fork(it), "Fork: a new tab that continues this whole conversation from its latest point"))
           .child(act("cp-", "copy", "Copy", (_e, cx) => { cx.write_to_clipboard(it.text); }))))
         // Frugal's verdict for this message: effort, score and confidence, kept per message.
@@ -639,8 +674,8 @@ export class Chat extends View {
       .child(d.raw
         ? h_flex().flex_wrap().gap(8).children([
           btn(t, "dlg-term", "Open terminal", () => setView(this.addr, "terminal"), "amber"),
-          btn(t, "dlg-enter", "Enter", () => keysTo(this.addr, "enter")),
-          btn(t, "dlg-esc", "Esc", () => keysTo(this.addr, "esc"))])
+          btn(t, "dlg-enter", "Enter", (_e, cx) => this.pressShown("enter", d, cx)),
+          btn(t, "dlg-esc", "Esc", (_e, cx) => this.pressShown("esc", d, cx))])
         : v_flex().w_full().min_w_0().gap(6).children(d.options.map((o, i) => this.dialogOpt(t, "dlg-" + (o.key ?? "s" + o.steps), o.label, (_e, cx) => this.pickOption(o, d, cx), i === 0))));
   }
 
@@ -715,12 +750,12 @@ export class Chat extends View {
           .child(div().flex_none().size(22).flex().items_center().justify_center().text_color(t.muted).child(svg(ICON("send")).size(12))))))
       .child(v_flex().id("composer").gap(8).py(8).px(12).rounded(12).border(1).border_color(t.border).bg(t.background)
         .on_key_down((ev, cx) => { if (ev.key === "tab" && !this.input.value() && this.suggest) { this.input.set_value(this.suggest); cx.stop_propagation(); cx.notify(); } })
-        .on_drop((ev, cx) => { for (const p of ev.paths ?? []) if (!this.chips.includes(p)) this.chips.push(p); cx.notify(); })
+        .on_drop((ev, cx) => { this.attach(this.addrNow(), ev.paths ?? []); cx.notify(); })
         .when(this.chips.length > 0, (e) => e.child(h_flex().flex_wrap().gap(6).children(this.chips.map((c) => h_flex().id("chip-" + c).h(24).px(8).gap(6).items_center().rounded(6).bg(t.raised).font_family(mono).text_size(12).text_color(t.muted)
-          .child(c.replace(/\\/g, "/").split("/").pop()).child(div().id("chipx-" + c).text_color(t.dim).cursor_pointer().on_click((_e, cx) => { this.chips = this.chips.filter((x) => x !== c); cx.notify(); }).child("✕"))))))
+          .child(c.replace(/\\/g, "/").split("/").pop()).child(div().id("chipx-" + c).text_color(t.dim).cursor_pointer().on_click((_e, cx) => { this.setChips(this.addr, this.chips.filter((x) => x !== c)); cx.notify(); }).child("✕"))))))
         .child(h_flex().gap(8).items_end()
           .child(iconBtn(t, "cmds", ICON("terminal"), "Commands", (_e, cx) => { this.cmdMenu = !this.cmdMenu; if (this.cmdMenu && !this.cmds) loadCmds(this, cx); cx.notify(); }))
-          .child(iconBtn(t, "attach", ICON("attach"), "Attach files", (_e, cx) => cx.spawn(async (cx) => { const f = await pickFiles({ multiple: true }).catch(() => null); if (f) this.chips.push(...f.filter((x) => !this.chips.includes(x))); cx.notify(); })))
+          .child(iconBtn(t, "attach", ICON("attach"), "Attach files", (_e, cx) => { const to = this.addrNow(); cx.spawn(async (cx) => { const f = await pickFiles({ multiple: true }).catch(() => null); if (f) this.attach(to, f); cx.notify(); }); }))
           // One line sits centered beside the buttons; more lines grow upward and the buttons stay at the bottom.
           .child(v_flex().flex_1().min_w(0).min_h(28).justify_center().text_size(14).child(Textarea.new(this.input)))
           .child(div().id("send").flex_none().h(28).px(11).rounded(8).bg(t.solid ?? t.accent).text_color(t.solid_foreground ?? "#ffffff").text_size(12.5).flex().items_center().gap(6).cursor_pointer()
@@ -799,7 +834,7 @@ export class Chat extends View {
           else if (it.k === "tool") body.push(this.toolLine(t, it));
           else if (it.k === "checkpoint") body.push(h_flex().gap(10).items_center().text_size(11.5).text_color(t.dim)
             .child(div().flex_1().h(1).bg(t.border)).child(svg(ICON("rewind")).size(12)).child("Checkpoint" + (it.ts ? " · " + hhmm(it.ts) : ""))
-            .when(Boolean(turn.user), (e) => e.child(div().id("cpr-" + turn.id + ii).h(22).px(8).rounded(6).border(1).border_color(t.border).flex().items_center().text_color(t.muted).cursor_pointer().hover((h) => h.bg(t.hover))
+            .when(Boolean(turn.user) && !isPast(this.addr), (e) => e.child(div().id("cpr-" + turn.id + ii).h(22).px(8).rounded(6).border(1).border_color(t.border).flex().items_center().text_color(t.muted).cursor_pointer().hover((h) => h.bg(t.hover))
               .on_click((_e, cx) => this.rewind(turn.user, "code", null, cx)).child("Restore")))
             .child(div().flex_1().h(1).bg(t.border)));
           else if (it.k === "system") body.push(div().self_center().text_size(11.5).text_color(t.dim).child(it.text));

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Replaces an installed Chatdeck's own files (its two mods, its skills and the team command) with a release's, on any system; install.ps1 -Update does
-// the same from a Windows terminal. chatdeck-data, the layout and the keys are left alone. "Update now" runs the copy that comes with the release.
+// Replaces an installed Chatdeck's own files (its two mods, its skills and the team command) with a release's, on any system; install.ps1 -Update runs
+// this too. chatdeck-data, the layout and the keys are left alone. "Update now" runs the copy that comes with the release.
 //   node installfiles.mjs --update <the release's folder>
 // Everything new is first copied next to its place, so a copy that fails has changed nothing. Then each old part is moved to
 // chatdeck-data/backups/<time> and the new one takes its place; if any of that fails, all of it is put back.
@@ -36,6 +36,9 @@ export function updateFiles(src, dirs, { swap = move } = {}) {
     clean()
     return { ok: false, error: 'the update failed (' + e.message + '). ' + (left.length ? 'Put back by hand from ' + backup + ': ' + left.join(', ') : 'The files were put back as they were') }
   }
+  // What install-dev recorded is no longer what is installed: with it left there, the next install-dev and every new worktree would start from the old commit.
+  const rec = join(dirs.app, 'chatdeck-data', 'installed.json')
+  if (existsSync(rec)) try { mkdirSync(backup, { recursive: true }); move(rec, join(backup, 'installed.json')) } catch {}
   return { ok: true, updated: parts.map((p) => p.to), backup: existsSync(backup) ? backup : null }
 }
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

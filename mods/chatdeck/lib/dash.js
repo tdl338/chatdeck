@@ -4,7 +4,7 @@
 // It reads its data only while it is on screen, every few seconds, and keeps it on itself (not in shared state).
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, props, terminals, spaces, run, readTextFile, closeOverlay } from "herdr";
+import { theme, props, terminals, spaces, run, closeOverlay } from "herdr";
 import { setS, setSelOf, leaveHub, DATA, BEAT_STALE_MS, readJson, ICON, btn, dot, statusColor, listTeams, latestLimits, liveLimits, onScreen, isDash, openCoord } from "./common.js";
 import { toolList, stateColor, openHub } from "./tools.js";
 
@@ -24,7 +24,7 @@ export function askPrompt(question, rows, cells, data, now = new Date()) {
   out.push("", "Each team's files are in " + data + "/teams/<id>/ (board.json, questions.json, log.jsonl). The `team` command reads them too (team board, team ls). Answer the question; don't change anything unless asked.");
   return out.join("\n");
 }
-const readJsonFile = async (path, d) => { try { const s = await readTextFile(path); return s ? JSON.parse(s) : d; } catch { return d; } };
+const readJsonFile = async (path, d) => (await readJson(path)) ?? d;
 
 // What one team waits on you for, from its own files: open questions, and tasks waiting for your review.
 export function teamNeeds(questions, board) {
