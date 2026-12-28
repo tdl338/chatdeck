@@ -19,9 +19,10 @@ import { loadDenylist, commitDenyHits } from './release.mjs'
 import { decide, readOnlyCmd } from './autoapprove.mjs'
 import { switchState, logVerdict, runJudge } from './autoapproveio.mjs'
 import { teamInfo } from './teamkit.mjs'
+import { decisionsOf } from './decisions.mjs'
 import { unfiledQuestions } from './questions.mjs'
 import { readRules, gitAuthorFor, repoOf } from './rules.mjs'
-import { commitAuthorRule, auditRule, auditAllowed, memberRemoteRule, fetchAllowed, askUserRule, keyRule, pickaxeAllRule, readOnlyRule, commitCalls } from './gaterules.mjs'
+import { commitAuthorRule, auditRule, auditAllowed, toolSaid, forbiddenTool, memberRemoteRule, fetchAllowed, askUserRule, keyRule, pickaxeAllRule, readOnlyRule, commitCalls } from './gaterules.mjs'
 import { scopeOpen, SCOPE_LOCKED_TEXT } from './teamkit.mjs'
 import { crossTeamRead, linkCommandIn, isLinked } from './links.mjs'
 import { publishOf, publishCheck, draftOf, designLint, designWarning, isDesignRole } from './artifactcheck.mjs'
@@ -318,15 +319,17 @@ if (event === 'stop') {
     }
   }
   if (!isLeadHook && (tool === 'Bash' || tool === 'PowerShell') && /\bgit\b/.test(String(ti.command || '')) && /\b(fetch|pull|remote)\b/.test(String(ti.command || ''))) {
-    const r = memberRemoteRule(tool, ti, fetchAllowed(readJson(teamFile(team, 'decisions.json'), [])))
+    const r = memberRemoteRule(tool, ti, fetchAllowed(decisionsOf(team)))
     if (r) { try { appendLog(team, { kind: 'gate', from: name, to: 'team', text: 'refused a fetch/pull: ' + String(ti.command).slice(0, 100) }) } catch {} ; err(r.message + '\n'); throw new GateExit(2) }
   }
+  const toolWord = /^mcp__/.test(tool) ? toolSaid(decisionsOf(team), tool) : undefined
+  if (toolWord === false) { try { appendLog(team, { kind: 'gate', from: name, to: 'team', text: 'refused ' + tool + ': the person forbade it' }) } catch {} ; err(forbiddenTool(tool).message + '\n'); throw new GateExit(2) }
   if (/^mcp__/.test(tool) || ((tool === 'Bash' || tool === 'PowerShell') && /\b(curl|wget|gh|aws|gsutil|scp|rsync|http|https|xh)\b/.test(String(ti.command || '')))) {
     const info = teamInfo(team), kind = String((info || {}).kind || '')
     // An audit team's rule must not fall away because the file that says so is damaged.
     if (!info && existsSync(teamFile(team, 'team.json'))) { err('Not run: team.json of this team can\'t be read, and it says whether the team may use other systems. Tell the ' + (isLeadHook ? 'person' : 'lead') + '.\n'); throw new GateExit(2) }
     if (kind === 'audit' || kind === 'scan') {
-      const r = auditRule(tool, ti, auditAllowed(readJson(teamFile(team, 'decisions.json'), [])))
+      const r = auditRule(tool, ti, auditAllowed(decisionsOf(team)), toolWord)
       if (r) { try { appendLog(team, { kind: 'gate', from: name, to: 'team', text: 'audit rule refused ' + r.kind + ': ' + (tool === 'Bash' ? String(ti.command).slice(0, 100) : tool) }) } catch {} ; err(r.message + '\n'); throw new GateExit(2) }
     }
   }
@@ -338,7 +341,7 @@ if (event === 'stop') {
 {
   const first = checkRules(tool, ti, { ...tier0Ctx(team, input.cwd || cwd), cwd: input.cwd || cwd, env, team, allowed: new Set() })
   if (first) {
-    const allowed = allowedKinds(readJson(teamFile(team, 'decisions.json'), []))
+    const allowed = allowedKinds(decisionsOf(team))
     const wt = (readJson(teamFile(team, 'worktrees.json'), {})[name] || {}).path
     // Standing authorizations (team policy): they can relax install and rm for a path they name, never push, pr, merge or release. Each use is logged.
     const policies = readPolicies(policyFile(HOME)), used = []
@@ -355,7 +358,7 @@ if (event === 'stop') {
     // A kind was hit when the command is refused again with that kind taken out of the allowed set.
     // Only when the call goes ahead: refused by the board below, the permission is still there for the next try.
     if (!r) later.push(() => {
-      const f = teamFile(team, 'decisions.json'), all = readJson(f, []), open = allowedKinds(all)
+      const all = decisionsOf(team), open = allowedKinds(all)
       const spent = [...onceKinds(all)].filter((k) => open.has(k) && (() => { const a = new Set(open); a.delete(k); const x = checkRules(tool, ti, { cwd: input.cwd || cwd, worktree: wt, env, team, allowed: a }); return Boolean(x && x.kind === k) })())
       if (spent.length) {
         const { d } = addDecision(team, { by: 'team', in: name, text: 'forbid ' + spent.join(', ') + ' -- once used by ' + name, at: new Date().toISOString() })
@@ -708,6 +711,6 @@ function autoCtx(team, name, input, env, cwd) {
   const list = Array.isArray(gs.allowedMcpServers) ? gs.allowedMcpServers : null
   // The team's MCP servers by name; a list with URL entries cannot be matched to tool names, so it is left to Claude Code's own allowlist.
   const mcpServers = list && list.every((x) => x && x.serverName) ? list.map((x) => x.serverName) : undefined
-  return { ...tier0Ctx(team, input.cwd || cwd), team, cwd: input.cwd || cwd, worktree: wt, home: homedir(), appHome: HOME, env, decisions: readJson(teamFile(team, 'decisions.json'), []),
+  return { ...tier0Ctx(team, input.cwd || cwd), team, cwd: input.cwd || cwd, worktree: wt, home: homedir(), appHome: HOME, env, decisions: decisionsOf(team),
     policy: policies.length ? (info) => covers(policies, { ...info, team, gate: true, appHome: HOME, lead: false }) : undefined, mcpServers }
 }

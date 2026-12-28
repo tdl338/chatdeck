@@ -31,7 +31,7 @@ await t('PowerShell paths: a backslash is a letter of the path', () => {
 })
 await t('the audit rule: reading is reading, sending is seen in every spelling', () => {
   const a = (tool, ti = {}) => (R.auditRule(tool, ti) || {}).kind || null, sh = (command) => a('Bash', { command })
-  for (const n of ['get_link', 'list_marks', 'jira_get_comment', 'searchIssuesToClose']) assert.equal(a('mcp__x__' + n), null, n); for (const n of ['create_view', 'get_or_create_page', 'add_comment', 'mark_read', 'bulk_update_list']) assert.equal(a('mcp__x__' + n), 'external', n)
+  for (const n of ['get_link', 'list_marks', 'x_get_comment', 'searchIssuesToClose']) assert.equal(a('mcp__x__' + n), null, n); for (const n of ['create_view', 'get_or_create_page', 'add_comment', 'mark_read', 'bulk_update_list']) assert.equal(a('mcp__x__' + n), 'external', n)
   assert.equal(sh('curl -s -o /dev/null -w "%{http_code}" https://x.y'), null); assert.equal(sh('curl -so out.txt https://x.y'), 'download'); assert.equal(sh('curl --output=out.txt https://x.y'), 'download'); assert.equal(sh('curl -o /dev/null -O https://x.y/a https://x.y/b'), 'download'); assert.equal(sh('curl --request=POST https://x.y'), 'external'); assert.equal(sh('curl -sXDELETE https://x.y'), 'external')
 })
 await t('the key rule: ps with a format and setting a variable are fine; printing the environment is not', () => {

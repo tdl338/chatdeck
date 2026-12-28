@@ -235,16 +235,19 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 - Fixed: `team task done --commit` takes a range or several commits; a reassigned task starts from where its new owner is; `team rules list --all` lists all rules.
 - Fixed: a command behind a `$( )`, such as `env $(cat .env | xargs) git push`, is judged like any other, and a command whose options come out of a `$( )` is no longer auto-approved.
 - Fixed: `team release` stops when its pull request was merged by hand before later commits, instead of marking those as released.
-- Fixed: audit teams: GraphQL whose text can't be read, SQL that writes through `run_query`, and `gsutil rsync -u` are refused; status tools, `tee /dev/stderr` and SQL with a comment are not.
+- Fixed: audit teams: GraphQL whose text can't be read and `gsutil rsync -u` are refused; `tee /dev/stderr` is not.
 - Fixed: the lead may run a script with a `--test` option of its own, and one test file with loader options.
 - Fixed: marking tasks installed or released no longer takes many seconds after a large file was added, and `team check` is fast again in large repositories.
-- `team decided "allow ..."` answers whether the permission is for one use or lasts until it is forbidden. "Once" followed by a condition ("once CI is green", "once T12 is done") says when; anything else ("once this week", "once Ann agrees") means one use.
 - Fixed: a task handed over while in Doing starts from its new owner's folder and time, so its report shows that member's changes.
 - Fixed: `team task done --commit` with several commits or a range keeps each of them, so installed, released and reverted are told right.
 - Fixed: restoring a snapshot leaves changes inside a submodule alone, also with `submodule.recurse`.
 - Fixed: `team start <new> --task T1` on a task in somebody else's Doing starts from the new member's folder, and a task given back goes on from where its owner began.
 - Fixed: a request asked by a short helper closes when the whole team is stopped, because the helper does not come back.
-- Audit teams: a query that begins with create, alter, drop or exec counts as a change, also when it is a question in words; ask it in other words.
+- Changed: **permissions have fixed forms.** `team decided "allow push"` holds until it is forbidden, `"allow push once"` is one use, and `"allow push until T12"` (new) ends when that task is done. A comment goes after ` -- `. Any other wording of an allow is refused with the right forms, and the answer says how long it holds. Permissions recorded earlier still count: "once" anywhere in one means one use.
+- Changed: **audit and scan teams use connector tools from a list.** Tools whose name plainly reads (`get_...`, `list_...`, `search_...`) and the ones of Chrome DevTools, Playwright and Puppeteer need no entry. Any other is refused until the person allows it: `team decided "allow tool mcp__<server>__<tool>"`, or `mcp__<server>__*`. SQL is no longer read to guess whether it changes something, so connect a database with a login that can only read. `"forbid tool ..."` works in every team. `team permissions` shows the list.
+- Changed: **auto-approve takes only plain reading commands by itself.** Anything with a variable, `$( )`, a comment, a here-document or a wrapper goes to the judge.
+- `team permissions` says which permissions are for one use or until a task is done.
+- Fixed: after "forbid rm", a one-time "allow rm once" and its use, auto-approve no longer forgets that you forbade it.
 
 ## 0.1.24 (2026-12-19)
 

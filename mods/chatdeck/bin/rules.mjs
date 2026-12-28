@@ -15,7 +15,7 @@ export const RULE_KINDS = ['brief', 'git-author']
 export const BUILTIN = [
   { id: 'B1', kind: 'gate', text: 'no push, pull request, release or install without the person (team decided "allow <kind>")' },
   { id: 'B2', kind: 'helpers', text: 'helpers over members: the lead\'s team start without --helper needs --reason "<why a full member>"' },
-  { id: 'B3', kind: 'audit', text: 'audit/scan teams: read-only toward external systems; file and attachment downloads refused unless team decided "allow download"' },
+  { id: 'B3', kind: 'audit', text: 'audit/scan teams: read-only toward external systems; file and attachment downloads refused unless team decided "allow download"; a connector tool that does not plainly read needs team decided "allow tool <name>"' },
   { id: 'B4', kind: 'kickoff', text: 'a new team answers its scope round (team kickoff) before the lead starts members, adds tasks, edits outside its specs or calls MCP' },
   { id: 'B5', kind: 'live-check', text: 'a task for a request tagged ui is done only after a team check that is a live check or render test' },
 ]

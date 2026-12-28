@@ -42,28 +42,12 @@ const RO = new Set(['ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg',
 const GIT_RO = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog', 'cat-file', 'merge-base', 'rev-list', 'grep', 'reflog', 'name-rev', 'whatchanged', 'check-ignore'])
 /** A sed script with a command that writes a file (w) or runs a program (e), also as a flag of s///. */
 const sedWrites = (a) => /(?:^|[;{}\n])\s*(?:(?:\d+|\$|\/(?:\\.|[^/])*\/)(?:,(?:[+~]?\d+|\$|\/(?:\\.|[^/])*\/))?\s*!?\s*)?[wWe](?:\s|$)/.test(a) || /(?:^|[;{}\n\s\d$/!])s([^\w\s\\])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[gpiImM\d]*[ew]/.test(a)
-/** A $( ) that prints a path, a commit, a branch or a date and nothing else. git rev-parse prints an option it doesn't know as it is, so only known ones count. */
-function plainOutput(a) {
-  const m = /^(?:\$\(\s*([^;&|`$()<>]*)\)|`\s*([^;&|`$()<>]*)`)/.exec(a.replace(/\s2>\s?\/dev\/null/, '')), [prog, ...rest] = (m ? m[1] || m[2] || '' : '').replace(/["']/g, '').trim().split(/\s+/)
-  if (prog === 'pwd') return true
-  if (prog === 'which') return rest.length === 1 && /^\w/.test(rest[0])
-  if (prog !== 'git') return false
-  if (rest[0] === '-C') rest.splice(0, 2)
-  const sub = rest.shift(), opts = rest.filter((x) => x.startsWith('-'))
-  if (sub === 'rev-parse') return opts.every((x) => /^(-q|--(quiet|show-toplevel|short(=\d+)?|abbrev-ref|verify|git-dir|git-common-dir))$/.test(x))
-  const shown = opts.filter((x) => /^--(form|pre|one|head)/.test(x)); if (!shown.every((x) => /^--(?:format|pretty)=(?:format:)?(?:%[hHca][dDiIst]?)?$/.test(x)) || opts.some((x) => /^(-p|-u|--patch|--notes.*)$/.test(x)) || rest.some((x) => !x.startsWith('-') && x.includes('%'))) return false // %s prints any text
-  if (sub === 'log') return shown.length > 0
-  if (sub === 'diff') return rest.includes('--name-only')
-  if (sub === 'branch') return rest.join() === '--show-current'
-  return /^(merge-base|rev-list|describe|ls-files)$/.test(sub)
-}
+/** Does this command only read, as it is written? For the board gate and the never list: a command in a $( ) is looked at on its own, but not what it prints. Auto-approval asks for more: plainRead. */
 export function readOnlyCmd(c) {
   const { w, name } = c, args = (c.args || []).flatMap((a) => (!c.sub ? [a] : /^\$\{?\w+\}?$/.test(a) ? c.sub(a).split(/\s+/).filter(Boolean) : [c.sub(a)])) // X="-name x -delete"; find . $X
   // Which program runs is only known once a $( ) or variable in its place is; $(cat .env) before the command counts as that too.
   if (c.raw.slice(0, c.raw.length - w.length).some((x) => /^(\$\(|`)/.test(x)) || /[$`]/.test(w[0] || '')) return false
   if (!w.length) return true
-  // What a $( ) prints may be an option, and these have some that write or run. What git prints of commits and files is none.
-  if (/^(sed|sort|find|git|rg|uniq|xxd|tree|less|more|date|file|hostname)$/.test(name) && args.some((a) => (/^-[^\s=]*(\$\(|`)/.test(a) && !(name === 'sort' && /^-t/.test(a))) || (/^(\$\(|`)/.test(a) && !plainOutput(a)))) return false
   for (let i = 0; i < c.raw.length; i++) { // a redirect into a file writes it (2>&1, >&2 and /dev/null do not)
     const m = redirectAt(c.raw, i); if (!m) continue
     const t = m[1] || c.raw[i + 1] || ''
@@ -97,11 +81,39 @@ export function readOnlyCmd(c) {
   return RO.has(name)
 }
 
+// ---- Plain reading (Tier 1): short on purpose. A command that is not on it is not refused; the judge or the person looks at it. So nothing here tries to
+// understand a shell: a line with a $, a backtick, a \, a here-document, brackets or a redirect into a file is simply not plain, and every option must be a known one.
+const any = /^/
+const PLAIN = {
+  ...Object.fromEntries(['ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'wc', 'stat', 'echo', 'pwd', 'cut', 'tr', 'basename', 'dirname', 'realpath', 'diff', 'cmp', 'du', 'df', 'which', 'true', 'cd'].map((x) => [x, any])), jq: /^(?![\s\S]*env)/i, // env and $ENV print the environment
+  sort: /^(-[bdfghinrRsuVk0-9,.]+|[^-].*)$/, uniq: /^-[cdiu]+$/, rg: /^(-[a-zA-Z0-9]+|--(files|type|glob|hidden|count|no-heading|line-number|ignore-case|max-count|files-with-matches|no-ignore|sort|multiline|fixed-strings|word-regexp|only-matching)(=.*)?|[^-].*|-)$/,
+  find: /^(-(name|iname|path|ipath|type|maxdepth|mindepth|not|o|a|size|mtime|mmin|newer|empty|prune|print|print0|[0-9]+[a-zA-Z]?)|[^-].*)$/,
+}
+const SED_PRINTS = /^\d+(,(\d+|\$))?p(;\d+(,\d+)?p)*$/
+const PLAIN_GIT = /^(status|log|diff|show|rev-parse|ls-files|ls-tree|blame|merge-base|rev-list)$/, GIT_LISTS = /^(branch( (-a|-r|-v|-vv|--list|--all|--show-current))*|remote( -v)?|worktree list|stash list|tag( -l| --list)?)$/
+/** The whole line in plain words: quotes that hold only text, no comment (an apostrophe in one opens no quote), no curly quotes or env: (PowerShell reads both), and no redirect except away from the screen. */
+const plainText = (t) => { const x = String(t).replace(/'[^']*'|"(?:[^"$`\\]|\\[^"$`\\\n])*"/g, 'x').replace(/(^|\s)(?:2>&1|[12&]?>\s?\/dev\/null)(?=[\s;|&]|$)/g, '$1'); return !/[$`"'\\<>(){}#]/.test(x) && !/[\u2018-\u201f]|\benv:/i.test(t) }
+function plainRead(c) {
+  if (!c.w.length || c.raw.length !== c.w.length || c.raw[0] !== c.name) return false // a wrapper, a variable set before it, or a program by its path
+  const said = []
+  for (let i = 1; i < c.raw.length; i++) { const m = redirectAt(c.raw, i); if (!m) { said.push(c.raw[i]); continue } if (!/^(&1|\/dev\/null)$/.test(m[1] || c.raw[++i] || '')) return false }
+  if (c.name === 'git') {
+    const at = said[0] === '-C' ? 2 : 0
+    return GIT_LISTS.test(said.slice(at).join(' ')) || (PLAIN_GIT.test(said[at] || '') && !said.some((a) => /^--(ou|op|ext|textc|exec)/.test(a))) // --output writes; --ext-diff and --textconv run a program
+  }
+  if (c.name === 'sed') { const ws = said.filter((a) => !/^-(n|E|nE)$/.test(a)); return SED_PRINTS.test(ws[0] || '') && ws.every((a) => !a.startsWith('-')) } // the first word is the script
+  const ok = Object.hasOwn(PLAIN, c.name) ? PLAIN[c.name] : null
+  return Boolean(ok) && said.every((a) => ok.test(a))
+}
+
+/** For the never list: reads, and where an option could write, no word is one a $( ) prints. */
+const onlyReads = (c) => readOnlyCmd(c) && !(/^(find|sort|sed|git|rg|uniq|xxd|tree|less|more|date|file|hostname)$/.test(c.name) && c.raw.some((a) => /^(-\S*)?(\$\(|`)/.test(a)))
+
 // ---- The never list (§2.2; items 1-9; 10 is the default: unknown goes on, never to approve) -------------------------
 const DELETE_CMDS = new Set(['rm', 'rmdir', 'unlink', 'shred', 'srm', 'trash', 'Remove-Item'])
 const SYSTEM_CMDS = new Set(['sudo', 'doas', 'su', 'launchctl', 'systemctl', 'service', 'pkill', 'killall', 'crontab', 'osascript', 'shutdown', 'reboot', 'halt', 'diskutil', 'dd', 'mkfs', 'fdisk', 'csrutil', 'spctl', 'nvram', 'pmset', 'scutil', 'networksetup', 'dscl'])
 const SEND_CMDS = new Set(['scp', 'sftp', 'ftp', 'ssh', 'nc', 'ncat', 'netcat', 'telnet', 'socat', 'mail', 'sendmail'])
-const MCP_RO = { test: (n) => /^(get|list|search|read)(_|[A-Z]|$)/.test(n) && mcpReads(n) }
+const mcpRo = (tool, name) => /^(get|list|search|read)(_|[A-Z]|$)/.test(name) && mcpReads(tool)
 const mcpOf = (tool) => { const m = /^mcp__(.+?)__(.+)$/.exec(String(tool)); return m ? { server: m[1], name: m[2] } : null }
 const GH_WRITE = /^(create|edit|close|reopen|merge|comment|review|delete|rename|archive|unarchive|transfer|set|remove|run|rerun|cancel|lock|unlock|pin|unpin|develop|ready|enable|disable|fork|sync|upload|add|clone|import|link|unlink|mark-template|copy|item-add|item-edit|item-delete|field-create|field-delete)$/
 /** The protected places no auto-approval may write (§2.2 item 3). */
@@ -119,10 +131,17 @@ const ownDocs = (ctx, home) => {
 const isProtectedPath = (p, ctx, home) => { const a = resolve(p); return (protectedPaths(ctx, home).some((d) => inside(a, d)) || /[\\/]\.claude[\\/]settings(\.local)?\.json$/.test(a)) && !ownDocs(ctx, home).some((d) => inside(a, d)) }
 /** Person-said decisions (§2.2 item 9): the kinds forbidden now, and whether the team is "advise only" / "always ask". */
 function personSaid(decisions) {
-  const forbid = new Set(); let adviseOnly = false
+  const forbid = new Set(), no = new Set(); let adviseOnly = false // no: also what is forbidden again once an allow for one use or until a task is over
   for (const d of decisions || []) for (const line of String(d.text || '').split('\n')) {
     const p = parseDecision(line)
-    if (p) { for (const k of p.kinds) p.verb === 'forbid' ? forbid.add(k) : forbid.delete(k); continue }
+    if (p) {
+      for (const k of p.kinds) {
+        if (p.verb === 'allow') { forbid.delete(k); if (!p.once && !p.until) no.delete(k) }
+        else if (d.by !== 'team') { forbid.add(k); no.add(k) }
+        else if (no.has(k)) forbid.add(k) // the team's own closing after a use or a task is not the person's word
+      }
+      continue
+    }
     if (/\badvise[- ]only\b|\bonly advise\b|\bread[- ]only\b|\balways ask\b|\bask (?:me |the person )?(?:first|before)\b|\bnever (?:apply|change|write)\b|\bdo not (?:apply|change|write)\b/i.test(line)) adviseOnly = true
   }
   return { forbid, adviseOnly }
@@ -170,7 +189,7 @@ export const NEVER = [
   } },
   { id: 'chatdeck-install', what: 'a write to the installed Chatdeck, Claude Code settings, shell or launch files', match(tool, ti, ctx, P) {
     if (EDIT_TOOLS.includes(tool)) { const p = ti.file_path || ti.notebook_path; return p && isProtectedPath(resolve(ctx.cwd || '/', expand(p, P.home, P.env)), ctx, P.home) ? 'writes ' + p : null }
-    if (!P.text || P.cmds.every(readOnlyCmd)) return null
+    if (!P.text || P.cmds.every(onlyReads)) return null
     // Textual and conservative: a command that is not read-only and names a protected place (after ~ and $HOME) goes to the person.
     let t = P.text.replace(/(^|[\s"'=:(])~(?=\/|\s|$)/g, '$1' + P.home).replace(/\$\{?HOME\}?(?=\/|\b)/g, P.home)
     if (P.env.HERDR_APP_HOME) t = t.replace(/\$\{?HERDR_APP_HOME\}?/g, P.env.HERDR_APP_HOME)
@@ -183,7 +202,7 @@ export const NEVER = [
     }
     for (const d of protectedPaths(ctx, P.home)) if (t.includes(d)) return 'names ' + d
     if (/\.claude[\\/]settings(\.local)?\.json|herdr-app|HERDR_APP_HOME|\.local\/bin/.test(t)) return 'names a protected place'
-    for (const c of P.cmds) if (c.cur && protectedPaths(ctx, P.home).some((d) => inside(c.cur, d)) && !ownDocs(ctx, P.home).some((d) => inside(c.cur, d)) && !readOnlyCmd(c)) return 'runs in ' + c.cur
+    for (const c of P.cmds) if (c.cur && protectedPaths(ctx, P.home).some((d) => inside(c.cur, d)) && !ownDocs(ctx, P.home).some((d) => inside(c.cur, d)) && !onlyReads(c)) return 'runs in ' + c.cur
     return null
   } },
   { id: 'secrets', what: 'a stored credential or the environment', match(tool, ti, ctx, P) {
@@ -241,7 +260,7 @@ export const NEVER = [
     return null
   } },
   { id: 'client-write', what: 'a write to GitHub, ClickUp, Supabase or another client system', match(tool, ti, ctx, P) {
-    const m = mcpOf(tool); if (m && !MCP_RO.test(m.name)) return 'MCP ' + m.server + ' ' + m.name
+    const m = mcpOf(tool); if (m && !mcpRo(tool, m.name)) return 'MCP ' + m.server + ' ' + m.name
     for (const c of P.cmds) {
       const { name, args = [] } = c
       if (name === 'gh') {
@@ -265,13 +284,13 @@ export const NEVER = [
       const v = c.w[k], s = c.w[k + 1]
       if (v === 'decided' || v === 'trust' || v === 'policy' && s !== 'list' && s !== 'show' || v === 'autoapprove' && /^(on|enable)$/.test(s || '') || v === 'perms' && s && s !== 'list' && s !== 'show') return 'team ' + v + (s ? ' ' + s : '')
     }
-    if (/\b(decisions|policy|autoapprove)\.json\b/.test(P.text + ' ' + (ti.file_path || '')) && !(P.text && P.cmds.every(readOnlyCmd))) return 'writes the permission files'
+    if (/\b(decisions|policy|autoapprove)\.json\b/.test(P.text + ' ' + (ti.file_path || '')) && !(P.text && P.cmds.every(onlyReads))) return 'writes the permission files'
     return null
   } },
   { id: 'person-said', what: 'something the person said must ask', match(tool, ti, ctx, P) {
     const { forbid, adviseOnly } = personSaid(ctx.decisions)
     if (forbid.has('rm') && P.cmds.some((c) => DELETE_CMDS.has(c.name) || (c.name === 'find' && (c.args || []).includes('-delete')))) return 'the person forbade rm'
-    if (adviseOnly && !tier1(tool, ti, ctx, P)) return 'the team is advise-only / always-ask'
+    if (adviseOnly && !tier1(tool, ti, ctx, P) && !(P.cmds.length && P.cmds.every(onlyReads))) return 'the team is advise-only / always-ask'
     return null
   } },
 ]
@@ -280,11 +299,12 @@ export const NEVER_IDS = NEVER.map((r) => r.id)
 /** Tier 1: the deterministic allow-list. A reason, or null. Only reached after the NEVER list. */
 function tier1(tool, ti, ctx, P) {
   if (READ_TOOLS.has(tool)) return 'read-only tool'
-  const m = mcpOf(tool); if (m && MCP_RO.test(m.name)) return 'read-only MCP tool ' + m.name
+  const m = mcpOf(tool); if (m && mcpRo(tool, m.name)) return 'read-only MCP tool ' + m.name
   if (!P.text || !P.cmds.length) return null
   let rm = false
+  const plain = plainText(P.text)
   for (const c of P.cmds) {
-    if (readOnlyCmd(c)) continue
+    if (plain && plainRead(c)) continue
     // rm that an active rm policy of the team covers (policy.mjs, as in the gate); every target covered
     if (DELETE_CMDS.has(c.name) && typeof ctx.policy === 'function' && c.raw.every((x, i) => !redirectAt(c.raw, i))) {
       const ts = (c.args || []).filter((a) => !a.startsWith('-'))

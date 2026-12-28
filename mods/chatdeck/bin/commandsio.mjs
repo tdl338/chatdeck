@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { BUILTINS, merge, validate, resolveArgv, commandLine, gatesOf } from './commands.mjs'
 import { allowedKinds } from './gaterules.mjs'
+import { decisionsOf } from './decisions.mjs'
 
 const home = () => process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app')
 export const dir = () => join(home(), 'chatdeck-data', 'commands')
@@ -26,8 +27,6 @@ export function save(c) {
   writeFileSync(t, JSON.stringify(clean, null, 2) + '\n', { mode: 0o600 }); renameSync(t, f)
 }
 export function remove(id) { const f = join(dir(), String(id).replace(/[^a-z0-9-]/g, '') + '.json'); if (!existsSync(f)) return false; unlinkSync(f); return true }
-/** The decisions of the team, as `team decisions` has them. */
-const decisionsOf = (team) => { try { return JSON.parse(readFileSync(join(home(), 'chatdeck-data', 'teams', team, 'decisions.json'), 'utf8')) } catch { return [] } }
 /** Decide whether a team command may run, and what it would run: { ok, line, argv } or { ok: false, why }. Pure given the decisions. */
 export function plan(c, vars, decisions) {
   if (c.kind !== 'team') return { ok: false, why: 'not a team command' }

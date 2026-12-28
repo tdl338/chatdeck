@@ -179,6 +179,8 @@ await t('the ban comes back after every non-dry run, also an early stop; flags b
   const bad = team('install-dev', 'feat/badtest'); assert.equal(bad.status, 1); assert.match(bad.stdout, /tests fail/)
   const allowed = allowedOf(td); assert.equal(allowed.has('install'), false, 'the early stop did not leave allow install open')
   const rules = R.checkRules('Bash', { command: 'cp x ~/.config/herdr-app/mods/chatdeck/a' }, { cwd: '/w', worktree: '/w', home: '/Users/x', env: {}, tmp: '/private/tmp', allowed })
+  const had = readFileSync(join(td, 'decisions.json'), 'utf8'); writeFileSync(join(td, 'board.json'), JSON.stringify({ tasks: [{ id: 'T1', title: 'x', status: 'todo', history: [] }] })); writeFileSync(join(td, 'decisions.json'), JSON.stringify([{ id: 'D1', by: 'you', text: 'allow install until T1', at: new Date().toISOString() }]))
+  assert.equal(team('install-dev', 'feat/badtest').status, 1); assert.equal(allowedOf(td).has('install'), true, 'a permission until a task is not used up by one run'); writeFileSync(join(td, 'decisions.json'), had)
   assert.equal(rules.kind + ':' + rules.action, 'install:deny')
 })
 await t('release: an open PR is reused (gh JSON), a checks timeout is said to be a timeout', () => {

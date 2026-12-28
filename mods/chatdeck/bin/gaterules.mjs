@@ -7,75 +7,99 @@
 //             (chatdeck-data/teams/<its team>/specs and scout)
 // and this one is put to the person as a question (the tool's own permission prompt) instead of being refused:
 //   rm        rm -r / -rf of anything outside the member's worktree (or its folder) and the temp folder; team branches --prune (not --dry)
-// A decision is a line "allow <kind>[, <kind>...]" or "allow all" (kinds as above); a later "forbid <kind>" takes it back. Everything else passes.
+// A decision is a line in one of the forms at parseDecision; a later "forbid <kind>" takes it back. Everything else passes.
 import { homedir, tmpdir } from 'node:os'
 import { resolve, sep, join, dirname, isAbsolute } from 'node:path'
 
 export const KINDS = ['push', 'pr', 'release', 'install', 'rm']
 
-/** The kinds the person allowed, from the team's decisions (oldest first, so a later forbid wins). */
-export function allowedKinds(decisions) {
-  const on = new Set()
-  for (const d of decisions || []) {
-    for (const line of String(d.text || '').split('\n')) {
-      const p = parseDecision(line)
-      if (!p) continue
-      for (const k of p.kinds) p.verb === 'allow' ? on.add(k) : on.delete(k)
-    }
-  }
-  return on
-}
-
-/** R9: the kinds that are open now only because of an "allow <kind> once" decision (the latest word on that kind is a once-allow). The gate closes them after one use. */
-export function onceKinds(decisions) {
-  const once = new Set()
-  for (const d of decisions || []) for (const line of String(d.text || '').split('\n')) {
-    const p = parseDecision(line); if (!p) continue
-    for (const k of p.kinds) p.verb === 'allow' && p.once ? once.add(k) : once.delete(k)
-  }
-  return once
-}
-
+// ---- What the person allowed ------------------------------------------------------------------------------------
+// Fixed forms, so that nobody has to guess what a sentence means. `team decided` refuses any other wording of an allow:
+//   allow <kinds>              until the person forbids it
+//   allow <kinds> once         one use (push, pr, release, install, rm)
+//   allow <kinds> until T12    until that task is done
+//   allow tool <mcp__...>      audit and scan teams: a connector tool, or several with a * at the end
+//   forbid <kinds | tool ...>  takes it back
+// Anything else goes after " -- " or in brackets, and is never read.
+export const EXTRA_KINDS = ['download', 'external', 'fetch'] // never part of "allow all"
+const KIND_WORD = /^(all|push|pr|release|install|rm|downloads?|external(?:[- ]writes?)?|fetch)\b(?![-\w])\s*/i
+const TOOL_NAME = /^mcp__(?:(?!__)[\w.-])+__(?:\*|[\w.-]*[\w-]\*?)(?![\w*])\s*/ // mcp__<server>__<tool>, or a * at the end
+const kindOf = (w) => { const k = w.toLowerCase(); return k.startsWith('download') ? 'download' : k.startsWith('external') ? 'external' : k }
 /**
- * One decision line as { verb: 'allow' | 'forbid', kinds, note }, or null when it is not a permission decision. The verb and the kinds are read at the
- * start of the line ("allow push, pr", "allow all", "forbid install and rm"); whatever follows is a note and does not matter ("allow install (the person said
- * so in chat)", "forbid install -- after install-dev x"). A word that is not a kind right after the verb ("allow installation", "allow nothing") is no decision.
+ * One line of a decision: { verb, kinds, tools, once, until, note, clear }, or null when it says nothing about permissions ("allow nothing", "use tabs").
+ * clear: it is one of the forms above. Decisions recorded before those forms existed may not be: there a forbid forbids, and an allow with "once" anywhere is one use.
  */
 export function parseDecision(line) {
-  const [said, after = ''] = String(line || '').split(/\s+--(?:\s|$)/), m = /^\s*(allow|forbid)\s+(.*)$/i.exec(said || '')
-  if (!m) return null
-  const kinds = new Set(); let all = false
-  const re = /^(all|push|pr|release|install|rm)\b(?![-\w])\s*/i
-  let rest = m[2]
+  const m = /^\s*(allow|forbid)\s+(.*?)\s*$/i.exec(String(line || '')); if (!m) return null
+  const verb = m[1].toLowerCase(), isTool = /^tools?\s+/i.exec(m[2]), word = isTool ? TOOL_NAME : KIND_WORD, found = []
+  let rest = isTool ? m[2].slice(isTool[0].length) : m[2]
   for (;;) {
-    const k = re.exec(rest)
-    if (!k) break
-    const w = k[1].toLowerCase(); if (w === 'all') all = true; else kinds.add(w)
-    rest = rest.slice(k[0].length)
-    const sep = /^(?:,|&|\band\b|\+|\/)?\s*/i.exec(rest) // another kind may follow
-    if (!re.test(rest.slice(sep[0].length))) break
-    rest = rest.slice(sep[0].length)
+    const k = word.exec(rest); if (!k) break
+    found.push(k[0].trim()); rest = rest.slice(k[0].length)
+    const more = rest.replace(/^(?:,|&|\+|\/|and\b)\s*/i, ''); if (!word.test(more)) break
+    rest = more
   }
-  if (!all && !kinds.size) return null
-  // "once CI is green" says when, "once this week" and "once the 0.1.23 release" say how often: only a few openings (the, CI, tests, it's ...) with their verb in the same sentence are a condition. Everything else means one use.
-  const ONCE = /^[\s.:;,!(-]*(?:(?:just|only)\s+)?once\b(?!\s+(?:(?:i|we|you|they)'(?:m|re|ve)|(?:it|ci|that|everything)'s|(?:the|it|ci|qa|tests?|checks?|reviews?|that|this|everything|everyone|you|we|i|they|all|prs?|#\d+|t\d+|builds?|lint|main|staging|deploy|both|these|our|your|my)(?:\s+(?!(?:because|since|while|when|as|if|so|but|and|that|which|week|time|month|day|morning|afternoon|evening|sprint)\b)#?[\w'/]+(?:[.-]\w+)*){0,5}?\s+(?:is|are|has|have|pass(?:es|ed)?|lands?|landed|merged?|merges|finish(?:es|ed)?|succeeds?|approves?|approved))\b)/i, once = ONCE.test(rest) || ONCE.test(after)   // R9: "allow push once", "allow push (once)", "allow push -- once": open for exactly one use
-  return { verb: m[1].toLowerCase(), kinds: all ? [...KINDS] : KINDS.filter((x) => kinds.has(x)), once: m[1].toLowerCase() === 'allow' && once, note: rest.replace(ONCE, '').replace(/^[\s.:;,!()-]+|[\s)]+$/g, '').trim() }
+  if (!found.length && !isTool) return null
+  const names = isTool ? [] : found.map(kindOf), kinds = names.includes('all') ? [...KINDS, ...EXTRA_KINDS.filter((k) => names.includes(k))] : [...KINDS, ...EXTRA_KINDS].filter((k) => names.includes(k))
+  const how = /^,?\s*(?:(?:--\s*)?once\b|\(once\)|(?:--\s*)?until\s+(t\d+)\b(?:\s+is\s+done)?)\s*/i.exec(rest), left = how ? rest.slice(how[0].length) : rest
+  const until = how && how[1] ? how[1].toUpperCase() : null
+  const plain = /^(?:[.!]*|(?:--|—|:)\s.*|\(.*\)[.!]*)$/.test(left) && (Boolean(how) || !/\b(once|until)\b/i.test(left))
+  const once = verb === 'allow' && (how ? !until : !plain && /\bonce\b/i.test(left))
+  return { verb, kinds, tools: isTool ? found : [], once, until: verb === 'allow' ? until : null, note: left.replace(/^[\s:(—-]+|[\s).!]+$/g, ''), clear: verb === 'forbid' ? found.length > 0 : plain && found.length > 0 && !(once && (isTool || kinds.some((k) => EXTRA_KINDS.includes(k)))) }
 }
+/** Why an allow can't be recorded as it stands, with the forms that can. Null when it can. */
+export function unclearAllow(text) {
+  for (const line of String(text || '').split('\n')) {
+    const p = parseDecision(line); if (!p || p.clear) continue
+    const what = p.tools.length || !p.kinds.length ? 'tool ' + (p.tools.join(', ') || 'mcp__<server>__<tool>') : p.kinds.length === KINDS.length ? 'all' : p.kinds.join(', '), one = !p.tools.length && p.kinds.length && p.kinds.every((k) => KINDS.includes(k))
+    return '"' + line.trim() + '" does not say in a fixed form how long it holds. Use one of these:\n  ' + p.verb + ' ' + what + '              until the person forbids it\n' + (one ? '  allow ' + what + ' once         one use\n' : '') + '  allow ' + what + ' until T12    until that task is done\nA comment goes after " -- ": allow ' + what + ' -- <comment>. A condition ("once CI is green") is not kept: record the permission when it is met.\nNot a permission for the team? Then begin with another word: Decision: allow ...'
+  }
+  return null
+}
+const permissions = (decisions) => (decisions || []).flatMap((d) => String(d.text || '').split('\n').map(parseDecision).filter(Boolean))
+const kindsOn = (decisions, of) => { const on = new Set(); for (const p of permissions(decisions)) for (const k of p.kinds) if (of.includes(k)) p.verb === 'allow' ? on.add(k) : on.delete(k); return on }
+/** The kinds the person allowed, from the team's decisions (oldest first, so a later forbid wins). */
+export const allowedKinds = (decisions) => kindsOn(decisions, KINDS)
+/** How each open kind is open, by the latest word on it: { once, until }. */
+export function howOpen(decisions) {
+  const how = new Map()
+  for (const p of permissions(decisions)) for (const k of p.kinds) p.verb === 'allow' ? how.set(k, { once: p.once && KINDS.includes(k), until: p.until }) : how.delete(k)
+  return how
+}
+/** R9: the kinds that are open now only because of an "allow <kind> once" (the latest word on that kind). The gate closes them after one use. */
+export const onceKinds = (decisions) => new Set([...howOpen(decisions)].filter(([, h]) => h.once).map(([k]) => k))
+/** What the person said about a connector tool: true, false, or undefined for nothing. The latest word that names it wins; "forbid external" takes an allow back. */
+export function toolSaid(decisions, tool) {
+  let said; const is = (t) => (t.endsWith('*') ? tool.startsWith(t.slice(0, -1)) : tool === t)
+  for (const p of permissions(decisions)) if (p.tools.some(is)) said = p.verb === 'allow'; else if (said && p.verb === 'forbid' && p.kinds.includes('external')) said = undefined
+  return said
+}
+/**
+ * The decisions without what has ended: ended(taskId, decision) says whether an "until T12" is over. A kind is closed then, by the team and not by the person; a connector tool
+ * goes back to what was said before.
+ */
+export const endedTurned = (decisions, ended) => (decisions || []).flatMap((d) => {
+  if (!/\buntil\s+t\d/i.test(String(d.text || ''))) return [d]
+  return String(d.text).split('\n').flatMap((text) => {
+    const p = parseDecision(text); if (!p || !p.until || !ended(p.until, d)) return [{ ...d, text }]
+    return p.tools.length ? [] : [{ ...d, by: 'team', text: 'forbid ' + p.kinds.join(', ') + ' -- ' + p.until + ' is done' }]
+  })
+})
 
 /**
  * The permissions now, in one line, for the lead: "install: standing P1; push, pr, release: closed". A kind the person allowed is "allowed", a kind
  * a standing authorization covers (install, rm) is "standing P<n>", the rest is "closed" (rm "asks": the person is asked each time).
- * standing: the active policies that apply to the team ({ id, kind }).
+ * standing: the active policies that apply to the team ({ id, kind }). how: howOpen(), to say "allowed once" and "allowed until T12".
  */
-export function permissionsText(allowed, standing = []) {
+export function permissionsText(allowed, standing = [], how = new Map()) {
   const groups = new Map()
   for (const k of KINDS) {
     const sp = !allowed.has(k) && standing.find((p) => p.kind === k)
-    const state = allowed.has(k) ? 'allowed' : sp ? 'standing ' + sp.id : k === 'rm' ? 'asks' : 'closed'
+    const h = how.get(k) || {}, state = allowed.has(k) ? 'allowed' + (h.once ? ' once' : h.until ? ' until ' + h.until : '') : sp ? 'standing ' + sp.id : k === 'rm' ? 'asks' : 'closed'
     if (!groups.has(state)) groups.set(state, [])
     groups.get(state).push(k)
   }
-  const order = ['allowed', ...[...groups.keys()].filter((x) => x.startsWith('standing')), 'closed', 'asks']
+  const order = [...[...groups.keys()].filter((x) => x.startsWith('allowed')).sort(), ...[...groups.keys()].filter((x) => x.startsWith('standing')), 'closed', 'asks']
   return order.filter((x) => groups.has(x)).map((x) => groups.get(x).join(', ') + ': ' + x).join('; ')
 }
 /** The kinds whose state differs between two sets: [{ kind, now: 'allowed' | 'closed' }] (what a decision actually changed). */
@@ -745,39 +769,19 @@ const parseAuthorText = (s) => { const m = /^(.*?)\s*<([^<>\s]*)>\s*$/.exec(Stri
 
 // ---- A33 item 3: audit/scan teams are read-only toward external systems, and download no files or attachments, unless the person allowed it:
 // team decided "allow download" / "allow external". These two are apart from KINDS on purpose: "allow all" never opens them.
-export const AUDIT_KINDS = ['download', 'external']
-export function auditAllowed(decisions) {
-  const on = new Set()
-  for (const d of decisions || []) for (const line of String(d.text || '').split('\n')) {
-    const m = /^\s*(allow|forbid)\s+(downloads?|external(?:[- ]writes?)?)\b/i.exec(line); if (!m) continue
-    const k = /^download/i.test(m[2]) ? 'download' : 'external'
-    m[1].toLowerCase() === 'allow' ? on.add(k) : on.delete(k)
-  }
-  return on
-}
-const WRITE_VERBS = new Set(['create', 'update', 'delete', 'remove', 'add', 'post', 'send', 'edit', 'set', 'upload', 'write', 'move', 'assign', 'unassign', 'archive', 'close', 'merge', 'comment', 'reply', 'publish', 'patch', 'put', 'insert', 'modify', 'rename', 'invite', 'share', 'submit', 'transition', 'schedule', 'cancel', 'approve', 'reject', 'react', 'mark', 'link', 'attach', 'duplicate', 'restore', 'reopen', 'resolve', 'upsert', 'append', 'replace', 'save', 'push', 'fork', 'trigger', 'execute', 'apply', 'deploy'])
-// These change something only as the first word of a name: in performance_start_trace or get_run they do not.
-const FIRST_VERBS = new Set(['start', 'stop', 'run', 'complete', 'enable', 'disable', 'pause', 'resume', 'tag'])
-const READ_VERBS = new Set(['get', 'list', 'search', 'read', 'fetch', 'find', 'describe', 'query', 'count', 'view', 'show', 'lookup'])
+export const auditAllowed = (decisions) => kindsOn(decisions, ['download', 'external'])
+// Connector tools. A name is only a hint, so just the plain case passes by itself: a reading word first and no changing one. The rest is on the team's list or it isn't: what a tool
+// does with its input (SQL, say) is not guessed. "query" is not a reading word: it runs whatever it is given.
+const READS_FIRST = new Set(['get', 'list', 'search', 'read', 'fetch', 'find', 'describe', 'count', 'view', 'show', 'lookup'])
+const CHANGES = new Set(['create', 'update', 'delete', 'remove', 'write', 'replace', 'insert', 'upsert', 'send', 'set', 'add', 'publish', 'invite', 'and', 'or'])
+// They drive a browser on this machine, which is what an audit works with.
+const LOCAL_SERVERS = /(?:^|[_-])(?:chrome[_-]devtools|playwright|puppeteer)(?:[_-]mcp)?$/
 const DOWNLOAD_WORDS = /download|attachment|export/i
 const wordsOf = (s) => String(s).replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
-const NOUN_TOO = new Set(['link', 'mark', 'comment', 'post', 'share', 'set', 'schedule', 'update', 'merge', 'reply', 'move', 'patch', 'push', 'fork', 'trigger', 'deploy', 'execute', 'apply'])
-// run_report and run_query ask for something; run_workflow does something. SQL that only selects reads.
-const SQL_BEGINS_WRITE = new RegExp('^\\(*\\s*(?:' + [
-  'insert\\s+(?:(?:or\\s+)?\\w+\\s+)?into', 'insert\\s+\\S+\\s+(?:values|select)\\b', 'replace\\s+into', 'delete\\s+from', 'delete\\s+\\S+\\s+where\\b', 'merge\\s+into', 'merge\\s+\\S+\\s+using\\b', 'update\\s+\\S+(?:\\s+(?:as\\s+)?\\w+)?\\s+set', 'truncate\\s+[^(\\s]',
-  // What can be created or dropped differs by database, so any word counts: a question that happens to begin like this is asked again in other words, a change is not undone.
-  '(?:create|alter|drop)\\s+(?!(?:an?|the|of|in|by|for|from|to|off|rate|date)\\s)\\S',
-  'grant\\s[^;]*\\bto\\s', 'revoke\\s[^;]*\\bfrom\\s', 'call\\s+[\\w."]+\\s*\\(', 'vacuum\\b', 'do\\s+x', 'copy\\s+into\\s', 'copy\\s+\\S+\\s+from', 'exec(?:ute)?\\s+(?!(?:summary|team|overview|time)\\b)[\\w\\[]', 'pragma\\s+[\\w.]+\\s*='].join('|') + ')', 'i')
-/** Does SQL text change something? Statement by statement, by how each (or a line of it) begins: a question in words may name a table to create. */
-const sqlWrites = (q) => [...q.split(';'), ...q.split('\n'), ...q.replace(/^\s*--[^\n]*/gm, '').split(';')].some((s) => SQL_BEGINS_WRITE.test(s.trim()) || (/^\(*\s*(?:with|explain|begin|declare|if\s+(?:\d|not|exists|object_id))\b/i.test(s.trim()) && SQL_WRITES.test(s)))
-const ASKS = /^(quer(y|ies)|reports?|search|tests?|checks?|audits?|lint|sql)$/, SQL_READS = /^\s*(?:--[^\n]*\n\s*)*\(*\s*(?:select|with|show|explain|describe|desc|pragma|values)\b/i
-const SQL_WRITES = /\b(?:insert\s+into|delete\s+from|merge\s+into|update\s+[\w".]+\s+set|truncate\s|(?<!show\s+)(?:create|alter|drop)\s+\w|grant\s|revoke\s)/i
-const sqlOf = (ti) => { const q = ti && (ti.query ?? ti.sql ?? ti.statement ?? ti.sql_query); return typeof q === 'string' ? q.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\$(\w*)\$[\s\S]*?\$\1\$|\/\*[\s\S]*?\*\/|--(?=\s|$)[^\n]*/g, (m) => (/^(\/\*|--)/.test(m) ? ' ' : "x")) : '' } // one pass: a -- in quotes is no comment, a quote in a comment no string
-/** Whether an MCP tool's name only reads: a reading verb first, and no changing one after it, except as the thing read (get_link, list_comments, get_merge_status). */
-export function mcpReads(name) {
-  const ws = wordsOf(name), i = ws.findIndex((w) => READ_VERBS.has(w) || WRITE_VERBS.has(w))
-  if (i < 0 || !READ_VERBS.has(ws[i]) || ws.includes('or') || ws.includes('and')) return false
-  return !ws.some((w, k) => k > i && WRITE_VERBS.has(w) && !NOUN_TOO.has(w) && ws[k - 1] !== 'to')
+/** Whether an MCP tool plainly reads, going by its name: mcp__clickup__clickup_get_task, mcp__github__list_issues. */
+export function mcpReads(tool) {
+  const [, server = '', ...name] = String(tool).split('__'), own = wordsOf(server), ws = wordsOf(name.join('__')), first = ws.findIndex((w) => !own.includes(w))
+  return (READS_FIRST.has(ws[0]) || READS_FIRST.has(ws[first])) && !ws.some((w) => CHANGES.has(w))
 }
 const GH_ITEM = /^(create|comment|edit|close|reopen|merge|review|delete|lock|unlock|transfer|pin|unpin|set|add|ready|develop|rename|item-(add|edit|delete|create|archive)|field-(create|delete)|copy|link|unlink|update-branch)$/
 const GH_CHANGES = { label: /^(create|edit|delete|clone)$/, ...Object.fromEntries(['issue', 'pr', 'gist', 'project', 'secret', 'variable', 'ssh-key', 'gpg-key', 'cache'].map((k) => [k, GH_ITEM])), repo: /^(create|delete|edit|rename|archive|unarchive|fork|sync)$/, workflow: /^(run|enable|disable)$/, run: /^(cancel|rerun|delete)$/, release: /^(create|delete|delete-asset|edit|upload)$/ }
@@ -790,28 +794,18 @@ const bucketWords = (cmd, args) => {
   return awsWords(args)
 }
 const awsWords = (args) => optionsOf(args, '', 'profile region output endpoint-url query color ca-bundle cli-read-timeout cli-connect-timeout acl exclude include storage-class sse sse-kms-key-id content-type cache-control content-encoding metadata metadata-directive expires grants page-size request-payer content-disposition content-language website-redirect expected-size checksum-algorithm copy-props source-region sse-c sse-c-key sse-c-copy-source sse-c-copy-source-key').rest
-/** For an audit/scan team: { kind: 'download' | 'external', action: 'deny', message } when the call downloads a file or writes to an external system, or null. */
-export function auditRule(tool, ti, allowed = new Set()) {
+/** A tool the person forbade, for any team. */
+export const forbiddenTool = (tool) => ({ kind: 'external', action: 'deny', message: 'Not run: the person forbade ' + tool + ' for this team.' })
+/** For an audit/scan team: { kind: 'download' | 'external', action: 'deny', message } when the call downloads a file or writes to an external system, or null. said: toolSaid() of a connector tool. */
+export function auditRule(tool, ti, allowed = new Set(), said = undefined) {
   const how = (k) => ' This is an audit/scan team: ' + (k === 'download' ? 'files and attachments are not downloaded' : 'external systems are only read') + ' unless the person says so; then the lead records it: team decided "allow ' + k + '".'
   const hit = (k, what) => allowed.has(k) ? null : { kind: k, action: 'deny', message: 'Not run: ' + what + '.' + how(k) }
   if (/^mcp__/.test(tool)) {
+    if (said !== undefined) return said ? null : forbiddenTool(tool)
     const name = tool.split('__').slice(2).join('__') || tool, ws = wordsOf(name)
-    if (DOWNLOAD_WORDS.test(name) || (ws.includes('file') && ws.some((w) => ['get', 'fetch', 'read', 'content', 'contents'].includes(w)))) return hit('download', tool + ' fetches a file or attachment')
-    // The first verb says what it does: get_link and list_marks read. "get_or_create" does both.
-    const server = wordsOf(tool.split('__')[1] || ''), first = ws.findIndex((w) => !server.includes(w)), lead = ws[first], next = ws[first + 1] || ''
-    if (lead === 'execute' || lead === 'run') {
-      const q = sqlOf(ti), more = ws.slice(first + 1), sql = more.includes('sql'), writes = sqlWrites(q) || (sql && SQL_WRITES.test(q))
-      if (writes && (sql || more.some((x) => /^quer/.test(x)))) return hit('external', tool + ' changes the database')
-      // run_accessibility_audit asks; run_delete_query does not. What an execute_sql gets must be seen to read.
-      if ((ASKS.test(next) || (ASKS.test(more[more.length - 1] || '') && !more.some((x) => WRITE_VERBS.has(x) && (/^(quer|sql)/.test(more[more.length - 1]) || !NOUN_TOO.has(x))))) && !writes && (!sql || SQL_READS.test(q))) return null
-    }
-    const verb = ws.find((w) => READ_VERBS.has(w) || WRITE_VERBS.has(w))
-    if (verb && mcpReads(name)) return null
-    // deploy_status and run_details ask about one; start_trace and resume_session change nothing outside.
-    if (ws.length <= Math.max(first, 0) + 2 && /^(run|deploy|trigger|execute|apply)$/.test(ws[ws.length - 2] || '') && /^(status|details?|list|history|logs?|info)$/.test(ws[ws.length - 1])) return null
-    if (FIRST_VERBS.has(lead) && /^(trace|tracing|profil\w*|recording|session)$/.test(next) && ws.slice(first + 2).every((x) => /^(recording|session|trace)$/.test(x))) return null
-    if (ws.some((w) => WRITE_VERBS.has(w)) || next && FIRST_VERBS.has(lead) || lead === 'log' && /^(time|work|hours)$/.test(next)) return hit('external', tool + ' changes an external system')
-    return null
+    if (DOWNLOAD_WORDS.test(name) || (ws.includes('file') && ws.some((w) => ['get', 'fetch', 'read', 'content', 'contents'].includes(w)))) { const r = hit('download', tool + ' fetches a file or attachment'); if (r || !ws.some((w) => w === 'upload' || CHANGES.has(w))) return r }
+    if (allowed.has('external') || mcpReads(tool) || (LOCAL_SERVERS.test(tool.split('__')[1] || '') && !ws.includes('upload'))) return null
+    return { kind: 'external', action: 'deny', message: 'Not run: this is an audit/scan team, and ' + tool + ' is not on its list of connector tools. Tools whose name begins with get, list, search or another reading word need no entry. If the person allows this one, the lead records it: team decided "allow tool ' + tool + '". For a database, connect it with a login that can only read: what a query does is not checked here.' }
   }
   if (tool !== 'Bash' && tool !== 'PowerShell') return null
   const text = shellOf(tool, ti)
@@ -879,7 +873,7 @@ export function memberRemoteRule(tool, ti, allowed = false) {
   }
   return null
 }
-export const fetchAllowed = (decisions) => { let on = false; for (const d of decisions || []) for (const line of String(d.text || '').split('\n')) { const m = /^\s*(allow|forbid)\s+fetch\b/i.exec(line); if (m) on = m[1].toLowerCase() === 'allow' } return on }
+export const fetchAllowed = (decisions) => kindsOn(decisions, ['fetch']).has('fetch')
 // T211 item 3: no team session asks the person through AskUserQuestion: it stops the session until the person is back, outside Coordination's Questions.
 export function askUserRule(tool, lead = false) {
   if (tool !== 'AskUserQuestion') return null

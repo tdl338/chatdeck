@@ -74,7 +74,7 @@ await t('C2: a decision with a note counts by its start (allow, forbid, every ki
   assert.equal(A('allow all (they trust the team today)'), 'install,pr,push,release,rm'); assert.equal(A('allow all', 'forbid release, push -- after release 0.1.23'), 'install,pr,rm'); assert.equal(A('allow install', 'forbid install -- after install-dev feat/x'), '')
   assert.equal(A('allow install\n\nContext: a.md'), 'install'); assert.equal(A('allow install -- once'), 'install'); assert.equal(A('forbid install (not now)'), '')
   for (const no of ['allow installation', 'allow nothing', 'allow', 'allow the install', "don't allow push", 'Release v1 is fine', 'allow install-dev on friday', 'allowed push']) assert.equal(A(no), '', no)
-  assert.deepEqual(R.parseDecision('allow install (any explanation)'), { verb: 'allow', kinds: ['install'], once: false, note: 'any explanation' }); assert.equal(R.parseDecision('hello'), null)
+  assert.deepEqual(R.parseDecision('allow install (any explanation)'), { verb: 'allow', kinds: ['install'], tools: [], once: false, until: null, note: 'any explanation', clear: true }); assert.equal(R.parseDecision('hello'), null)
 })
 await t('the gate refuses before looking at the board, tells how to allow it, and a decision lifts it', () => {
   const team = 'tg', d = join(process.env.HERDR_APP_HOME, 'chatdeck-data', 'teams', team); mkdirSync(d, { recursive: true })

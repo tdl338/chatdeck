@@ -29,7 +29,7 @@ export function codeStamp(files) {
 const WATCH_ALSO = ['autoresume.mjs', 'handoff.mjs', 'known.mjs', 'jev.mjs', 'policy.mjs', 'approvals.mjs', 'stages.mjs', 'subtasks.mjs', 'devmode.mjs', 'heal.mjs', 'healtier.mjs', 'qshape.mjs', 'tokens.mjs', 'unhandled.mjs', 'release.mjs', 'usagelimit.mjs', '../lib/resumable.js']
 export const watchdogCode = () => codeStamp(['watchdog.mjs', 'teamkit.mjs', 'logarchive.mjs', 'wakes.mjs', 'compactrules.mjs', 'prices.mjs', 'relay.mjs', 'safefile.mjs', 'hcguard.mjs', 'closing.mjs', 'wip.mjs', ...WATCH_ALSO])
 // Everything the helper (helper.mjs) loads: when any of it changes, the helper starts again on the new code.
-export const HELPER_FILES = ['helper.mjs', 'helperjobs.mjs', 'helperworker.mjs', 'helperhooks.mjs', 'tokens.mjs', 'prices.mjs', 'teamkit.mjs', 'safefile.mjs', 'hcguard.mjs', 'logarchive.mjs', 'transcript.mjs', 'unhandled.mjs', 'history.mjs', 'running.mjs', 'taskgate.mjs', 'gaterules.mjs', 'artifactcheck.mjs', 'statusline.mjs', 'provdb.mjs', 'provcapture.mjs', 'provsym.mjs', 'provworker.mjs', 'provwhy.mjs', 'provlink.mjs', 'approvals.mjs', 'autoapprove.mjs', 'autoapproveio.mjs', 'policy.mjs', 'qshape.mjs', 'questions.mjs', 'release.mjs', 'rules.mjs', 'links.mjs', 'wip.mjs', 'artifacts.mjs', 'known.mjs']
+export const HELPER_FILES = ['helper.mjs', 'helperjobs.mjs', 'helperworker.mjs', 'helperhooks.mjs', 'tokens.mjs', 'prices.mjs', 'teamkit.mjs', 'safefile.mjs', 'hcguard.mjs', 'logarchive.mjs', 'transcript.mjs', 'unhandled.mjs', 'history.mjs', 'running.mjs', 'taskgate.mjs', 'gaterules.mjs', 'decisions.mjs', 'artifactcheck.mjs', 'statusline.mjs', 'provdb.mjs', 'provcapture.mjs', 'provsym.mjs', 'provworker.mjs', 'provwhy.mjs', 'provlink.mjs', 'approvals.mjs', 'autoapprove.mjs', 'autoapproveio.mjs', 'policy.mjs', 'qshape.mjs', 'questions.mjs', 'release.mjs', 'rules.mjs', 'links.mjs', 'wip.mjs', 'artifacts.mjs', 'known.mjs']
 export const helperCode = () => codeStamp(HELPER_FILES)
 
 // A call that does not answer in HC_TIMEOUT_MS is killed and counts as failed: a stuck hc must not freeze the watchdog
@@ -338,7 +338,9 @@ export function addTask(id, t, by) { return withBoardLock(id, () => {
 export const changeTask = (id, tid, patch, by, what) => withBoardLock(id, () => {
   const b = boardToChange(id); const t = b.tasks.find((x) => x.id.toLowerCase() === String(tid).toLowerCase())
   if (!t) return null
-  Object.assign(t, typeof patch === 'function' ? patch(t) : patch, { updated: now() }); t.history = [...(t.history || []), { t: now(), by, what }].slice(-30)
+  const was = t.status
+  Object.assign(t, typeof patch === 'function' ? patch(t) : patch, { updated: now() }); if (t.status === 'done' && was !== 'done') t.last_done = now() // stays when the work is reopened
+  t.history = [...(t.history || []), { t: now(), by, what }].slice(-30)
   saveBoard(id, b); return t
 })
 // Open work a member could pick up: its own first, then unassigned, oldest first; a task waits for the one it comes after.

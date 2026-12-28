@@ -14,6 +14,7 @@ import { KNOWN_RECORDS, KNOWN_BLOCKS, KNOWN_TOOLS } from './known.mjs'
 import { readLogSince } from './logarchive.mjs'
 import { entries as unhandledEntries, summarize, logFile as unhandledFile } from './unhandled.mjs'
 import { KINDS, allowedKinds } from './gaterules.mjs'
+import { decisionsOf } from './decisions.mjs'
 import { statsOf, jevOn, reworkWarnings } from './jev.mjs'
 import { approvalsOf } from './stats.mjs'
 
@@ -112,7 +113,7 @@ async function stats(team) {
 // ---- 6. gate and decisions
 export function gateInfo(team) {
   const decisions = readJson(join(data(), 'teams', team, 'decisions.json'), [])
-  const allowed = allowedKinds(Array.isArray(decisions) ? decisions : [])
+  const allowed = allowedKinds(decisionsOf(team))
   return { team, kinds: KINDS.map((k) => ({ kind: k, state: k === 'rm' ? (allowed.has(k) ? 'allowed' : 'asks you') : allowed.has(k) ? 'allowed' : 'refused' })), decisions: (Array.isArray(decisions) ? decisions : []).slice(-12).reverse().map((d) => ({ id: d.id, at: d.at, text: String(d.text || '').split('\n')[0].slice(0, 120) })), approvals: approvalsInfo(team) }
 }
 // Permission prompts and gate outcomes of the last 7 days (bin/approvals.mjs): counts and normalised classes only. Suggestions only; nothing is added to any rule here.
