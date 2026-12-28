@@ -117,3 +117,9 @@ export function parseDialog(text) {
   }
   return { question: q ?? before.slice(-2).join(" "), context, options: opts.slice(0, 6) };
 }
+/** The option `o` of the prompt that was shown (`shown`), as it is on the screen `text` now: null when another prompt, or none, is there. An answer is for the prompt that was read. */
+export function optionNow(shown, o, text) {
+  const d = parseDialog(text), key = (x) => JSON.stringify([x.question, x.context || null, x.options.map((y) => [y.key ?? null, y.label])])
+  if (!d || !shown || key(d) !== key(shown)) return null
+  return d.options[shown.options.findIndex((x) => x === o || ((x.key ?? null) === (o.key ?? null) && x.label === o.label))] || null
+}

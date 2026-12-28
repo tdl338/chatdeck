@@ -90,7 +90,7 @@ if (!process.env.T217_MUTANT) {
     assert.notEqual(r.status, 0, 'mutant survived: ' + name); assert.match(r.stdout, name.startsWith('gap 1') ? /FAIL gap 1/ : name.startsWith('gap 2') ? /FAIL gap 2/ : /FAIL gap 3/, name)
   }
   await t('mutation gap 1: without the message-file scan the test fails', () => mutate('taskgate.mjs', 'messageFiles: c.files || []', 'messageFiles: []', 'gap 1'))
-  await t('mutation gap 2: without the redirect check the test fails', () => mutate('gaterules.mjs', "at === null || !okAt(target, at)) return deny('A redirect (>", "false) return deny('A redirect (>", 'gap 2'))
+  await t('mutation gap 2: without the redirect check the test fails', () => mutate('gaterules.mjs', "!okTo(target, at)) return deny('A redirect (>", "false) return deny('A redirect (>", 'gap 2'))
   await t('mutation gap 2b: without the tee check the test fails', () => mutate('gaterules.mjs', "if (bad) return deny('tee to '", "if (false) return deny('tee to '", 'gap 2'))
   await t('mutation gap 3: without the warning the test fails', () => mutate('team.mjs', '...(staleT ? { staleBase: staleT } : {}),', '', 'gap 3'))
 }

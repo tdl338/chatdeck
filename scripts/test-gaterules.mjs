@@ -156,6 +156,11 @@ await t('T180 (c): a team function wrapper is the team CLI (team branches --prun
   assert.deepEqual([...R.teamFunctions(w + 't board; node x.js')], ['t']); assert.equal(R.teamFunctions('t(){ node a.js "$@"; }').size, 0)
 })
 rmSync(home0, { recursive: true, force: true })
+await t('what "$(...)" and "`...`" run is checked too; a commit message in a heredoc is not', () => {
+  for (const c of ['echo "$(git push)"', 'OUT="$(git push 2>&1)"', 'echo "x `git push` y"', 'echo "a $(echo "b $(git push)")"', 'echo "$(ls # it\'s (\ngit push)"', 'x "$(cat <<\'E\'\ndon\'t )\nE\ngit push)"']) assert.equal(kind(c), 'push:deny', c)
+  for (const c of ["echo '$(git push)'", 'echo "\\$(git push)"', 'echo "$((1 + 2))"', 'git commit -m "$(cat <<\'EOF\'\nDon\'t run git push here (yet\n\n"quoted" $(git push)\nEOF\n)"', 'echo "$(git status)" "git push"']) assert.equal(kind(c), null, c)
+  assert.equal(kind('git commit -m "$(cat <<\'EOF\'\nit\'s\nEOF\n)" && git push'), 'push:deny')
+})
 if (!process.exitCode) process.stdout.write('gaterules: ' + passed + ' tests passed\n')
 await t('R1: "approve release A<n>" is one pending approval, "spent release A<n>" closes it, and it is no allow decision', () => {
   assert.deepEqual(R.parseReleaseApproval('approve release A14 -- Q15'), { verb: 'approve', request: 'A14' })

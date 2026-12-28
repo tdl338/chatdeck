@@ -83,6 +83,7 @@ function teamsToWatch() {
 }
 // One look at the terminals per round, shared by all teams (roster() asks for it).
 let lsCache = null
+const goneSaid = new Set() // teams whose end is in their log
 const hasLive = (t) => ((lsCache || hcJson(['ls']) || {}).terminals || []).some((x) => x.state === 'live' && x.name && x.name.startsWith(t.slice(0, 20)))
 
 function tail(path, max = 96 * 1024) {
@@ -192,7 +193,9 @@ function tick() {
   const arSetting = () => { let g = false; try { g = Boolean(healConfig().auto_resume) } catch {} return settingOf(teamInfo(id), g) }
   S.interrupted = S.interrupted || {}
   const liveNames = new Set(ms.map((m) => m.name))
-  for (const tid of Object.keys(S.interrupted)) if (liveNames.has(S.interrupted[tid].owner)) { if (!DRY) { try { clearInterrupted(id, tid) } catch {} } delete S.interrupted[tid] }
+  // Also when it went to someone else or left Doing: a later restart may interrupt it again.
+  const doingNow = new Map(boardOf(id).tasks.filter((x) => x.status === 'doing').map((x) => [x.id, x.owner]))
+  for (const tid of Object.keys(S.interrupted)) if (liveNames.has(S.interrupted[tid].owner) || doingNow.get(tid) !== S.interrupted[tid].owner) { if (!DRY) { try { clearInterrupted(id, tid) } catch {} } delete S.interrupted[tid] }
   if (!startScanned.has(id)) {
     startScanned.add(id)
     const found = interruptedTasks(id, liveNames).filter((f) => !S.interrupted[f.task.id])
@@ -324,8 +327,8 @@ function tick() {
       } catch {}
       p.wake = null
     }
-    // a turn ended: did it report anything (message, board, question)?
-    if (p.state === 'working' && m.state !== 'working' && m.role !== 'lead' && p.turnStart && t - p.turnStart >= T.noReportTurn && !S.limitStopped[m.name]) {
+    // a turn ended: did it report anything (message, board, question)? One that waits at a prompt has not ended.
+    if (p.state === 'working' && m.state !== 'working' && m.state !== 'blocked' && m.role !== 'lead' && p.turnStart && t - p.turnStart >= T.noReportTurn && !S.limitStopped[m.name]) {
       const since = new Date(p.turnStart).toISOString()
       const said = readLog(id).some((e) => e.from === m.name && e.t >= since && ['msg', 'task', 'ask', 'fyi', 'hold', 'decision'].includes(e.kind))
       if (!said && !p.turnNudged) {
@@ -786,10 +789,12 @@ if (!CHILD) {
       let go = true
       try { go = tick() } catch (e) { process.stdout.write('tick failed for ' + t + ': ' + (e && e.stack || e) + '\n') }
       if (go === false) {
-        appendLog(t, { kind: 'watch', from: 'watchdog', to: 'team', text: 'no live members for 10 minutes: watchdog stopped' })
+        // Once: a live team whose name begins the same way makes this one be looked at again each round.
+        if (!goneSaid.has(t)) appendLog(t, { kind: 'watch', from: 'watchdog', to: 'team', text: 'no live members for 10 minutes: watchdog stopped' })
+        goneSaid.add(t)
         if (!ALL) process.exit(0)
         paused.add(t)
-      } else active++
+      } else { active++; goneSaid.delete(t) }
       // A beat after each team, not only at the end of the round: several slow teams must not look like a stuck watchdog.
       if (ALL) writeJson(GLOBAL, { code: CODE, beat: now(), pid: process.pid, teams: teams.filter((x) => !paused.has(x)) })
     }
@@ -803,7 +808,7 @@ if (!CHILD) {
   // round still runs: one bad round used to end the process, and with it the supervisor (T148).
   const loop = () => {
     try { round() } catch (e) { crash('round failed', e) }
-    setTimeout(loop, 20000)
+    setTimeout(loop, Number(process.env.CHATDECK_WATCH_EVERY_MS) || 20000) // the variable is for tests
   }
   loop()
 }

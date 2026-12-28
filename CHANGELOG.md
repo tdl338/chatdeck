@@ -65,6 +65,60 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 - Fixed: chats that start with a large screenshot appear after an update too, not only once they grow.
 - Fixed: a command after a comment with backticks and an apostrophe was not checked.
 - Fixed: search finds text that has bold or code marks in the middle.
+- Fixed: **commands inside `"$(...)"` or backticks in double quotes were not checked**, so `echo "$(git push)"` counted as read-only.
+- Fixed: the release check looks at every commit, so a private word that one commit adds and a later one removes is found. A diff tool set in Git no longer hides changes from it.
+- Fixed: `team install-dev` and `team ship` install the commit they tested, also when the branch moves while the tests run.
+- Fixed: "allow push once" was used up when the task board then refused the call.
+- Fixed: turning auto-approval off for one team could turn it on for the others when the switch file was damaged.
+- Fixed: **allowing a permission rule could erase a project's other rules**, when its `settings.local.json` had a typo. It is refused, with the reason.
+- Fixed: a member could delete another team with `team delete <name>`.
+- Fixed: a member whose program ended while Herdr still listed its terminal could not be resumed, started or given a task.
+- Fixed: `team send --re` together with `--fyi` or `--now` left the request open. `--expect` is refused with either.
+- Fixed: a task given to a member by its terminal's address or Herdr name was not found by that member.
+- Fixed: a member stopped and later started again under the same name was not noticed when a restart ended it.
+- Fixed: FYIs for a member that ended right after it was resumed were lost.
+- Fixed: two answers to one question at the same moment made its tasks twice.
+- Fixed: an ended team could be logged as stopped every 20 seconds.
+- Fixed: removing a task left the tasks after it waiting forever. They now wait for what the removed one waited for.
+- Fixed: `team stop` said "stopped" when Herdr could not stop the member.
+- Fixed: a member that could not be told about a task sent back, a new subtask or its next task was reported as told. It is now said, and a task sent back or handed on is kept for its next message.
+- Fixed: a command held with `--after-reset` lost its `--context` and `--cwd` when their paths were relative; one to another team went out at once, and is now refused.
+- Fixed: `team holds --cancel` said "cancelled" for one that had already run.
+- Fixed: a subtask could be made to wait for its own parent, so neither could finish.
+- Fixed: a task locked with `--not-before` was announced to its owner at once.
+- Fixed: `team new --goal "..." <id>` took `--goal` as the team's id, and `team idleclose` and `team autoresume` accepted a team that isn't there.
+- Fixed: a task interrupted a second time, with another owner, was not noticed.
+- Fixed: the cost of Haiku wakes was shown too high for turns with many requests.
+- Fixed: **an answer could be pressed on a newer prompt** than the one shown, from the chat, the "While you were away" card or a notification. The screen is read again first, and a double click answers once.
+- Fixed: a chat command could run in another chat's folder and team when you switched before pressing Run; a rewind that ended after a switch wrote into the other chat; and Enter right after a switch sent to the chat before.
+- Fixed: running team members were listed among the ended conversations, with Resume and Delete.
+- Fixed: the tools in the title bar were never read again after the start.
+- Fixed: a task, an answer or a quick reply that was refused lost its text. A quick reply is sent once, and no longer dismisses a prompt it did not show.
+- Fixed: Enter in search could open a result of the text before.
+- Fixed: a member being added while you switched teams mixed the two teams' forms.
+- Fixed: Delete team, Pause team, Stop team and the commands in the status bar's popups said nothing, or "done", when they failed.
+- Fixed: editing a queued message replaced the draft in the box, and "Send all now" typed a message twice when it was in the terminal already.
+- Fixed: a chat command that ran longer than five minutes was reported as failed.
+- Fixed: a task whose earlier one is finished and archived was shown as waiting for it.
+- Changed: the Coordination log draws its newest 200 lines and the Done column its newest 40 cards, with a button for the rest.
+- Fixed: a member waiting at a permission prompt was told that its turn had ended without a report.
+- Fixed: the time you took to answer questions counted withdrawn questions, and time that has not passed yet.
+- Fixed: **the task gate missed commands** on a new line, after a pipe or `&`, or in `$( )`: they ran without a task when the line began with a team command, and `git switch` in a shared folder was not refused there.
+- Fixed: a write to the installed Chatdeck through a variable, or moving something out of it, was not refused. Neither was `>.claude/settings.json` written without a space.
+- Fixed: a commit in Chatdeck's repository is checked against the release denylist for what the same command adds (`git add x && git commit`), new files too.
+- Fixed: harmless commands were refused or asked about: reading Claude Code's settings with `2>/dev/null`, `rm -rf build 2> /dev/null`, `git branch --contains` and `git tag -l` in a read-only task, `ps -eo etime`, `declare -x NAME=1`, `curl -o /dev/null` and `get_link`-like tools for audit teams, `grep` on the selftest and one pytest file for the lead.
+- Fixed: `curl -sXDELETE` and `curl --output=file` were not seen by the audit rule, nor `sort -oX`, `uniq a b`, `tree -o`, `git log --output` and `git reflog expire` by auto-approve, which took them for reading.
+- Fixed: files with accents in their names were missed or counted twice in evidence, installs and code history; on Windows the code history stored other names than Git's, and paths in PowerShell commands lost their backslashes.
+- Fixed: a check was called stale after a commit when `core.autocrlf` is on and the file has Windows line ends.
+- Fixed: `status.showUntrackedFiles=no` hid new files from snapshots, and `diff.context=0` made restoring one fail.
+- Fixed: a task whose commit is the repository's first was never seen as installed.
+- Fixed: a long chat lost its title in the sidebar. `run-tests.mjs` could lose the last lines of a failing test.
+- Fixed: **a `cd` inside `( )`, `$( )` or `sh -c` no longer changes the folder the task gate checks the next commands against.** `X="$(cd /tmp/a && pwd)"; rm -rf data` was judged as if it ran in `/tmp/a`. Also read as the shell reads them: `echo x>file` without a space, a command that goes on after a backslash, and `bash --norc -c` or `bash -o pipefail -c`.
+- Fixed: without a task, `team board | sed -n 1,40p`, `team report "$(pwd)"` and the like are allowed again; a team command whose output is written to a file is not.
+- Fixed: **auto-approve no longer takes commands that write a file or start a program for reading**, such as `cat a>b`, `sed 's/x/y/e'`, `git grep -O` and `git -c diff.external=...`, or MCP tools such as `list_and_delete`.
+- Fixed: `git add -u` before a commit no longer makes the denylist check look at untracked files.
+- Fixed: Enter or typing just after picking another chat no longer sends the first chat's text there, and that chat's own draft stays. How a chat command ended is shown when you return to its chat. A double click on an answer no longer says "Not answered".
+- Fixed: `team accept` says when the helper could not be ended. A chat command that runs `team check` finds its team. Adding a task no longer blocks Add, or shows its error, in another team.
 
 ## 0.1.24 (2026-12-19)
 

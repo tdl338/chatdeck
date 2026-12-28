@@ -124,6 +124,8 @@ await t('questions to the person: ask to answer by question id; an unanswered on
   const r = S.windowMetrics(win, { tasks: [], convs: [], log })
   assert.equal(r.questions, 3); assert.equal(r.question_wait_min, 30 + 720 + 720)  // Q1 30 min; Q2 and Q3 unanswered, capped
   assert.equal(S.windowMetrics({ from: T0, to: T0 + 3600000, label: 'w' }, { tasks: [], convs: [], log: [e('ask', T0, 'Q9')] }).question_wait_min, 60) // short window: to the window end
+  { const now = Date.now(), at = now - 10 * 60000, w = S.windowMetrics({ from: now - 3600000, to: now + 7200000, label: 'today' }, { tasks: [], convs: [], log: [e('ask', at, 'Q1'), e('ask', at, 'Q2'), { ...e('ask', at + 60000, 'Q2'), withdrawn: true }] })
+    assert.equal(w.questions, 2, 'a withdrawal is not another question'); assert.ok(Math.abs(w.question_wait_min - 11) < 0.1, w.question_wait_min + ': 10 minutes until now, and 1 until it was withdrawn') }
 })
 await t('system and empty tasks are left out of the counts; no-code share and lines per task', () => {
   const sys = S.completedTasks([{ id: 'S', title: 'From you: You were stopped and are resumed now, in your own conversation…', status: 'done', owner: 'a', updated: iso(T0 + 5 * MIN), history: [] }])[0]

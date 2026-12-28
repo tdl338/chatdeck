@@ -34,8 +34,8 @@ t('turnTokens counts each response once (the last record of a message id), insid
   const f = join(home, 'tr.jsonl')
   writeFileSync(f, [rec('m0', T0 - 99999, { input_tokens: 999, output_tokens: 999 }), rec('m1', T0 + 1000, { input_tokens: 5, output_tokens: 1, cache_read_input_tokens: 100 }), rec('m1', T0 + 1001, { input_tokens: 5, output_tokens: 40, cache_read_input_tokens: 100 }),
     rec('m2', T0 + 2000, { input_tokens: 2, output_tokens: 10, cache_creation_input_tokens: 300 }), rec('m3', T0 + 3000, { input_tokens: 77, output_tokens: 77 }, { isSidechain: true }), 'not json', rec('m4', T0 + 99999, { input_tokens: 1000 })].join('\n'))
-  assert.deepEqual(W.turnTokens(f, T0, T0 + 10000), { in: 7, out: 50, cacheRead: 100, cacheWrite: 300, calls: 2, model: null })
-  assert.deepEqual(W.turnTokens(join(home, 'missing'), T0), { in: 0, out: 0, cacheRead: 0, cacheWrite: 0, calls: 0, model: null })
+  assert.deepEqual(W.turnTokens(f, T0, T0 + 10000), { in: 7, out: 50, cacheRead: 100, cacheWrite: 300, calls: 2, model: null, usd: null })
+  assert.deepEqual(W.turnTokens(join(home, 'missing'), T0), { in: 0, out: 0, cacheRead: 0, cacheWrite: 0, calls: 0, model: null, usd: null })
   const f2 = join(home, 'tr2.jsonl'); writeFileSync(f2, [JSON.stringify({ type: 'assistant', timestamp: iso(T0 + 1000), message: { id: 'a', model: 'claude-sonnet-5-5', usage: { input_tokens: 1 } } }), JSON.stringify({ type: 'assistant', timestamp: iso(T0 + 2000), message: { id: 'b', model: '<synthetic>', usage: { input_tokens: 1 } } })].join('\n'))
   assert.equal(W.turnTokens(f2, T0, T0 + 5000).model, 'claude-sonnet-5-5', 'the turn\'s model is the last real one')
   assert.equal(W.turnTokens(null, T0).calls, 0)

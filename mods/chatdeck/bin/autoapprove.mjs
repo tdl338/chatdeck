@@ -9,7 +9,7 @@
 // No tier ever answers "deny" for the person, and nothing here makes the gate ask where it would not have.
 import { join, resolve, isAbsolute, sep } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { checkRules, credentialRead, isSecretFile, simpleCommands, withChecks, stripWrappers, variablesOf, expand, inside, parseDecision, redirectAt, throughTeamFunctions, shellOf } from './gaterules.mjs'
+import { checkRules, credentialRead, isSecretFile, simpleCommands, withChecks, stripWrappers, variablesOf, expand, inside, parseDecision, redirectAt, throughTeamFunctions, shellOf, folderWalk, mcpReads } from './gaterules.mjs'
 
 const base = (x) => String(x || '').replace(/^.*[\\/]/, '')
 const shellText = (tool, ti) => (tool === 'Bash' || tool === 'PowerShell' ? shellOf(tool, ti) : tool === 'REPL' ? String(ti.code || '') : '')
@@ -23,11 +23,10 @@ function parse(tool, ti, ctx) {
   const home = ctx.home || homedir(), env = ctx.env || {}
   if (!text) return { text, cmds: [], home, env }
   const { sub, subAll } = variablesOf(text, ctx.tmp, env, home)
-  const cmds = []; let cur = ctx.cwd || '/'
+  const cmds = [], F = folderWalk(ctx.cwd || '/', { home, env, sub })
   for (const raw of withChecks(throughTeamFunctions(simpleCommands(text), text))) {
-    const w = stripWrappers(raw); if (!w.length) { cmds.push({ raw, w, cur, name: '' }); continue }
+    F.enter(raw); const w = stripWrappers(raw); if (w.length) F.cd(w); const cur = F.cur; if (!w.length) { cmds.push({ raw, w, cur, name: '' }); continue }
     const name = base(w[0])
-    if (name === 'cd' || name === 'pushd' || name === 'Set-Location') { const d = w.slice(1).find((a) => !a.startsWith('-')); const dd = d ? expand(sub(d), home, env) : home; cur = dd && !/\$|`/.test(dd) && (cur || isAbsolute(dd)) ? resolve(cur || '/', dd) : null }
     cmds.push({ raw, w, cur, name, args: w.slice(1) })
   }
   const abs = (c, p) => { const e = expand(sub(p), home, env); if (/\$|`/.test(e)) return null; return isAbsolute(e) ? resolve(e) : c.cur ? resolve(c.cur, e) : null }
@@ -41,7 +40,9 @@ const ownRoots = (ctx) => [ctx.worktree || ctx.cwd, ctx.tmp || tmpdir(), (ctx.en
 // ---- Read-only commands (Tier 1) -----------------------------------------------------------------------------------
 const RO = new Set(['ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'stat', 'file', 'echo', 'printf', 'pwd', 'test', '[', 'sort', 'uniq', 'cut', 'tr', 'basename', 'dirname', 'realpath', 'readlink', 'true', 'false', 'which', 'type', 'date', 'jq', 'diff', 'cmp', 'tree', 'du', 'df', 'less', 'more', 'column', 'nl', 'comm', 'md5', 'md5sum', 'shasum', 'sha256sum', 'whoami', 'uname', 'hostname', 'id', 'sleep', 'seq', 'rev', 'fold', 'expand', 'od', 'hexdump', 'xxd', 'strings', 'cd', 'pushd', 'popd', 'Get-ChildItem', 'Get-Content', 'Select-String', 'dir', 'gci', 'gc'])
 const GIT_RO = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog', 'cat-file', 'merge-base', 'rev-list', 'grep', 'reflog', 'name-rev', 'whatchanged', 'check-ignore'])
-function readOnlyCmd(c) {
+/** A sed script with a command that writes a file (w) or runs a program (e), also as a flag of s///. */
+const sedWrites = (a) => /(?:^|[;{}\n])\s*(?:(?:\d+|\$|\/(?:\\.|[^/])*\/)(?:,(?:[+~]?\d+|\$|\/(?:\\.|[^/])*\/))?\s*!?\s*)?[wWe](?:\s|$)/.test(a) || /(?:^|[;{}\n\s\d$/!])s([^\w\s\\])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[gpiImM\d]*[ew]/.test(a)
+export function readOnlyCmd(c) {
   const { w, name, args = [] } = c
   if (!w.length) return true
   for (let i = 0; i < c.raw.length; i++) { // a redirect into a file writes it (2>&1, >&2 and /dev/null do not)
@@ -51,18 +52,27 @@ function readOnlyCmd(c) {
     return false
   }
   if (name === 'find') return !args.some((a) => /^-(delete|exec|execdir|ok|okdir|fprint\w*|fls)$/.test(a))
-  if (name === 'sort') return !args.some((a) => a === '-o' || a.startsWith('--output'))
-  if (name === 'sed') return !args.some((a) => /^-[a-zA-Z]*i/.test(a) || a.startsWith('--in-place')) && !args.some((a) => /(^|;)\s*[wWe]\b|\/[wWe]\s/.test(a))
+  if (name === 'sort') return !args.some((a) => /^-[a-zA-Z]*o/.test(a) || a.startsWith('--o'))
+  if (name === 'uniq') return args.filter((a, i) => !a.startsWith('-') && !/^-[fsw]$/.test(args[i - 1] || '')).length < 2 // the second file is written
+  if (name === 'xxd') return !args.some((a) => /^-r/.test(a)) && args.filter((a, i) => !a.startsWith('-') && !/^-[a-z]*[clogs]$/.test(args[i - 1] || '')).length < 2
+  if (name === 'date') return !args.some((a) => /^(-s|--set)/.test(a) || /^\d{8,}/.test(a))
+  if (name === 'hostname') return !args.some((a) => !a.startsWith('-') || /^-(F|b|-file|-boot)/.test(a))
+  if (name === 'rg') return !args.some((a) => /^--(pre|hostname-bin)(=|$)/.test(a))
+  if (name === 'less' || name === 'more') return !args.some((a) => /^-[a-zA-Z]*[oO]/.test(a) || /^--log-file/i.test(a))
+  if (name === 'tree') return !args.some((a) => /^-[a-zA-Z]*o/.test(a) || a.startsWith('--output'))
+  if (name === 'sed') return !args.some((a) => /^-[a-zA-Z]*i/.test(a) || a.startsWith('--in-place')) && !args.some((a, i) => sedWrites(a) && !(i > 0 && /^-(n|E|r|s|u|z)+$/.test(a)))
   if (name === 'git') {
-    let i = 0; while (i < args.length && args[i].startsWith('-')) i += /^-[Cc]$/.test(args[i]) ? 2 : 1
+    let i = 0; while (i < args.length && args[i].startsWith('-')) { if (/^(-c|--config-env|--exec-path)/.test(args[i]) && !/^(core\.quotepath|color\.\w+|core\.pager|log\.\w+|diff\.(renames|context|noprefix))=(?!.*[!/])/i.test(args[i + 1] || '')) return false; i += /^-[Cc]$|^--(git-dir|work-tree|namespace)$/.test(args[i]) ? 2 : 1 } // a -c can name a program to run
     const sub = args[i], rest = args.slice(i + 1)
+    if (sub === 'grep' && rest.some((a) => /^-[a-zA-Z]*O|^--open-files/.test(a)) || rest.includes('--ext-diff')) return false
     if (sub === 'branch') return rest.every((a) => /^(-a|-r|-v|-vv|--list|--all|--show-current|--contains|--merged|--no-merged|--format=.*|-l)$/.test(a)) || rest.length === 0
     if (sub === 'remote') return rest.length === 0 || (rest.length === 1 && rest[0] === '-v') || rest[0] === 'get-url' || rest[0] === 'show'
     if (sub === 'config') return rest.some((a) => a === '--get' || a === '--list' || a === '-l' || a === '--get-all')
     if (sub === 'stash') return rest[0] === 'list' || rest[0] === 'show'
     if (sub === 'worktree') return rest[0] === 'list'
     if (sub === 'tag') return rest.length === 0 || rest[0] === '-l' || rest[0] === '--list'
-    return GIT_RO.has(sub) && !(sub === 'diff' && rest.some((a) => a.startsWith('--output')))
+    if (sub === 'reflog' && /^(expire|delete|drop|write)$/.test(rest.find((a) => !a.startsWith('-')) || '')) return false
+    return GIT_RO.has(sub) && !rest.some((a) => a.startsWith('--output') && !/^--output-indicator/.test(a))
   }
   return RO.has(name)
 }
@@ -71,7 +81,7 @@ function readOnlyCmd(c) {
 const DELETE_CMDS = new Set(['rm', 'rmdir', 'unlink', 'shred', 'srm', 'trash', 'Remove-Item'])
 const SYSTEM_CMDS = new Set(['sudo', 'doas', 'su', 'launchctl', 'systemctl', 'service', 'pkill', 'killall', 'crontab', 'osascript', 'shutdown', 'reboot', 'halt', 'diskutil', 'dd', 'mkfs', 'fdisk', 'csrutil', 'spctl', 'nvram', 'pmset', 'scutil', 'networksetup', 'dscl'])
 const SEND_CMDS = new Set(['scp', 'sftp', 'ftp', 'ssh', 'nc', 'ncat', 'netcat', 'telnet', 'socat', 'mail', 'sendmail'])
-const MCP_RO = /^(get|list|search|read)(_|[A-Z]|$)/
+const MCP_RO = { test: (n) => /^(get|list|search|read)(_|[A-Z]|$)/.test(n) && mcpReads(n) }
 const mcpOf = (tool) => { const m = /^mcp__(.+?)__(.+)$/.exec(String(tool)); return m ? { server: m[1], name: m[2] } : null }
 const GH_WRITE = /^(create|edit|close|reopen|merge|comment|review|delete|rename|archive|unarchive|transfer|set|remove|run|rerun|cancel|lock|unlock|pin|unpin|develop|ready|enable|disable|fork|sync|upload|add|clone|import|link|unlink|mark-template|copy|item-add|item-edit|item-delete|field-create|field-delete)$/
 /** The protected places no auto-approval may write (§2.2 item 3). */

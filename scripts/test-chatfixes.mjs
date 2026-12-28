@@ -65,7 +65,7 @@ await t('a command line reads back as the words it was written from', () => {
 await t('a team command runs in the chat\'s folder, for the chat\'s team, and shows that team', () => {
   const w = makeWorld(), io = (...a) => JSON.parse(spawnSync('node', [join(BIN, 'commandsio.mjs'), ...a], { encoding: 'utf8', env: w.env, cwd: w.home }).stdout), dir = realpathSync(mkdtempSync(join(tmpdir(), 'cmd-cwd-')))
   assert.equal(io('save', JSON.stringify({ id: 'where', name: 'Where', kind: 'team', argv: ['pwd'] })).ok, true); assert.equal(io('run', 'where', '--team', w.teamId, '--cwd', dir).output.trim(), dir)
-  io('save', JSON.stringify({ id: 'brd', name: 'B', kind: 'team', argv: ['team', 'board'] })); assert.equal(io('plan', 'brd', '--team', w.teamId, '--cwd', dir).line, 'team board --team ' + w.teamId)
+  io('save', JSON.stringify({ id: 'brd', name: 'B', kind: 'team', argv: ['team', 'board'] })); assert.equal(io('plan', 'brd', '--team', w.teamId, '--cwd', dir).line, 'team --team ' + w.teamId + ' board')
   io('save', JSON.stringify({ id: 'brd2', name: 'B', kind: 'team', argv: ['team', 'board', '--team', 'other'] })); assert.equal(io('plan', 'brd2', '--team', w.teamId).line, 'team board --team other')
 })
 await t('picking a command asks for the terminal\'s team and removes the "/cd-" that was typed', async () => {

@@ -33,7 +33,10 @@ export function switchState(home, team) {
 export function setSwitch(home, { team = null, on, by = 'unknown', now = Date.now() }) {
   const f = stateFile(home)
   let j = { global: 'on', teams: {}, changed: [] }
-  try { if (existsSync(f)) { const r = JSON.parse(readFileSync(f, 'utf8')); if (r && typeof r === 'object') j = { global: r.global === 'off' ? 'off' : 'on', teams: r.teams || {}, changed: r.changed || [] } } } catch {}
+  try { if (existsSync(f)) { const r = JSON.parse(readFileSync(f, 'utf8')); if (r && typeof r === 'object') j = { global: r.global === 'off' ? 'off' : 'on', teams: r.teams || {}, changed: r.changed || [] }; else throw new Error('not an object') } } catch (e) {
+    // It counts as off for everyone. Written anew for one team, it would turn the others on.
+    if (team) throw new Error('The switch file can\'t be read (' + e.message + '), so auto-approval is off for all teams and stays off. Repair ' + f + ', or write it anew with team autoapprove on --all or off --all')
+  }
   if (team) j.teams[team] = on ? 'on' : 'off'
   else { j.global = on ? 'on' : 'off'; if (on) for (const k of Object.keys(j.teams)) if (j.teams[k] === 'off') delete j.teams[k] } // all on: back on everywhere
   j.changed = [...j.changed, { t: new Date(now).toISOString(), by, what: (on ? 'on' : 'off') + ' ' + (team ? 'for ' + team : 'for all teams') }].slice(-50)

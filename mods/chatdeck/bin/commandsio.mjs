@@ -46,7 +46,7 @@ export function defaults(cwd) {
 }
 const TEAM_JS = join(dirname(fileURLToPath(import.meta.url)), 'team.mjs')
 /** A `team` command is for the team of the chat it is run from, unless it names one. */
-export const withTeam = (argv, team) => (argv[0] === 'team' && team && !argv.includes('--team') ? [...argv, '--team', team] : argv)
+export const withTeam = (argv, team) => (argv[0] === 'team' && team && !argv.includes('--team') ? ['team', '--team', team, ...argv.slice(1)] : argv)
 /** `team ...` runs this install's team.mjs (the mod has no PATH guarantee). */
 export const spawnArgv = (argv) => (argv[0] === 'team' ? ['node', TEAM_JS, ...argv.slice(1)] : argv)
 function main(argv) {

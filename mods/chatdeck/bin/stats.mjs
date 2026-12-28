@@ -13,6 +13,7 @@
 import { routingOf, routingLine } from './relay.mjs'
 import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, writeFileSync, renameSync, realpathSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
+import { homedir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { priceOf, usageCost, tierOf } from './prices.mjs'
@@ -154,9 +155,9 @@ export function windowMetrics(win, { tasks, convs, log = [], boardTasks = [], le
   const starts = log.filter((e) => (e.kind === 'start' || e.kind === 'reuse') && inWin(Date.parse(e.t)))
   const jev = statsOf(starts, boardTasks)
   // questions to the person (team ask -> team answer, paired by question id): how long the team waited for an answer
-  const answered = new Map(log.filter((e) => e.kind === 'answer' && e.question).map((e) => [e.question, Date.parse(e.t)]))
+  const answered = new Map(log.filter((e) => (e.kind === 'answer' || (e.kind === 'ask' && e.withdrawn)) && e.question).map((e) => [e.question, Date.parse(e.t)]))
   let askMs = 0, asks = 0
-  for (const e of log) { if (e.kind !== 'ask') continue; const t = Date.parse(e.t); if (!inWin(t)) continue; asks++; const end = answered.get(e.question); askMs += Math.max(0, Math.min(end || win.to, t + ASK_CAP_MIN * 60000) - t) }
+  for (const e of log) { if (e.kind !== 'ask' || e.withdrawn) continue; const t = Date.parse(e.t); if (!inWin(t)) continue; asks++; const end = answered.get(e.question); askMs += Math.max(0, Math.min(end || win.to, Date.now(), t + ASK_CAP_MIN * 60000) - t) }
   const rw = reworkOf({ done, inTime: inTime.filter((t) => !t.parent), boardTasks, win }), ru = reuseCounts(log, win) // T210: only a send-back is rework; reuse over worker starts
   const per = (x) => (n ? x / n : null)
   return {
@@ -179,7 +180,7 @@ export function windowMetrics(win, { tasks, convs, log = [], boardTasks = [], le
 const round = (x) => (typeof x === 'number' ? Math.round(x * 1000) / 1000 : x)
 
 // ---- the collector -------------------------------------------------------------------------------------------------------------
-const HOME = process.env.HERDR_APP_HOME || join(process.env.HOME || '', '.config', 'herdr-app')
+const HOME = process.env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app')
 import { readLogSince } from './logarchive.mjs'
 const statsDir = (team) => join(HOME, 'chatdeck-data', 'stats', team)
 const readJson = (f, d) => { try { return JSON.parse(readFileSync(f, 'utf8')) } catch { return d } }

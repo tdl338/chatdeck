@@ -91,6 +91,8 @@ export class Rail extends View {
           const task = c.task && c.task !== "New conversation" ? c.task : rec[sess]?.task;
           if (rec[sess]?.space !== c.space || rec[sess]?.task !== task || rec[sess]?.path !== p) { rec[sess] = { space: c.space, task, path: p }; dirty = true; }
         }
+        // A team member runs without a tab, so it isn't among the conversations: its log is in use all the same.
+        for (const x of terminals()) if (x.state === "live" && x.labels?.team) { const p = await transcriptPath(x.address).catch(() => null); if (p) live.add(norm(p)); }
         if (dirty) setS("sessSpace", rec);
         const sp = spaces();
         const dirs = [...new Set(sp.filter((s) => s.folder && !s.machine).map((s) => CLAUDE() + "/projects/" + encodeCwd(s.folder)))];

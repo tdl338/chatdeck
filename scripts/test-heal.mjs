@@ -107,7 +107,8 @@ const wtOf = (r) => r.wt
 const commit = (r, file, msg = 'Handle it') => { writeFileSync(join(r.wt, file), 'x\n'); sh(r.wt, 'git', 'add', file); sh(r.wt, 'git', ...G, 'commit', '-qm', msg) }
 const setSt = (r, st) => { fake.st[r.address] = st }
 const waitFor = async (fn, ms = 20000) => { const t0 = Date.now(); for (;;) { const v = fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 100)) } }
-const reset = () => { rmSync(join(home, 'chatdeck-data'), { recursive: true, force: true }); U._forget(); fake.teams = 0; fake.started = []; fake.stopped = []; fake.st = {}; sh(repo, 'git', 'worktree', 'prune'); for (const b of sh(repo, 'git', 'branch', '--list', 'heal/*').split('\n').map((x) => x.replace(/^[*+ ]+/, '')).filter(Boolean)) { spawnSync('git', ['-C', repo, 'worktree', 'remove', '--force', join(repo, '.claude', 'worktrees', b.replace(/[^a-z0-9._-]/gi, '_'))]); sh(repo, 'git', 'branch', '-D', b) } }
+// The run a fix starts in the background may still be writing there: tried again for a moment.
+const reset = () => { rmSync(join(home, 'chatdeck-data'), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); U._forget(); fake.teams = 0; fake.started = []; fake.stopped = []; fake.st = {}; sh(repo, 'git', 'worktree', 'prune'); for (const b of sh(repo, 'git', 'branch', '--list', 'heal/*').split('\n').map((x) => x.replace(/^[*+ ]+/, '')).filter(Boolean)) { spawnSync('git', ['-C', repo, 'worktree', 'remove', '--force', join(repo, '.claude', 'worktrees', b.replace(/[^a-z0-9._-]/gi, '_'))]); sh(repo, 'git', 'branch', '-D', b) } }
 const catchOne = (kind = 'tool-unknown', key = 'NewTool') => U.unhandled(kind, key, { input: 'x' })
 const cyc = (o = {}) => H.cycle({ act: true, refresh: true, ...o })
 const MAN = () => JSON.parse(readFileSync(join(ROOT, 'mods/chatdeck/tools/heal/tool.json'), 'utf8'))

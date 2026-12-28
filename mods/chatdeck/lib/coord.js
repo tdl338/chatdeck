@@ -31,6 +31,8 @@ const TEAL = "#5eead4", PURPLE = "#c4b5fd";
 const PART_RE = /^(T\d+) part:/i;
 export const parentId = (x) => (x && x.parent ? String(x.parent).toUpperCase() : (PART_RE.exec(String(x?.title || "")) || [])[1]?.toUpperCase() || null);
 export function childMap(tasks) { const m = new Map(); for (const x of tasks || []) { const p = parentId(x); if (!p) continue; if (!m.has(p)) m.set(p, []); m.get(p).push(x); } return m; }
+const LOG_ROWS = 200, DONE_CARDS = 40;
+
 export class Coord extends View {
   init(_p, cx) {
     this.teams = [];
@@ -99,8 +101,9 @@ export class Coord extends View {
   followTeam() {
     const id = this.teamId(); if (this.uiTeam === id) return;
     const first = this.uiTeam === undefined; this.uiTeam = id; if (first) return;
-    this.panel = null; this.confirmDel = false; this.perms = null; this.permSel = new Set(); this.links = null; this.panelErr = null; this.boardErr = null;
+    this.panel = null; this.actErr = null; this.confirmDel = false; this.perms = null; this.logMore = 0; this.doneAll = false; this.permSel = new Set(); this.links = null; this.panelErr = null; this.boardErr = null;
     this.qPick = {}; this.qFold = {}; this.qIns = {}; this.answering = null; this.answerIn?.set_value(""); this.pair = null; this.taskFor = null; this.taskOpen = null; this.cardMenu = null; this.membersMenu = false; this.resumeModal = null;
+    this.adding = this.addFail?.team === id ? this.addFail.text : false; this.addFail = null; this.mNameIn?.set_value(""); this.mRoleIn?.set_value(""); this.mTaskIn?.set_value(""); this.addModel = null; this.addEffort = null;
   }
 
   load(cx) {
@@ -280,19 +283,21 @@ export class Coord extends View {
     if (this.addEffort) args.push("--effort", this.addEffort);
     cx.spawn(async (cx) => {
       const r = await exec("node", args, { timeout: 60000 }).catch((e) => ({ code: 1, stderr: String(e) }));
+      const why = "Couldn't start it: " + String(r.stderr || r.stdout || "").trim().replace(/^team: /, "").slice(0, 200);
+      if (this.teamId() !== id) { if (r.code !== 0) this.addFail = { team: id, text: why }; return; } // another team is shown: its form is left alone, and a failure is said back there
       if (r.code === 0) {
         this.adding = false; this.mNameIn.set_value(""); this.mRoleIn.set_value(""); this.mTaskIn.set_value(""); this.addModel = null; this.addEffort = null;
         let a = null; try { a = JSON.parse(r.stdout).address; } catch {}
         this.load(cx); if (a) this.select(a, cx);
-      } else this.adding = "Couldn't start it: " + String(r.stderr || r.stdout || "").trim().replace(/^team: /, "").slice(0, 200);
+      } else this.adding = why;
       cx.notify();
     });
   }
   // The task board (Board A): five columns of cards; switched with the graph above the team's main area.
   addTask(cx) {
     const title = this.taskIn.value().trim(); if (!title) return;
-    this.taskIn.set_value("");
-    this.teamCmd(["task", "add", title, ...(this.taskFor ? ["--for", this.taskFor] : [])], cx, (r) => { this.boardErr = r.code === 0 ? null : String(r.stderr || "").replace(/^team: /, "").trim().slice(0, 200); });
+    const id = this.teamId(); if (this.taskBusy === id) return; this.taskBusy = id; // the text stays in the box until the task is there
+    this.teamCmd(["task", "add", title, ...(this.taskFor ? ["--for", this.taskFor] : [])], cx, (r) => { if (this.taskBusy === id) this.taskBusy = null; if (r.code === 0 && this.taskIn.value().trim() === title) this.taskIn.set_value(""); if (this.teamId() === id) this.boardErr = r.code === 0 ? null : String(r.stderr || "").replace(/^team: /, "").trim().slice(0, 200) || "The task was not added."; });
   }
   boardView(t, ms) {
     const COLS = [["todo", "To do", t.dim], ["doing", "Doing", t.working], ["review", "Review", PURPLE], ["blocked", "Blocked", t.blocked], ["done", "Done", t.done]];
@@ -357,7 +362,8 @@ export class Coord extends View {
       .child(h_flex().id("board-cols").flex_1().min_h(0).gap(10).py(12).px(14).items_start()
         .children(COLS.map(([k, label, c]) => { const list = tasks.filter((x) => x.status === k).sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || (Number(String(a.id).slice(1)) || 0) - (Number(String(b.id).slice(1)) || 0)); return v_flex().id("col-" + k).flex_1().min_w(0).h_full().gap(8)
           .child(h_flex().gap(7).items_center().px(2).pb(2).child(dot(c, 8)).child(div().text_size(12).font_semibold().text_color(t.foreground).child(label)).child(div().font_family(mono).text_size(11).text_color(t.dim).child(String(list.length))))
-          .child(v_flex().id("colb-" + k).flex_1().min_h(0).gap(8).overflow_y_scroll().children((k === "done" ? list.slice().reverse() : list).map(card))
+          .child(v_flex().id("colb-" + k).flex_1().min_h(0).gap(8).overflow_y_scroll().children((k === "done" ? list.slice().reverse().slice(0, this.doneAll ? undefined : DONE_CARDS) : list).map(card))
+            .when(k === "done" && !this.doneAll && list.length > DONE_CARDS, (e) => e.child(btn(t, "done-all", "Show all " + list.length, (_e, cx) => { this.doneAll = true; cx.notify(); })))
             .when(!list.length, (e) => e.child(div().py(10).text_center().text_size(11.5).text_color(t.dim).child(k === "todo" ? "Nothing waiting" : "None")))); })));
   }
   // A8: the details of one task: brief, done_when, spec, context, request, after, and the done fields (A6). Old tasks show what they have.
@@ -369,7 +375,7 @@ export class Coord extends View {
     if (x.done_when && x.done_when.length) rows.push(row("Done when", x.done_when.map((c) => "[ ] " + c).join("\n")));
     if (x.spec) rows.push(row("Spec", x.spec));
     if (x.request) rows.push(row("Ask", x.request));
-    if (x.after) rows.push(row("After", x.after + ((this.board?.tasks || []).some((y) => y.id === x.after && y.status === "done") ? " (done)" : " (not done yet)")));
+    if (x.after) rows.push(row("After", x.after + ((this.board?.tasks || []).some((y) => y.id === x.after && y.status !== "done") ? " (not done yet)" : " (done)")));
     if (x.context && x.context.length) rows.push(row("Context", x.context.map((c) => c.path + (c.lines ? ":" + c.lines : "")).join("\n")));
     if (x.notes) rows.push(row("Notes", x.notes));
     if (d.summary || x.result) rows.push(row("Result", d.summary || x.result));
@@ -386,7 +392,7 @@ export class Coord extends View {
     const id = this.teamId(); if (!id) return;
     cx.spawn(async (cx) => {
       const r = await exec("node", [BIN() + "/team.mjs", ...args, "--team", id], { timeout: 120000 }).catch((e) => ({ code: 1, stderr: String(e) }));
-      if (after) after(r, cx);
+      if (after) after(r, cx, id);
       this.load(cx); cx.notify();
     });
   }
@@ -409,7 +415,7 @@ export class Coord extends View {
     return div().id("cm-" + m.address).absolute().left(0).top(top).w(150).p(4).rounded(8).border(1).border_color(t.border).bg(t.popover ?? t.surface).shadow_lg()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .child(div().id("cm-go-" + m.address).px(8).h(26).flex().items_center().rounded(6).cursor_pointer().hover((h) => h.bg(t.hover)).text_size(12).text_color(t.foreground).child(label)
-        .on_click((_e, cx) => { cx.stop_propagation(); this.cardMenu = null; this.teamCmd(["convert", m.name, toMember ? "--member" : "--helper"], cx, (r) => { this.boardErr = r.code === 0 ? null : String(r.stderr || "").replace(/^team: /, "").trim().slice(0, 200); }); }));
+        .on_click((_e, cx) => { cx.stop_propagation(); this.cardMenu = null; this.teamCmd(["convert", m.name, toMember ? "--member" : "--helper"], cx, (r, _cx, id) => { if (this.teamId() === id) this.boardErr = r.code === 0 ? null : String(r.stderr || "").replace(/^team: /, "").trim().slice(0, 200); }); }));
   }
   // Billing project: the label ActivityWatch bills this team's focused time to; empty clears it (time then goes to the team's own name).
   saveBilling(cx) {
@@ -419,9 +425,12 @@ export class Coord extends View {
     this.teamCmd(name ? ["aw", "project", "set", "team", id, name] : ["aw", "project", "clear", "team", id], cx);
   }
   answerQ(qid, text, cx) {
-    if (!text) return;
-    if (this.answering === qid) { this.answering = null; this.answerIn.set_value(""); }
-    this.teamCmd(["answer", qid, text], cx, (r) => { this.panelErr = r.code === 0 ? null : String(r.stderr || "").replace(/^team: /, "").trim(); });
+    if (!text || this.answerBusy === qid) return;
+    this.answerBusy = qid; const team = this.teamId();
+    this.teamCmd(["answer", qid, text], cx, (r) => { this.answerBusy = null; if (this.teamId() !== team) return;
+      // What was typed or picked goes only once it is taken.
+      if (r.code === 0) { delete this.qPick[qid]; if (this.answering === qid) { this.answering = null; this.answerIn.set_value(""); } }
+      this.panelErr = r.code === 0 ? null : String(r.stderr || "").replace(/^team: /, "").trim(); });
   }
   loadPerms(cx) {
     const id = this.teamId(); this.perms = { loading: true }; cx.notify();
@@ -506,7 +515,7 @@ export class Coord extends View {
         .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(o + (notes[i] ? " · " + notes[i] : ""))); })));
     if (details) box.child(details);
     box.child(h_flex().gap(8).items_center()
-      .child(btn(t, "qm-send-" + q.id, pick.size ? "Send " + pick.size + " picked" : "Send: none", (_e, cx) => { const txt = pick.size ? [...pick].sort((a, b) => a - b).join(",") : "none"; this.qPick[q.id] = new Set(); this.answerQ(q.id, txt, cx); }, "primary")));
+      .child(btn(t, "qm-send-" + q.id, pick.size ? "Send " + pick.size + " picked" : "Send: none", (_e, cx) => { const txt = pick.size ? [...pick].sort((a, b) => a - b).join(",") : "none"; this.answerQ(q.id, txt, cx); }, "primary")));
     if (q.default || q.deadline) box.child(this.qSilence(t, q, q.default === "none" ? "none" : "the recommended " + recPicks.length));
     return box.child(this.qFoot(t, q));
   }
@@ -524,12 +533,15 @@ export class Coord extends View {
         // T221: Permissions moved here from the header; the panel it opens is unchanged.
         .child(btn(t, "pm", "Permissions", (_e, cx) => { this.panel = "perms"; this.loadPerms(cx); }))
         .child(btn(t, "ng", "New goal", (_e, cx) => { this.panel = null; if (lead) this.select(lead.address, cx, true); }))
-        .child(btn(t, "ps", "Pause team", (_e, cx) => { this.panel = null; if (lead) send(lead.address, "Pause the team: ask every worker to stop after its current step and wait."); cx.notify(); }))
-        .child(div().id("stop-h").tooltip("Ends every session. Resume team brings them back where they left off.").child(btn(t, "sp", "Stop team", (_e, cx) => { this.panel = null; for (const m of ms) hc(["kill", m.address]); cx.notify(); }, "amber")))
+        .child(btn(t, "ps", "Pause team", (_e, cx) => { this.panel = null; if (!lead) { this.panel = "more"; this.actErr = "No lead is running, so nobody was asked to pause."; cx.notify(); return; } this.actErr = null; cx.notify(); const id = this.teamId();
+          cx.spawn(async (cx) => { const r = await send(lead.address, "Pause the team: ask every worker to stop after its current step and wait."); if (!r.ok && this.teamId() === id) { this.panel = "more"; this.actErr = "The lead was not asked to pause: " + r.why; } cx.notify(); }); }))
+        .child(div().id("stop-h").tooltip("Ends every session. Resume team brings them back where they left off.").child(btn(t, "sp", "Stop team", (_e, cx) => { this.panel = null; this.actErr = null; cx.notify(); const id = this.teamId();
+          cx.spawn(async (cx) => { const on = []; for (const m of ms) { const r = await hc(["kill", m.address]).catch(() => null); if (r?.code !== 0 && terminals().some((x) => x.address === m.address && x.state === "live")) on.push(m.name); } if (on.length && this.teamId() === id) { this.panel = "more"; this.actErr = "Still running: " + on.join(", ") + ". Try again, or end them in the terminal."; } this.load(cx); cx.notify(); }); }, "amber")))
         // Deleting asks once more in place: it stops every session and moves the team's files to chatdeck-data/trash/teams.
         .child(this.confirmDel
           ? h_flex().gap(6).items_center().child(div().text_size(12).text_color(t.blocked).child("Delete this team" + (ms.length ? " and stop its " + ms.length + " sessions" : "") + "?"))
-            .child(btn(t, "dt-yes", "Delete", (_e, cx) => { const id = this.teamId(); this.confirmDel = false; this.panel = null; cx.spawn(async (cx) => { await exec("node", [BIN() + "/team.mjs", "delete", "--team", id, "--force"], { timeout: 60000 }).catch(() => {}); setS("team", null); this.load(cx); cx.notify(); }); }, "amber"))
+            .child(btn(t, "dt-yes", "Delete", (_e, cx) => { const id = this.teamId(); this.confirmDel = false; this.panel = null; cx.spawn(async (cx) => { const r = await exec("node", [BIN() + "/team.mjs", "delete", "--team", id, "--force"], { timeout: 60000 }).catch((e) => ({ code: 1, stderr: String(e) })); this.actErr = null;
+              if (r.code === 0) { if (S("team", null) === id) setS("team", null); } else if (this.teamId() === id) { this.panel = "more"; this.actErr = "The team was not deleted: " + String(r.stderr || r.stdout || "").replace(/^team: /, "").trim().slice(0, 200); } this.load(cx); cx.notify(); }); }, "amber"))
             .child(btn(t, "dt-no", "Cancel", (_e, cx) => { this.confirmDel = false; cx.notify(); }))
           : btn(t, "dt", "Delete team…", (_e, cx) => { this.confirmDel = true; cx.notify(); }))
         // ActivityWatch: the project this team's focused time is billed to (a free label; empty: the team's own name).
@@ -542,6 +554,7 @@ export class Coord extends View {
         // Resuming by itself spends tokens, so it is off until switched on here: after a restart or a usage-limit reset the watchdog resumes members with a Doing task and a checkpoint, one at a time, up to a daily cap (team autoresume cap <n>).
         .child(div().id("ar-h").tooltip("Off by default: resuming spends tokens. On: after a restart or a usage-limit reset the watchdog resumes members that have a Doing task and a checkpoint, one at a time, up to a daily cap.")
           .child(btn(t, "ar", "Auto-resume: " + (this.autoResume ? "on" : "off") + " · " + (this.autoResume ? "Turn off" : "Turn on"), (_e, cx) => { this.autoResume = !this.autoResume; this.teamCmd(["autoresume", this.autoResume ? "on" : "off"], cx); })))
+        .when(Boolean(this.actErr), (e) => e.child(div().text_size(12).text_color(t.blocked).child(this.actErr)))
         .child(div().flex_1()).child(iconBtn(t, "more-x", ICON("close"), "Close", (_e, cx) => { this.panel = null; cx.notify(); }, 24));
     }
     // Idle members closing by themselves: one Keep per member, opened from the one header item when several are closing.
@@ -935,6 +948,8 @@ export class Coord extends View {
     if (this.pair) L = L.filter((e) => this.pair.includes(e.from) && this.pair.includes(e.to));
     else if (selName) L = L.filter((e) => e.from === selName || e.to === selName);
     if (this.filter === "you") L = L.filter((e) => e.to === "you" || ms.some((m) => m.status === "blocked" && m.name === e.from));
+    // Only the newest are drawn: a long log is thousands of rows, laid out again at every change.
+    const total = L.length; L = L.slice(0, LOG_ROWS + (this.logMore || 0));
     const who = (n) => (n === "you" ? t.foreground : n === "lead" ? PURPLE : "#93c5fd");
     const RL = { direct: "sent direct", lead: "sent through lead", unsure: "was unsure, so sent through lead", model: "picked the model and effort", reuse: "gave it to an idle worker" };
     const title = this.pair ? this.pair.join(" ↔ ") : selName ? "Messages with " + selName : "Coordination log";
@@ -954,6 +969,7 @@ export class Coord extends View {
             .child(div().text_color(who(e.to)).child(e.to)).child(div().flex_1()).child(div().font_family(mono).text_color(t.dim).child(hhmm(e.t))))
           .when(Boolean(e.text), (x) => x.child(div().text_size(12.5).line_height(1.45).text_color(t.muted).child(e.kind === "start" ? e.text + " (" + e.model + ", " + e.effort + ")" : e.text)))
           .when(Boolean(e.route && e.route.choice !== "direct" && RL[e.route.choice]), (x) => x.child(div().text_size(11).text_color(t.dim).child("Jev " + RL[e.route.choice] + (e.route.p != null ? " (" + e.route.p + ")" : "") + (e.route.why && e.route.choice !== "unsure" ? ": " + e.route.why : ""))))))
+        .when(total > L.length, (e) => e.child(btn(t, "log-more", "Show earlier (" + (total - L.length) + ")", (_e, cx) => { this.logMore = (this.logMore || 0) + LOG_ROWS; cx.notify(); })))
         .when(!L.length, (e) => e.child(div().p(12).text_size(12.5).text_color(t.dim).child(this.filter === "you" ? "Nothing here needs you right now." : "No messages yet."))));
   }
 

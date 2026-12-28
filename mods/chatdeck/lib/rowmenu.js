@@ -125,9 +125,12 @@ export class RowMenu extends View {
     if (this.ask === "team") {
       const n = p.live || 0;
       return box.child(div().px(8).pt(6).pb(4).text_size(12.5).line_height(1.4).text_color(t.foreground).child("Delete the team \"" + this.currentName() + "\"?" + (n ? " Its " + (n === 1 ? "running session stops" : n + " running sessions stop") + "." : "") + " Its log, board and questions move to chatdeck-data\\trash."))
+        .when(Boolean(this.delErr), (e) => e.child(div().px(8).pb(4).text_size(12).text_color(t.blocked).child(this.delErr)))
         .child(h_flex().px(6).pb(6).pt(2).gap(6).justify_end()
           .child(btn(t, "tm-no", "Cancel", () => this.close()))
-          .child(btn(t, "tm-yes", "Delete", (_e, cx) => { this.busy = "Deleting…"; cx.notify(); cx.spawn(async () => { await exec("node", [BIN() + "/team.mjs", "delete", "--team", p.team, "--force"], { timeout: 60000 }).catch(() => {}); if (S("team", null) === p.team) setS("team", null); this.close(); }); }, "amber")));
+          .child(btn(t, "tm-yes", "Delete", (_e, cx) => { this.busy = "Deleting…"; cx.notify(); cx.spawn(async (cx) => { const r = await exec("node", [BIN() + "/team.mjs", "delete", "--team", p.team, "--force"], { timeout: 60000 }).catch((e) => ({ code: 1, stderr: String(e) }));
+            if (r.code !== 0) { this.busy = null; this.delErr = "Not deleted: " + String(r.stderr || r.stdout || "").replace(/^team: /, "").trim().slice(0, 200); cx.notify(); return; }
+            if (S("team", null) === p.team) setS("team", null); this.close(); }); }, "amber")));
     }
     return box
       .child(this.item(t, "tm-open", "coord", "Open", () => { openCoord(p.team); this.close(); }))

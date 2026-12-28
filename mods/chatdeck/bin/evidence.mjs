@@ -59,9 +59,15 @@ export function treeFingerprint(cwd) {
     else files.set(p, 'other ' + (st.isDirectory() ? headOf(join(top, p)) : st.size + ':' + st.mtimeMs))
   }
   if (plain.length) {
-    const h = git(top, ['hash-object', '--stdin-paths'], { input: plain.map((x) => x[0]).join('\n') + '\n' }), shas = h.out.split('\n')
-    if (h.code !== 0 || shas.length !== plain.length) return oldFingerprint(cwd)
-    plain.forEach(([p, mode], i) => files.set(p, mode + ' ' + shas[i]))
+    // With core.autocrlf git leaves a file whose line ends are in the repository as CRLF alone; hash-object alone doesn't know that, and the same file had another print once it was committed.
+    const auto = /^(true|input)$/i.test(git(top, ['config', 'core.autocrlf']).out), asIs = new Set()
+    if (auto && changed.length) for (const l of z(git(top, ['ls-files', '--eol', '-z']))) { const [info, p] = l.split('\t'); if (/^i\/(crlf|mixed)\s/.test(info) && /attr\/\s*$/.test(info)) asIs.add(p) }
+    for (const [list, conf] of [[plain.filter((x) => !asIs.has(x[0])), []], [plain.filter((x) => asIs.has(x[0])), ['-c', 'core.autocrlf=false']]]) {
+      if (!list.length) continue
+      const h = git(top, [...conf, 'hash-object', '--stdin-paths'], { input: list.map((x) => x[0]).join('\n') + '\n' }), shas = h.out.split('\n')
+      if (h.code !== 0 || shas.length !== list.length) return oldFingerprint(cwd)
+      list.forEach(([p, mode], i) => files.set(p, mode + ' ' + shas[i]))
+    }
   }
   const h = createHash('sha1'); for (const p of [...files.keys()].sort()) h.update(p + '\0' + files.get(p) + '\0')
   return h.digest('hex').slice(0, 16)
@@ -140,8 +146,8 @@ export function diffOf(cwd, base) {
   const files = new Map()
   const num = (s) => (s === '-' ? 0 : Number(s) || 0)
   const add = (p, a, d, extra = {}) => { const o = files.get(p) || { path: p, add: 0, del: 0 }; o.add += a; o.del += d; Object.assign(o, extra); files.set(p, o) }
-  for (const l of git(cwd, ['diff', '--numstat', '--no-renames', base || 'HEAD']).out.split('\n').filter(Boolean)) { const [a, d, ...p] = l.split('\t'); add(p.join('\t'), num(a), num(d)) }
-  for (const f of git(cwd, ['ls-files', '--others', '--exclude-standard']).out.split('\n').filter(Boolean)) add(f, countLines(join(cwd, f)), 0, { untracked: true })
+  for (const l of git(cwd, ['-c', 'core.quotePath=false', 'diff', '--numstat', '--no-renames', base || 'HEAD']).out.split('\n').filter(Boolean)) { const [a, d, ...p] = l.split('\t'); add(p.join('\t'), num(a), num(d)) }
+  for (const f of git(cwd, ['-c', 'core.quotePath=false', 'ls-files', '--others', '--exclude-standard']).out.split('\n').filter(Boolean)) add(f, countLines(join(cwd, f)), 0, { untracked: true })
   const list = [...files.values()].sort((x, y) => x.path.localeCompare(y.path))
   return { files: list, add: list.reduce((a, f) => a + f.add, 0), del: list.reduce((a, f) => a + f.del, 0) }
 }

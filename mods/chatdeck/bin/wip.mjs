@@ -22,7 +22,7 @@ const topOf = (cwd) => git(cwd, ['rev-parse', '--show-toplevel']).out || cwd
 const nul = (s) => s.split('\0').filter(Boolean)
 const slug = (s) => String(s || '_').replace(/[^A-Za-z0-9._-]/g, '-')
 export const refBase = (team, task) => 'refs/chatdeck/wip/' + slug(team) + '/' + slug(task) + '/'
-export const isDirty = (cwd) => git(cwd, ['status', '--porcelain']).out.length > 0
+export const isDirty = (cwd) => git(cwd, ['status', '--porcelain', '--untracked-files=normal']).out.length > 0 // whatever status.showUntrackedFiles says
 
 /** Snapshot the working tree of `cwd`. Returns { skipped: why } when there is nothing to save, else { n, ref, sha, files }. leftOut: new files it doesn't hold; took: new files it does. */
 export function snapshot(cwd, { team, task, why = 'snapshot', member = '' }) {
@@ -85,7 +85,7 @@ export function restore(cwd, { team, task, n, force = false, member = '' }) {
     before = snapshot(cwd, { team, task, why: 'before restoring #' + snap.n, member })
     if (before.skipped && !/^same as snapshot|^nothing but the index/.test(before.skipped)) return { ok: false, error: 'could not save the current changes first (' + before.skipped + '), so nothing was touched' }
   }
-  const diff = git(cwd, ['-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', 'diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', snap.parent, snap.sha], { raw: true })
+  const diff = git(cwd, ['-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', 'diff', '--binary', '-U3', '--no-color', '--no-ext-diff', '--no-textconv', snap.parent, snap.sha], { raw: true })
   if (diff.code !== 0) return { ok: false, error: 'could not read snapshot #' + snap.n + ': ' + diff.err.split('\n')[0] }
   if (!diff.out.length) return { ok: true, n: snap.n, note: 'snapshot #' + snap.n + ' holds no changes', ...(before && before.n ? { snapshotBefore: before.n } : {}) }
   if (before && before.n) { // its content is saved in the snapshot above: only what that holds is removed, never a file it left out

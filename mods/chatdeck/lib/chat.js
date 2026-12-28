@@ -3,7 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, TextareaState, Textarea, ScrollHandle, TextView } from "gpui-base";
 import { theme, props, agents, spaces, terminals, hc, run, checking, pickFiles, window, notify, settings, closeOverlay, watchFolder } from "herdr";
-import { loadCmds, cmdMenu, cmdRows, cmdModalView } from "./cmds.js";
+import { loadCmds, cmdMenu, cmdRows, cmdModalView, lateNotice } from "./cmds.js";
 import { artifactsFold, readArtifacts, readTeamArtifacts } from "./artifacts.js";
 import { filterCmds, merge as mergeCmds } from "../bin/commands.mjs";
 import { useCx, sendMessage, sendingOf, clearSending, inTranscript, lastSentOf, overlaps, isPast, pastOf, resumePast, parseSuggestion, parseActivity, parseRelay } from "./common.js";
@@ -57,6 +57,9 @@ const ICON_OF = { read: "◇", edit: "✎", run: "▶", agent: "◆", plan: "☰
 // What a message is recognised by in Claude Code's rewind list, which shows the start of its first line.
 const rewindKey = (text) => (text || "").trim().split("\n")[0].trim().slice(0, 28).toLowerCase();
 
+// A text put back into the reply box goes before what is typed there.
+const joinDraft = (text, had) => (had && had.trim() ? text + "\n" + had : text);
+
 export class Chat extends View {
   // Mounted by a layout (props from Herdr) or inside Coordination (props from cx.new).
   init(p0, cx) {
@@ -86,7 +89,7 @@ export class Chat extends View {
     this.input = TextareaState.new({ placeholder: "Reply…", rows: 1 });
     this.input.set_auto_grow(1, 8);
     this.input.set_soft_wrap(true);
-    this.input.on("change", (_e, cx) => { this.saveDraft(); cx.notify(); });
+    this.input.on("change", (_e, cx) => { this.changed(); cx.notify(); });
     this.input.on("submit", (e, cx) => {
       if (e?.shift) return;
       // A multi-line box puts the newline in before telling us: take it back out.
@@ -108,6 +111,7 @@ export class Chat extends View {
   // back resumes it. While following, anything that moves the end away (new entries, a resize, a zoom,
   // Markdown laid out late) is answered by going back to the end.
   measure(cx) {
+    if (this.addrNow() === this.addr) this.boxWas = this.input.value();
     // Hidden behind Coordination the list has no size to measure; coming back shows the end again.
     if (!this.p.addr && !this.float) {
       const hidden = isCoord();
@@ -149,6 +153,23 @@ export class Chat extends View {
     return w === "error" ? "blocked" : ["working", "blocked", "done", "idle"].includes(w) ? w : null;
   }
 
+  // What is typed after another chat was picked, before this view follows (up to 1.5 s): only the new part is for that chat, after the draft it has.
+  // The text that stood here stays the draft of the chat it was typed for. Enter's own new line is no text.
+  changed() {
+    if (this.setting) return;
+    const now = this.addrNow(), v = this.input.value();
+    if (now === this.addr) { this.typedFor = now; this.boxWas = v; this.saveDraft(); return; }
+    if (this.typedFor === now) return;
+    const was = this.boxWas ?? "", set = (x) => { this.setting = true; try { this.input.set_value(x); } finally { this.setting = false; } };
+    let a = 0; while (a < was.length && was[a] === v[a]) a++;
+    let z = 0; while (z < was.length - a && z < v.length - a && was[was.length - 1 - z] === v[v.length - 1 - z]) z++;
+    const added = v.slice(a, v.length - z);
+    set(was); this.saveDraft();
+    if (!added.trim()) return;
+    let had = ""; try { had = localStorage.getItem("draft:" + now) ?? ""; } catch {}
+    set(had + added); this.typedFor = now;
+  }
+
   saveDraft() {
     if (!this.addr) return;
     const v = this.input.value();
@@ -167,11 +188,14 @@ export class Chat extends View {
       if (changed) { this.addr = addr; this.data = null; this.dialog = null; this.lastLoad = 0; }
       this.noteSize();
     } else if (changed) {
-      if (this.addr) this.saveDraft();
-      this.addr = addr; this.data = null; this.verdicts = []; this.dialog = null; this.rewindFor = null; this.notice = null; this.chips = []; this.stick = true; this.toBottom = 3; this.showJump = false; this.lastScroll = null;
+      // Typed after the other chat was picked, a moment before this look: it is meant for that one.
+      const typed = this.typedFor === addr ? this.input.value() : null; this.typedFor = null;
+      if (this.addr && typed === null) this.saveDraft();
+      if (this.cmdModal?.at) this.cmdModal = null;
+      this.addr = addr; this.data = null; this.verdicts = []; this.dialog = null; this.rewindFor = null; this.notice = lateNotice(addr); this.chips = []; this.stick = true; this.toBottom = 3; this.showJump = false; this.lastScroll = null;
       this.openTurns = new Set(); this.openTools = new Set(); this.suggest = null; this.sugAt = 0; this.shown = TURNS_SHOWN;
       let d = ""; try { d = localStorage.getItem("draft:" + addr) ?? ""; } catch {}
-      this.input.set_value(d);
+      this.input.set_value(typed ?? d); this.boxWas = typed ?? d;
       this.lastLoad = 0;
     }
     // While you're away (window not active) note when it started; coming back after 10+ minutes shows the digest.
@@ -309,8 +333,22 @@ export class Chat extends View {
     this.load(cx, this.addr);
   }
 
+  // The prompt's own buttons: the card goes once the answer is given, and shows what is asked now when that changed.
+  pickOption(o, shown, cx) {
+    const addr = this.addr;
+    cx.spawn(async (cx) => {
+      const ok = await answerDialog(addr, o, shown);
+      if (this.addr !== addr || ok === null) return;
+      if (this.dialog === shown) this.dialog = null;
+      this.dlgAt = 0; if (!ok) this.notice = { kind: "fail", text: "Not answered: the agent asks something else now. Look again." };
+      cx.notify();
+    });
+  }
+
   submit(cx) {
     useCx(cx);
+    // Another chat was picked since the last look: what is in the box goes to the one it was typed for, or stays there as its draft.
+    if (this.addrNow() !== this.addr) { const mine = this.typedFor === this.addrNow(); this.tick(cx, false); if (!mine) { cx.notify(); return; } }
     const text = this.input.value().trim();
     const files = this.chips.map((c) => (/\s/.test(c) ? '"' + c + '"' : c));
     if (!text && !files.length) return;
@@ -336,7 +374,7 @@ export class Chat extends View {
     if (i < 0) return;
     if (op === "remove") q.splice(i, 1);
     if (op === "up" && i > 0) [q[i - 1], q[i]] = [q[i], q[i - 1]];
-    if (op === "edit") { this.input.set_value(q[i].text); q.splice(i, 1); this.input.focus(); }
+    if (op === "edit") { this.input.set_value(joinDraft(q[i].text, this.input.value())); q.splice(i, 1); this.input.focus(); }
     if (op === "now") {
       const [item] = q.splice(i, 1);
       const st = this.status();
@@ -359,7 +397,8 @@ export class Chat extends View {
     let skip = want ? items.slice(at + 1).filter((x) => x.k === "user" && rewindKey(x.text) === want).length : 0;
     const pick = { both: (l) => /code/i.test(l) && /conversation/i.test(l), chat: (l) => /conversation/i.test(l) && !/code/i.test(l), code: (l) => /code/i.test(l) && !/conversation/i.test(l) }[mode];
     cx.spawn(async (cx) => {
-      const fail = (why) => { this.notice = { kind: "fail", text: why + " Finish it in the terminal (shown on the right)." }; setView(addr, "split"); cx.notify(); };
+      const here = () => this.addr === addr; // another chat may be shown by the time it ends
+      const fail = (why) => { if (here()) this.notice = { kind: "fail", text: why + " Finish it in the terminal (shown on the right)." }; setView(addr, "split"); cx.notify(); };
       try {
         if (this.status() === "working") { await interrupt(addr); await cx.sleep(800); }
         const was = await screen(addr);
@@ -386,8 +425,8 @@ export class Chat extends View {
         await keysTo(addr, opt.key);
         await cx.sleep(300);
         if (parseDialog(await screen(addr))?.options.find((o) => o.key === opt.key)) await keysTo(addr, "enter");
-        this.notice = { kind: "ok", text: "Rewound to before “" + want + "” (" + ({ both: "chat and code", chat: "chat only", code: "code only" }[mode]) + ")." };
-        if (then) then();
+        if (here()) this.notice = { kind: "ok", text: "Rewound to before “" + want + "” (" + ({ both: "chat and code", chat: "chat only", code: "code only" }[mode]) + ")." };
+        if (then) then(here());
         this.lastLoad = 0;
       } catch (e) { fail("The rewind didn't finish."); }
       cx.notify();
@@ -555,7 +594,7 @@ export class Chat extends View {
       .child(h_flex().flex_wrap().justify_end().gap(6).items_center().min_h(28)
         .when(showActs, (e) => e.child(h_flex().p(2).gap(0).rounded(8).border(1).border_color(t.border).bg(t.surface)
           .child(act("rw-", "rewind", "Rewind", (_e, cx) => { this.rewindFor = { id: it.id, item: it }; cx.notify(); }))
-          .child(act("ed-", "edit", "Edit", (_e, cx) => this.rewind(it, "chat", () => { this.input.set_value(it.text); this.input.focus(); }, cx)))
+          .child(act("ed-", "edit", "Edit", (_e, cx) => { const to = this.addr; this.rewind(it, "chat", (here) => { if (here) { this.input.set_value(joinDraft(it.text, this.input.value())); this.input.focus(); } else try { localStorage.setItem("draft:" + to, joinDraft(it.text, localStorage.getItem("draft:" + to))); } catch {} }, cx); }))
           .child(act("fk-", "fork", "Fork", () => this.fork(it), "Fork: a new tab that continues this whole conversation from its latest point"))
           .child(act("cp-", "copy", "Copy", (_e, cx) => { cx.write_to_clipboard(it.text); }))))
         // Frugal's verdict for this message: effort, score and confidence, kept per message.
@@ -602,7 +641,7 @@ export class Chat extends View {
           btn(t, "dlg-term", "Open terminal", () => setView(this.addr, "terminal"), "amber"),
           btn(t, "dlg-enter", "Enter", () => keysTo(this.addr, "enter")),
           btn(t, "dlg-esc", "Esc", () => keysTo(this.addr, "esc"))])
-        : v_flex().w_full().min_w_0().gap(6).children(d.options.map((o, i) => this.dialogOpt(t, "dlg-" + (o.key ?? "s" + o.steps), o.label, (_e, cx) => { answerDialog(this.addr, o); this.dialog = null; cx.notify(); }, i === 0))));
+        : v_flex().w_full().min_w_0().gap(6).children(d.options.map((o, i) => this.dialogOpt(t, "dlg-" + (o.key ?? "s" + o.steps), o.label, (_e, cx) => this.pickOption(o, d, cx), i === 0))));
   }
 
   digestCard(t) {
@@ -640,7 +679,7 @@ export class Chat extends View {
           .when(needs.length > 0, (x) => x.child(btn(t, "dg-next", "Answer it", (_e, cx) => { if (fl) { setS("digest", { ...dg, mode: "big" }); return; } this.stick = true; this.toBottom = 3; cx.notify(); })))))
       .when(big, (e) => e
         .when(needs.length > 0, (x) => x.child(div().text_size(11).text_color(t.blocked).child("NEEDS YOU")).children(needs.map((n) => div().text_size(13).text_color(t.foreground).child(n.text)))
-          .when(Boolean(this.dialog), (y) => y.child(v_flex().w_full().min_w_0().gap(6).children(this.dialog.options.slice(0, 3).map((o, i) => this.dialogOpt(t, "dgo-" + (o.key ?? "s" + o.steps), o.label, () => answerDialog(this.addr, o), i === 0))))))
+          .when(Boolean(this.dialog), (y) => y.child(v_flex().w_full().min_w_0().gap(6).children(this.dialog.options.slice(0, 3).map((o, i) => this.dialogOpt(t, "dgo-" + (o.key ?? "s" + o.steps), o.label, (_e, cx) => this.pickOption(o, this.dialog, cx), i === 0))))))
         .when(done.length > 0, (x) => x.child(div().text_size(11).text_color(t.done).child("FINISHED")).children(done.map((s) => div().text_size(13).text_color(t.foreground).child(s))))
         .when(prog.length > 0, (x) => x.child(div().text_size(11).text_color(t.working).child("IN PROGRESS")).children(prog.map((s) => div().text_size(13).text_color(t.foreground).child(s))))
         .child(div().text_size(11).text_color(t.dim).child("LAST REPLY")).child(div().text_size(12.5).line_height(1.45).text_color(t.muted).child(last)));
@@ -786,7 +825,10 @@ export class Chat extends View {
     if (q.length) {
       const failedN = q.filter((x) => x.failed).length;
       body.push(h_flex().self_end().gap(10).items_center().text_size(12).text_color(t.dim).child(q.length + " queued · " + (failedN ? "one didn't send" : "sends when this turn ends"))
-        .child(btn(t, "q-all", "Send all now", (_e, cx) => { const all = q.map((x) => x.text).join("\n\n"); patchS("queue", addr, undefined); sendMessage(addr, all, { force: true, queued: true, interrupt: this.status() === "working" }); })));
+        .child(btn(t, "q-all", "Send all now", (_e, cx) => { // One that is typed in the terminal already only needs Enter: it goes by itself, the others right after it, as one message.
+          const typed = q.find((x) => x.typed), rest = q.filter((x) => x !== typed), all = rest.map((x) => x.text).join("\n\n"), interrupt = this.status() === "working";
+          patchS("queue", addr, typed && rest.length ? [{ id: rest[0].id, text: all }] : undefined);
+          if (typed) sendMessage(addr, typed.text, { id: typed.id, force: true, queued: true, interrupt, typed: true }); else sendMessage(addr, all, { force: true, queued: true, interrupt }); })));
       q.forEach((m, i) => body.push(v_flex().self_end().max_w("72%").items_end().gap(4)
         .child(div().rounded_tl(14).rounded_tr(14).rounded_bl(14).rounded_br(4).border(1).border_dashed().border_color(m.failed ? t.blocked : t.dim).py(10).px(14).text_size(14).text_color(t.muted).child(m.text))
         .child(h_flex().gap(4).items_center().child(div().text_size(11).text_color(m.failed ? t.blocked : t.dim).child(m.failed ? "Couldn't send: " + m.failed : "Queued " + (i + 1) + " of " + q.length))

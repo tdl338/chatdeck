@@ -19,8 +19,13 @@ export class Search extends View {
     this.busy = false;
     this.searched = null;
     this.input = InputState.new({ placeholder: "Search every conversation…" });
-    this.input.on("change", (_e, cx) => { this.q = this.input.value(); this.schedule(cx); });
-    this.input.on("submit", (_e, cx) => { const h = this.hits[this.sel] ?? this.hits[0]; if (h) this.go(h); });
+    this.input.on("change", (_e, cx) => { this.q = this.input.value(); this.goFirst = false; this.schedule(cx); });
+    this.input.on("submit", (_e, cx) => {
+      // The list still belongs to an earlier text: search first, then open the best result of this one.
+      if (this.q.trim() !== (this.shownQ ?? "")) { this.goFirst = true; this.seq = (this.seq || 0) + 1; this.run(cx); return; }
+      if (this.busy) { this.goFirst = true; return; }
+      const h = this.hits[this.sel] ?? this.hits[0]; if (h) this.go(h);
+    });
     if (checking()) return;
     this.input.focus();
     cx.timer.after(150, () => this.input.focus());
@@ -31,7 +36,7 @@ export class Search extends View {
   }
   run(cx) {
     const q = this.q.trim();
-    if (q.length < 2) { this.hits = []; this.sel = 0; cx.notify(); return; }
+    if (q.length < 2) { this.runSeq = (this.runSeq || 0) + 1; this.busy = false; this.goFirst = false; this.shownQ = q; this.hits = []; this.sel = 0; cx.notify(); return; }
     this.busy = true; cx.notify();
     const mine = (this.runSeq = (this.runSeq || 0) + 1);
     const sp = spaces().find((s) => s.id === this.space);
@@ -43,6 +48,7 @@ export class Search extends View {
       try { const r = JSON.parse((await exec("node", args, { timeout: 60000 })).stdout); hits = r.hits ?? []; searched = r.searched; } catch {}
       if (mine !== this.runSeq) return; // a newer search is on its way
       this.hits = hits; this.shownQ = q; this.sel = 0; this.searched = searched; this.busy = false; cx.notify();
+      if (this.goFirst) { this.goFirst = false; if (hits[0]) this.go(hits[0]); }
     });
   }
   async go(h) {

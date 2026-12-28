@@ -27,7 +27,7 @@ export function inRef(repo, task, ref) {
   if (!cs.length) return false
   return cs.every((c) => git(repo, ['merge-base', '--is-ancestor', c, ref]).code === 0)
 }
-const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d4e8e6dc5c2f0f'
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 /**
  * Does the task's net change still stand in `ref`? Its commits being ancestors is not enough: a later commit may have taken the change out again
  * (T60 and T61 were reverted by T63 and were still marked installed). The rule: take what the task added (the diff of the commit it was reported done with), keep the added lines that mean something (trimmed, 8+ characters), and count how many are still in the same file at `ref`.

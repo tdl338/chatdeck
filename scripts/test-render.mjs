@@ -110,7 +110,7 @@ await t('Questions panel: a multi-select question toggles its options and sends 
   let tree = v.render(cx); assert.ok(ui.find(tree, 'qm-Q7-0') && ui.find(tree, 'qm-Q7-2'), 'a toggle per option'); assert.equal(ui.find(tree, 'qo-Q7-0'), null, 'no one-tap buttons for it'); assert.ok(ui.find(tree, 'qo-Q8-0'), 'a plain question keeps its buttons')
   assert.ok(ui.texts(tree).out.includes('Send: none'))
   v.qPick.Q7 = new Set([3, 1]); tree = v.render(cx); assert.ok(ui.texts(tree).out.includes('Send 2 picked'))
-  ui.calls(ui.find(tree, 'qm-send-Q7'), 'on_click')[0][0](null, { notify() {}, stop_propagation() {} }); assert.deepEqual(sent, [['Q7', '1,3']]); assert.equal(v.qPick.Q7.size, 0)
+  ui.calls(ui.find(tree, 'qm-send-Q7'), 'on_click')[0][0](null, { notify() {}, stop_propagation() {} }); assert.deepEqual(sent, [['Q7', '1,3']]); assert.equal(v.qPick.Q7.size, 2, 'kept until the answer is taken (test-uifixes)')
 })
 await t('Questions panel: a Decision card shows the headline, why, each option with what happens, and answers in one tap (T218)', async () => {
   liveNames = ['lead']; const v = await coordView('qs'); v.panel = 'questions'

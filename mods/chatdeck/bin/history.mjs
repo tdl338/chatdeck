@@ -77,7 +77,10 @@ for (const path of files.keys()) {
   let info = cache[key]
   const old = info && !info.first && info.early === undefined // from before chats that start with an image were read further
   if (!info || old || info.size !== st.size || info.mtime !== st.mtimeMs) {
+    // Only the ends of a log are read: a title found before may be in the middle by now.
+    const had = info && info.title
     try { info = { ...scan(path, st, info), size: st.size, mtime: st.mtimeMs } } catch { continue }
+    if (!info.title && had) info.title = had
   }
   nextCache[key] = info
   if (!info.first) continue // nothing was ever asked: not worth listing

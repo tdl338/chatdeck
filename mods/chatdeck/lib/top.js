@@ -3,7 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, run, window, openOverlay, closeOverlay, nextCommand, checking, setWindowTitle, spaces, settings, layout } from "herdr";
-import { useCx, currentAddress, isCoord, isDash, openDash, dispatchQueues, convos, pastOf, ago, activeTab, isPast, openCoord, openConvo } from "./common.js";
+import { useCx, currentAddress, isCoord, isDash, openDash, dispatchQueues, convos, pastOf, ago, activeTab, isPast, openCoord, openConvo, onScreen } from "./common.js";
 import { pollTools, isHub, openHub, openToolPop } from "./tools.js";
 import { awPoll, awTick, awTitle } from "./aw.js";
 import { S, setS, currentConvo, viewOf, setView, applyView, toggleRail, railFolded, setRailFolded, canSplit, findNode, iconBtn, ICON, digestFloats } from "./common.js";

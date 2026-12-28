@@ -3,7 +3,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, spaces, terminals, panes, shared, setShared, exec, hc, home, appHome, run, layout, theme, readTextFile, window, checking, openOverlay } from "herdr";
 import * as fs from "fs/promises";
-import { rawDialog, looksLikeDialog, parseDialog } from "../bin/dialog.mjs";
+import { rawDialog, looksLikeDialog, parseDialog, optionNow } from "../bin/dialog.mjs";
 import { tracker } from "../bin/approvals.mjs";
 import { deliver, isDuplicate, overlaps, inTranscript } from "./sendguard.js";
 export { overlaps };
@@ -589,7 +589,15 @@ export function recordApproval(entry) {
 const approvals = tracker((addr, e) => recordApproval({ ...e, ...approvalWho(addr) }));
 export const noteDialog = (addr, d) => approvals.note(addr, d);          // a dialog is on screen for this terminal
 export const resolvedElsewhere = (addr) => approvals.gone(addr);         // it went away without one of our buttons: answered in the terminal, or by auto mode
-export async function answerDialog(addr, o) {
+// `shown` is the prompt the button belongs to: the screen is read again first, and nothing is pressed (false) when it asks something else by now.
+const answeringNow = new Set();
+export async function answerDialog(addr, picked, shown) {
+  if (answeringNow.has(addr)) return null; // a double click answers once: the first one says how it went
+  answeringNow.add(addr);
+  try { const o = optionNow(shown, picked, await screen(addr)); if (!o) return false; await pressOption(addr, o); return true; }
+  catch { return false; } finally { answeringNow.delete(addr); }
+}
+async function pressOption(addr, o) {
   approvals.answered(addr, o);
   if (o.key) return keysTo(addr, o.key);
   const n = Math.abs(o.steps || 0);

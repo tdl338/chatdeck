@@ -166,5 +166,10 @@ await t('team ask withdraw closes a question, logs it and hides it; needs an id 
   assert.match(readFileSync(join(app, 'chatdeck-data', 'teams', 'tm', 'log.jsonl'), 'utf8'), new RegExp(id + ' withdrawn: duplicate of Q1'))
   assert.match(team(tmp, 'ask', 'withdraw', id, 'again').stderr, /already withdrawn/); assert.match(team(tmp, 'ask', 'withdraw', 'Q999', 'x').stderr, /no question Q999/)
 })
+await t('"allow push once" is still there when the board refuses the call', async () => {
+  reset(); const td = gp(), dec = join(td, 'decisions.json'), b = join(td, 'board.json'), had = readFileSync(b, 'utf8'); writeFileSync(b, JSON.stringify({ tasks: [{ id: 'T1', title: 'x', status: 'todo', owner: 'm', created: new Date().toISOString(), history: [] }] }))
+  writeFileSync(dec, JSON.stringify([{ id: 'D1', text: 'allow push once' }])); assert.equal((await gateAs('git push origin x')).code, 2, 'nothing in Doing'); assert.equal(JSON.parse(readFileSync(dec, 'utf8')).length, 1, 'not spent')
+  writeFileSync(b, had); assert.equal((await gateAs('git push origin x')).code, 0); assert.equal(JSON.parse(readFileSync(dec, 'utf8')).length, 2, 'spent by the push')
+})
 rmSync(tmp, { recursive: true, force: true })
 if (!process.exitCode) process.stdout.write('policy: ' + passed + ' tests passed\n')

@@ -25,7 +25,7 @@ export function checkMod(dir, env = process.env) {
 
 /** Files under mods/ and layouts/ (T168: Herdr reads <home>/layouts/<name>.json) the branch changed since base: [{ status: 'A'|'M'|'D', path }]. */
 export function changedFiles(repo, base, branch) {
-  const r = git(repo, ['diff', '--name-status', '--no-renames', base, branch, '--', 'mods', 'layouts'])
+  const r = git(repo, ['-c', 'core.quotePath=false', 'diff', '--name-status', '--no-renames', base, branch, '--', 'mods', 'layouts'])
   if (r.code) throw new Error('git diff failed: ' + r.err)
   return r.out.split('\n').filter(Boolean).map((l) => { const [s, ...p] = l.split('\t'); return { status: s[0], path: p.join('\t') } })
 }
@@ -56,7 +56,7 @@ export function classify(repo, base, branch, home, files = changedFiles(repo, ba
 /** T227: files an older install left behind: under a mod or layouts folder the branch has, installed, not in the branch's tree, not in `files`,
  *  and byte-for-byte a version git once tracked at that path (so a generated or hand-made file is never touched). kind 'stale', deleted like removed. */
 export function staleFiles(repo, branch, home, files = []) {
-  const tree = git(repo, ['ls-tree', '-r', '--name-only', branch, '--', 'mods', 'layouts']).out.split('\n').filter(Boolean)
+  const tree = git(repo, ['-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', branch, '--', 'mods', 'layouts']).out.split('\n').filter(Boolean)
   const inTree = new Set(tree), listed = new Set(files.map((f) => f.path))
   const roots = [...new Set(tree.map((p) => p.startsWith('mods/') ? p.split('/').slice(0, 2).join('/') : 'layouts'))]
   const out = []
@@ -190,16 +190,19 @@ export function installDev(repo, branch, home, opts = {}) {
   const J = opts.journal || null
   const steps = [], step = (name, ok, detail, extra) => { steps.push({ step: name, ok, detail }); if (J) J.record(name, ok, detail, extra); return ok }
   const skip = (name, why) => { steps.push({ step: name, ok: true, detail: 'done in the earlier run' + (why ? ' (' + why + ')' : '') + ': skipped' }); return true }
-  const res = (ok, stopped, extra = {}) => ({ ok, steps, stopped, ...extra })
+  let sha = null
+  const res = (ok, stopped, extra = {}) => ({ ok, steps, stopped, ...(sha ? { commit: sha } : {}), ...extra })
   const ref = git(repo, ['rev-parse', '--verify', '--quiet', branch + '^{commit}'])
   if (ref.code) return res(false, 'no branch or commit "' + branch + '" in this repository')
-  const baseRef = opts.base || (git(repo, ['merge-base', 'main', branch]).out)
+  // The commit, from here on: the branch may move while its tests run, and only what was tested is installed.
+  sha = ref.out
+  const baseRef = opts.base || (git(repo, ['merge-base', 'main', sha]).out)
   if (!baseRef) return res(false, 'no base to compare with: there is no main here; name one with --base <ref>')
   const head = ref.out.slice(0, 9)
   // A34: never drop installed work. opts.installed is installed.json's commit; the branch must contain it (opts.replace opts out).
-  const inst = opts.installed && !opts.replace ? droppedWork(repo, opts.installed, branch) : null
+  const inst = opts.installed && !opts.replace ? droppedWork(repo, opts.installed, sha) : null
   if (inst) return res(false, 'would drop installed work: ' + inst.slice(0, 9) + ' ' + branch + '; merge it first (or --replace to install anyway); nothing was touched')
-  let files; try { files = changedFiles(repo, baseRef, branch) } catch (e) { return res(false, String(e.message)) }
+  let files; try { files = changedFiles(repo, baseRef, sha) } catch (e) { return res(false, String(e.message)) }
   if (!files.length) return res(false, branch + ' changes nothing under mods/ since ' + baseRef.slice(0, 9) + ': nothing to install')
   // 1 tests
   const resumedPast = (name) => J && J.done(name)
@@ -207,7 +210,7 @@ export function installDev(repo, branch, home, opts = {}) {
   if (!resumedPast('tests')) {
     const tree = mkdtempSync(join(tmpdir(), 'idev-tree-'))
     try {
-      exportTree(repo, branch, join(tree, 'src'))
+      exportTree(repo, sha, join(tree, 'src'))
       tests = opts.skipTests ? [] : runTests(join(tree, 'src'))
     } catch (e) { rmSync(tree, { recursive: true, force: true }); return res(false, String(e.message)) }
     rmSync(tree, { recursive: true, force: true })
@@ -217,7 +220,7 @@ export function installDev(repo, branch, home, opts = {}) {
   else if (opts.skipTests) steps.push({ step: 'tests', ok: true, detail: 'skipped (--skip-tests)' }) // not in the journal: a rerun without the flag runs them
   else if (!step('tests', !bad.length, tests.length - bad.length + ' of ' + tests.length + ' suites passed' + (bad.length ? '; failed: ' + bad.map((t) => t.name + '\n' + t.tail).join('\n') : ''))) return res(false, 'the branch\'s tests fail; nothing was touched', { tests })
   // 2 files against the install
-  const kinds0 = classify(repo, baseRef, branch, home, files), kinds = [...kinds0, ...staleFiles(repo, branch, home, kinds0)], differ = kinds.filter((k) => k.kind === 'differs')
+  const kinds0 = classify(repo, baseRef, sha, home, files), kinds = [...kinds0, ...staleFiles(repo, sha, home, kinds0)], differ = kinds.filter((k) => k.kind === 'differs')
   const count = (k) => kinds.filter((x) => x.kind === k).length
   // Skipped only once the backup of this run exists (it was stopped halfway through the copy). Before that, the install may have been changed since.
   const resumedFiles = resumedPast('files') && resumedPast('backup')
@@ -227,7 +230,7 @@ export function installDev(repo, branch, home, opts = {}) {
   if (!todo.length && !resumedPast('backup')) return res(true, null, { files: kinds, nothing: true, note: 'the install already has every file of the branch' })
   // 3 dry run
   const resumedDry = resumedPast('dry run') && resumedFiles
-  const dry = resumedDry ? [] : dryRun(repo, branch, home, kinds), dryBad = dry.filter((d) => !d.ok)
+  const dry = resumedDry ? [] : dryRun(repo, sha, home, kinds), dryBad = dry.filter((d) => !d.ok)
   if (resumedDry) skip('dry run'); else if (!step('dry run', !dryBad.length, 'herdr-app check on a scratch copy: ' + (dry.map((d) => d.mod + (d.ok ? ' ok' : ' FAILED\n' + d.out)).join('; ') || 'no mod to check'))) return res(false, 'the dry run fails; nothing was touched', { files: kinds })
   if (opts.dryOnly) return res(true, null, { files: kinds, dryOnly: true })
   // 4 backup, 5 copy, 6 check, 7 rollback
@@ -236,7 +239,7 @@ export function installDev(repo, branch, home, opts = {}) {
     if (resumedPast('backup') && J.data.backup && existsSync(J.data.backup.dir)) { bak = J.data.backup; skip('backup', bak.dir) }
     else { bak = backup(home, kinds, { branch, head, base: baseRef.slice(0, 9) }, branch); step('backup', true, bak.dir + ' (' + bak.replaced.length + ' replaced, ' + bak.created.length + ' new)', { backup: bak }) }
     if (resumedPast('copy')) skip('copy')
-    else { newDirs = apply(repo, branch, home, kinds); const left = todo.filter((f) => f.del && existsSync(join(home, f.path))); if (!step('copy', !left.length, todo.filter((f) => !f.del).length + ' files copied' + (todo.some((f) => f.del) ? ', ' + todo.filter((f) => f.del && !existsSync(join(home, f.path))).length + ' of ' + todo.filter((f) => f.del).length + ' removed' : '') + (newDirs.length ? ', ' + newDirs.length + ' new folders' : '') + (left.length ? '; still there: ' + left.map((f) => f.path).join(', ') : ''))) throw new Error('could not remove ' + left.map((f) => f.path).join(', ')) }
+    else { newDirs = apply(repo, sha, home, kinds); const left = todo.filter((f) => f.del && existsSync(join(home, f.path))); if (!step('copy', !left.length, todo.filter((f) => !f.del).length + ' files copied' + (todo.some((f) => f.del) ? ', ' + todo.filter((f) => f.del && !existsSync(join(home, f.path))).length + ' of ' + todo.filter((f) => f.del).length + ' removed' : '') + (newDirs.length ? ', ' + newDirs.length + ' new folders' : '') + (left.length ? '; still there: ' + left.map((f) => f.path).join(', ') : ''))) throw new Error('could not remove ' + left.map((f) => f.path).join(', ')) }
     // After a resumed run the folders made by the interrupted copy are the parents of the files it created.
     if (!newDirs.length) newDirs = bak.created.map((c) => dirname(join(home, c)))
     const real = modsOf(kinds).map((m) => ({ mod: m, ...(existsSync(join(home, 'mods', m, 'mod.json')) ? checkMod(join(home, 'mods', m), { ...process.env, HERDR_APP_HOME: home }) : { ok: true, out: 'no mod.json' }) })), realBad = real.filter((r) => !r.ok)

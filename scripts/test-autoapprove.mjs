@@ -254,4 +254,11 @@ await t('T180 (b): a > in quotes is not a redirect for the read-only check; a re
   for (const c of ['echo x > out.txt', 'echo x >"out.txt"', 'echo x 2>err', "echo 'a>b' > out.txt"]) assert.notEqual(bash(c).verdict, 'approve', c)
 })
 
+await t('a switch file that can not be read is not written anew for one team', () => {
+  const sw = join(app, 'chatdeck-data', 'autoapprove.json'); writeFileSync(sw, '{oops'); for (const on of [true, false]) assert.throws(() => IO.setSwitch(app, { team, on, by: 'test' }), /can't be read/)
+  assert.equal(readFileSync(sw, 'utf8'), '{oops'); assert.equal(IO.switchState(app, 'other').on, false); IO.setSwitch(app, { on: true, by: 'test' }); assert.equal(IO.switchState(app, 'other').on, true)
+})
+await t('a command in "$(...)" is not read-only because the one around it is', () => {
+  assert.equal(allowed(prompt('Bash', { command: 'echo "$(npm install left-pad)"' }, { ...env, CHATDECK_NO_JUDGE: '1' })), false); assert.ok(allowed(prompt('Bash', { command: 'echo "$(git status)"' }, { ...env, CHATDECK_NO_JUDGE: '1' })))
+})
 console.log('autoapprove: ' + passed + ' tests passed')

@@ -37,7 +37,10 @@ export class Pop extends View {
     });
   }
   close() { closeOverlay(this.p.overlay); }
-  act(text, msg, cx) { send(this.p.addr, text); this.done = msg; cx.notify(); }
+  act(text, msg, cx) {
+    this.done = "Sending…"; cx.notify();
+    cx.spawn(async (cx) => { const r = await send(this.p.addr, text); this.done = r.ok ? msg : r.blocked ? "The agent is waiting on a question: answer it first." : "Not sent: " + r.why; cx.notify(); });
+  }
   // bin/setmodel.mjs sends /model, answers Claude Code's "Switch model?" prompt and updates a team member's
   // model label. It runs on its own, so a busy agent still switches after this popup closes.
   changeModel(alias, name, cx) {
