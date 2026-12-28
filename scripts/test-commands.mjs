@@ -29,8 +29,8 @@ await ok('save, list, replace a built-in, delete', () => {
   assert.equal(IO.remove('verify'), true); all = IO.listAll(); assert.equal(all.find((c) => c.id === 'verify').builtin, true); assert.equal(IO.remove('nothing'), false)
   writeFileSync(join(IO.dir(), 'broken.json'), '{nope'); assert.ok(IO.listAll().length >= 6) // a broken file is skipped
 })
-await ok('names: /cd- prefix, filter, placeholders', () => {
-  const l = C.merge([]); assert.equal(C.slashName(l[0]), '/cd-verify'); assert.deepEqual(C.filterCmds(l, '/cd-rel').map((c) => c.id), ['release']); assert.equal(C.filterCmds(l, '/cd').length, l.length)
+await ok('names: /cd- prefix, placeholders', () => {
+  const l = C.merge([]); assert.equal(C.slashName(l[0]), '/cd-verify'); 
   assert.equal(C.fill('a {cwd} {task}', { cwd: '/x' }), 'a /x {task}'); assert.deepEqual(C.placeholders('{a} {b} {a}'), ['a', 'b'])
 })
 await ok('team commands go through the gate: refused unless allowed, the confirm line is the exact command', () => {

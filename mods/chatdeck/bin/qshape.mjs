@@ -16,3 +16,10 @@ export function asShaped(q) {
   const details = [rest, q.details].filter(Boolean).join("\n\n");
   return { ...q, style: q.multi ? "checklist" : "card", q: headline, details: details || undefined, converted: true };
 }
+
+// A yes to one of these lets something out, in, or away. "In doubt" counts, so an innocent question with such a word is refused as well.
+const POWER = /\b(?:allow|permit|permission|authori[sz]|approv|push|merg|pull request|pr\b|releas|publish|deploy|go(?:ing)? live|install|uninstall|delet|eras|wip(?:e|ing)|overwrit|rm\b|force)/i;
+/** Whether a text reads like that. */
+export const asksPower = (text) => POWER.test(text);
+/** Whether a question may only be answered at the computer: a ship card, or one that reads like a permission. */
+export const deskOnly = (q) => Boolean(q?.ship) || asksPower([q?.q, q?.why, q?.details, ...(q?.options || []), ...(q?.notes || [])].filter(Boolean).join("\n"));

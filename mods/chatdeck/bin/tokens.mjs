@@ -13,6 +13,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PRICE_DATA, tierOf } from './prices.mjs'
+import { DEFAULT_WINDOW } from './context.mjs'
+export { DEFAULT_WINDOW, memberContext } from './context.mjs'
 
 export const CHARS_PER_TOKEN = 3          // the newer tokenizer gives about 30% more tokens than 3.5 characters each: this errs high on purpose
 export const COUNT_URL = 'https://api.anthropic.com/v1/messages/count_tokens'
@@ -20,7 +22,6 @@ export const COUNT_MODEL = { haiku: 'claude-haiku-5-5', sonnet: 'claude-sonnet-5
 export const MAX_FILE_BYTES = 2 * 1024 * 1024
 export const TIER_NEAR = 0.8              // "near" a model's price line or context window: this share of it
 export const BIG_TASK_TOKENS = 40000      // a task this big counts as big for the usage hold ("start only small or urgent tasks now")
-export const DEFAULT_WINDOW = 200000      // only when the status JSON gives no window size
 
 const home = (env) => env.HERDR_APP_HOME || join(homedir(), '.config', 'herdr-app')
 export const cacheFile = (env = process.env) => join(home(env), 'chatdeck-data', 'cache', 'tokens.json')
@@ -102,15 +103,6 @@ export async function taskTokens({ text, files = [] }, opts = {}) {
   }
   const counted = parts.every((p) => p.source === 'counted')
   return { tokens: parts.reduce((a, p) => a + p.tokens, 0), source: counted ? 'counted' : 'estimate', files: parts.length - 1, skipped }
-}
-
-/** A member's real context from its status JSON: { tokens, window, source: 'member' } or null. tokens = input + cache reads + cache writes of the last request. */
-export function memberContext(bridge) {
-  const cw = bridge && bridge.context_window, u = cw && cw.current_usage
-  if (!u) return null
-  const tokens = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0)
-  const window = Number(cw.context_window_size) > 0 ? Number(cw.context_window_size) : DEFAULT_WINDOW
-  return { tokens, window, source: 'member' }
 }
 
 /** Where a prompt of `tokens` stands against a model's price line: null when the model has none (Haiku 4.5, Sonnet, Opus: flat).

@@ -30,6 +30,7 @@ const fake = ({ crashAt } = {}) => { const calls = []; const run = (cmd, args, o
   const key = cmd + ' ' + args.filter((a) => !/credential|^-c$/.test(a)).join(' '); calls.push(key)
   if (crashAt && crashAt.test(key)) throw new Error('KILLED at ' + key)
   if (cmd === 'git' && /\bpush\b/.test(key)) return { code: 0, out: '', err: '' }
+  if (cmd === 'gh' && key.includes('mergeCommit')) return { code: 0, out: 'a'.repeat(40), err: '' } // what GitHub says once the PR is merged
   if (cmd === 'gh' && key.startsWith('gh pr view')) return { code: 1, out: '', err: 'no pull requests found' }
   if (cmd === 'gh' && key.startsWith('gh pr create')) return { code: 0, out: 'https://github.com/o/r/pull/12', err: '' }
   if (cmd === 'gh') return { code: 0, out: '', err: '' }
@@ -78,20 +79,30 @@ await t('install-dev killed after the copy: run again, it continues at the check
   const env = { ...process.env, HERDR_APP_HOME: app, HERDR_APP_BIN: bin }
   const k = spawnSync('node', [script, repo, home], { encoding: 'utf8', env: { ...env, KILL_IN: home } }); assert.notEqual(k.status, 0, 'the process was killed')
   assert.equal(readFileSync(join(home, 'mods/chatdeck/bin/a.mjs'), 'utf8'), 'a2\n', 'the copy had happened')
-  const mid = JSON.parse(readFileSync(J.journalFile('install-dev', 'feat/x', app), 'utf8')); assert.deepEqual(mid.steps.map((s) => s.step), ['tests', 'files', 'dry run', 'backup', 'copy']); assert.equal(mid.complete, false)
+  const mid = JSON.parse(readFileSync(J.journalFile('install-dev', 'feat/x', app), 'utf8')); assert.deepEqual(mid.steps.map((s) => s.step), ['files', 'dry run', 'backup', 'copy'], 'tests that were skipped are not recorded as passed'); assert.equal(mid.complete, false)
   const backups = () => existsSync(join(home, 'chatdeck-data', 'backups')) ? spawnSync('ls', [join(home, 'chatdeck-data', 'backups')], { encoding: 'utf8' }).stdout.trim().split('\n').filter(Boolean).length : 0
   assert.equal(backups(), 1)
   const r2 = spawnSync('node', [script, repo, home], { encoding: 'utf8', env }); assert.equal(r2.status, 0, r2.stderr); const o = JSON.parse(r2.stdout)
-  assert.equal(o.ok, true); assert.equal(o.resumed, true); assert.deepEqual(o.steps.filter((s) => /earlier run/.test(s.detail)).map((s) => s.step), ['tests', 'files', 'dry run', 'backup', 'copy'])
+  assert.equal(o.ok, true); assert.equal(o.resumed, true); assert.deepEqual(o.steps.filter((s) => /earlier run/.test(s.detail)).map((s) => s.step), ['files', 'dry run', 'backup', 'copy'])
   assert.deepEqual(o.steps.slice(-2).map((s) => s.step), ['check', 'smoke']); assert.equal(backups(), 1, 'no second backup')
 })
-await t('a failed check rolls back and forgets backup and copy, so a rerun does them again', () => {
+await t('a failed check rolls back and forgets what it saw and did, so a rerun looks at the install again', () => {
   const repo = mkRepo('inst2'); sh(repo, 'switch', '-q', '-c', 'feat/y'); write(repo, 'mods/chatdeck/bin/a.mjs', 'a3\n'); sh(repo, 'commit', '-qam', 'y')
   const home = join(tmp, 'install2'); for (const f of ['mod.json']) { mkdirSync(dirname(join(home, 'mods/chatdeck', f)), { recursive: true }); cpSync(join(repo, 'mods/chatdeck', f), join(home, 'mods/chatdeck', f)) }
   mkdirSync(join(home, 'mods/chatdeck/bin'), { recursive: true }); writeFileSync(join(home, 'mods/chatdeck/bin/a.mjs'), 'a1\n')
   const bin = join(tmp, 'fake-app2'); writeFileSync(bin, '#!/bin/sh\ncase "$2" in "$FAIL_IN"*) echo bad; exit 1;; esac\nexit 0\n'); chmodSync(bin, 0o755); process.env.HERDR_APP_BIN = bin; process.env.FAIL_IN = home
   const jr = jopen('install-dev', 'feat/y', { head: 'h2' }); const r = I.installDev(repo, 'feat/y', home, { skipTests: true, journal: jr })
   assert.equal(r.ok, false); assert.equal(readFileSync(join(home, 'mods/chatdeck/bin/a.mjs'), 'utf8'), 'a1\n', 'rolled back')
-  const j = JSON.parse(readFileSync(J.journalFile('install-dev', 'feat/y', app), 'utf8')); assert.ok(!j.steps.some((s) => s.step === 'backup' || s.step === 'copy'), 'backup and copy forgotten'); assert.ok(j.steps.some((s) => s.step === 'dry run'))
+  const j = JSON.parse(readFileSync(J.journalFile('install-dev', 'feat/y', app), 'utf8')); assert.ok(!j.steps.some((s) => s.step === 'backup' || s.step === 'copy'), 'backup and copy forgotten'); assert.ok(!j.steps.some((s) => s.step === 'files' || s.step === 'dry run'), 'so are the comparison and the dry run')
+  writeFileSync(join(home, 'mods/chatdeck/bin/a.mjs'), 'changed by hand\n'); process.env.FAIL_IN = '/nowhere'
+  const r2 = I.installDev(repo, 'feat/y', home, { skipTests: true, journal: jopen('install-dev', 'feat/y', { head: 'h2' }) }); assert.equal(r2.ok, false); assert.match(r2.stopped, /changes the branch does not start from/); assert.equal(readFileSync(join(home, 'mods/chatdeck/bin/a.mjs'), 'utf8'), 'changed by hand\n')
+})
+await t('a commit made after the checks passed is checked again before the merge, and only the checked commit is merged', () => {
+  const repo = mkRepo('rel3'); sh(repo, 'switch', '-q', '-c', 'feat/ship'); write(repo, 'mods/chatdeck/bin/a.mjs', 'ship\n'); sh(repo, 'commit', '-qam', 'ship')
+  const key = { branch: 'feat/ship' }, a = fake({ crashAt: /^gh pr merge/ })
+  assert.throws(() => Rl.release(repo, '0.1.23', { run: a.run, journal: jopen('release', '0.1.23', key), date: '2026-12-10', pollMs: 0 }), /KILLED/)
+  write(repo, 'mods/chatdeck/bin/a.mjs', 'later\n'); sh(repo, 'commit', '-qam', 'later'); const head = sh(repo, 'rev-parse', 'HEAD')
+  const b = fake(), r = Rl.release(repo, '0.1.23', { run: b.run, journal: jopen('release', '0.1.23', key), date: '2026-12-10', pollMs: 0 })
+  assert.equal(r.ok, true, Rl.releaseText('0.1.23', r)); assert.ok(b.calls.some((c) => c.startsWith('gh pr checks')), b.calls.join(' | ')); assert.ok(b.calls.some((c) => c.startsWith('gh pr merge') && c.includes(head)))
 })
 console.log(passed + ' passed' + (process.exitCode ? ', some FAILED' : ''))

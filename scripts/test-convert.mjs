@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync, appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { makeWorld } from './lib-fakeherdr.mjs'
-import { resumableOf } from '../mods/chatdeck/lib/resumable.js'
+import { resumableOf } from '../mods/chatdeck/bin/resumable.mjs'
 let passed = 0
 const t = async (name, fn) => { try { await fn(); passed++ } catch (e) { console.log('FAIL ' + name + '\n' + (e.stack || e)); process.exitCode = 1 } }
 const w = makeWorld()

@@ -107,7 +107,8 @@ const wtOf = (r) => r.wt
 const commit = (r, file, msg = 'Handle it') => { writeFileSync(join(r.wt, file), 'x\n'); sh(r.wt, 'git', 'add', file); sh(r.wt, 'git', ...G, 'commit', '-qm', msg) }
 const setSt = (r, st) => { fake.st[r.address] = st }
 const waitFor = async (fn, ms = 20000) => { const t0 = Date.now(); for (;;) { const v = fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 100)) } }
-const reset = () => { rmSync(join(home, 'chatdeck-data'), { recursive: true, force: true }); U._forget(); fake.teams = 0; fake.started = []; fake.stopped = []; fake.st = {}; sh(repo, 'git', 'worktree', 'prune'); for (const b of sh(repo, 'git', 'branch', '--list', 'heal/*').split('\n').map((x) => x.replace(/^[*+ ]+/, '')).filter(Boolean)) { spawnSync('git', ['-C', repo, 'worktree', 'remove', '--force', join(repo, '.claude', 'worktrees', b.replace(/[^a-z0-9._-]/gi, '_'))]); sh(repo, 'git', 'branch', '-D', b) } }
+// The run a fix starts in the background may still be writing there: tried again for a moment.
+const reset = () => { rmSync(join(home, 'chatdeck-data'), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); U._forget(); fake.teams = 0; fake.started = []; fake.stopped = []; fake.st = {}; sh(repo, 'git', 'worktree', 'prune'); for (const b of sh(repo, 'git', 'branch', '--list', 'heal/*').split('\n').map((x) => x.replace(/^[*+ ]+/, '')).filter(Boolean)) { spawnSync('git', ['-C', repo, 'worktree', 'remove', '--force', join(repo, '.claude', 'worktrees', b.replace(/[^a-z0-9._-]/gi, '_'))]); sh(repo, 'git', 'branch', '-D', b) } }
 const catchOne = (kind = 'tool-unknown', key = 'NewTool') => U.unhandled(kind, key, { input: 'x' })
 const cyc = (o = {}) => H.cycle({ act: true, refresh: true, ...o })
 const MAN = () => JSON.parse(readFileSync(join(ROOT, 'mods/chatdeck/tools/heal/tool.json'), 'utf8'))
@@ -233,6 +234,25 @@ await t('dismiss and reopen change items; set validates names and types', () => 
   assert.equal(run('set', 'max_per_day=3').status, 0); assert.equal(H.loadConfig().max_per_day, 3)
   assert.notEqual(run('set', 'nonsense=1').status, 0); assert.notEqual(run('set', 'auto=yes please').status, 0)
   assert.match(run('pause').stdout, /paused/); assert.equal(H.loadConfig().auto, false)
+})
+await t('no answer is not an answer: Herdr or git failing once ends, removes and throws away nothing', async () => {
+  reset(); putCfg(); catchOne(); cyc(); const r = lastRun(); cyc(); writeFileSync(join(r.wt, 'half.txt'), 'x\n')
+  setSt(r, { live: false, status: null, unknown: true }); cyc(); assert.equal(lastRun().state, 'running'); assert.ok(existsSync(join(r.wt, 'half.txt'))); assert.deepEqual(fake.stopped, [])
+  setSt(r, { live: true, status: 'working' }); commit(r, 'half.txt'); setSt(r, { live: true, status: 'idle' }); cyc(); await waitFor(() => lastRun().verified); cyc(); assert.equal(Object.values(stateOf())[0].status, 'review')
+  const refs = join(repo, '.git', 'refs', 'heads', 'heal', 'zz'); mkdirSync(join(repo, '.git', 'refs', 'heads', 'heal'), { recursive: true }); writeFileSync(refs, 'broken\n') // the list of branches fails
+  const listed = spawnSync('git', ['-C', repo, 'for-each-ref', 'refs/heads/heal/'], { encoding: 'utf8' }); if (listed.status !== 0) { cyc(); assert.equal(Object.values(stateOf())[0].status, 'review'); assert.ok(existsSync(r.wt)) } rmSync(refs)
+  cyc(); assert.equal(Object.values(stateOf())[0].status, 'review'); assert.deepEqual(fake.stopped, [])
+})
+await t('a finished fix whose base branch is gone is kept, and a session that will not end keeps its folder', async () => {
+  reset(); putCfg(); sh(repo, 'git', 'branch', 'tmpbase'); putCfg({ base: 'tmpbase' }); catchOne(); cyc(); let r = lastRun(); cyc(); commit(r, 'done.txt'); sh(repo, 'git', 'branch', '-D', 'tmpbase'); setSt(r, { live: true, status: 'idle' }); cyc()
+  assert.equal(lastRun().state, 'done'); assert.ok(existsSync(join(r.wt, 'done.txt'))); assert.match(sh(repo, 'git', 'branch', '--list', r.branch), /heal/); await waitFor(() => lastRun().verified)
+  reset(); putCfg(); catchOne(); cyc(); r = lastRun(); cyc(); const stop = fake.stop; fake.stop = () => false; setSt(r, { live: true, status: 'idle' })
+  try { cyc(); assert.equal(lastRun().state, 'failed'); assert.ok(existsSync(r.wt), 'not from under it'); assert.ok(!lastRun().closed) } finally { fake.stop = stop } cyc(); assert.ok(!existsSync(r.wt)); assert.equal(lastRun().closed, true)
+})
+await t('dismissing during a pass is not undone when the pass ends', () => {
+  reset(); putCfg({ auto: true }); catchOne('agent-status', 'one'); catchOne('tool-unknown', 'Go'); cyc({ start: false }); const start = fake.start, sf = join(process.env.CHATDECK_HEAL_DIR, 'state.json')
+  fake.start = function (o) { const s = JSON.parse(readFileSync(sf, 'utf8')); s.items['agent-status|one'].status = 'dismissed'; writeFileSync(sf, JSON.stringify(s)); return start.call(this, o) }
+  try { cyc() } finally { fake.start = start } assert.equal(stateOf()['agent-status|one'].status, 'dismissed'); assert.equal(stateOf()['tool-unknown|Go'].status, 'healing')
 })
 await t('without developer mode every heal command refuses, the daemon would not run, and the tool is marked developer-only', () => {
   const run = (env, ...a) => spawnSync(process.execPath, [join(ROOT, 'mods/chatdeck/bin/heal.mjs'), ...a], { encoding: 'utf8', env: { ...process.env, ...env } })

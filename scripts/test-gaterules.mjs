@@ -74,7 +74,7 @@ await t('C2: a decision with a note counts by its start (allow, forbid, every ki
   assert.equal(A('allow all (they trust the team today)'), 'install,pr,push,release,rm'); assert.equal(A('allow all', 'forbid release, push -- after release 0.1.23'), 'install,pr,rm'); assert.equal(A('allow install', 'forbid install -- after install-dev feat/x'), '')
   assert.equal(A('allow install\n\nContext: a.md'), 'install'); assert.equal(A('allow install -- once'), 'install'); assert.equal(A('forbid install (not now)'), '')
   for (const no of ['allow installation', 'allow nothing', 'allow', 'allow the install', "don't allow push", 'Release v1 is fine', 'allow install-dev on friday', 'allowed push']) assert.equal(A(no), '', no)
-  assert.deepEqual(R.parseDecision('allow install (any explanation)'), { verb: 'allow', kinds: ['install'], once: false, note: 'any explanation' }); assert.equal(R.parseDecision('hello'), null)
+  assert.deepEqual(R.parseDecision('allow install (any explanation)'), { verb: 'allow', kinds: ['install'], tools: [], once: false, until: null, note: 'any explanation', clear: true }); assert.equal(R.parseDecision('hello'), null)
 })
 await t('the gate refuses before looking at the board, tells how to allow it, and a decision lifts it', () => {
   const team = 'tg', d = join(process.env.HERDR_APP_HOME, 'chatdeck-data', 'teams', team); mkdirSync(d, { recursive: true })
@@ -156,6 +156,11 @@ await t('T180 (c): a team function wrapper is the team CLI (team branches --prun
   assert.deepEqual([...R.teamFunctions(w + 't board; node x.js')], ['t']); assert.equal(R.teamFunctions('t(){ node a.js "$@"; }').size, 0)
 })
 rmSync(home0, { recursive: true, force: true })
+await t('what "$(...)" and "`...`" run is checked too; a commit message in a heredoc is not', () => {
+  for (const c of ['echo "$(git push)"', 'OUT="$(git push 2>&1)"', 'echo "x `git push` y"', 'echo "a $(echo "b $(git push)")"', 'echo "$(ls # it\'s (\ngit push)"', 'x "$(cat <<\'E\'\ndon\'t )\nE\ngit push)"']) assert.equal(kind(c), 'push:deny', c)
+  for (const c of ["echo '$(git push)'", 'echo "\\$(git push)"', 'echo "$((1 + 2))"', 'git commit -m "$(cat <<\'EOF\'\nDon\'t run git push here (yet\n\n"quoted" $(git push)\nEOF\n)"', 'echo "$(git status)" "git push"']) assert.equal(kind(c), null, c)
+  assert.equal(kind('git commit -m "$(cat <<\'EOF\'\nit\'s\nEOF\n)" && git push'), 'push:deny')
+})
 if (!process.exitCode) process.stdout.write('gaterules: ' + passed + ' tests passed\n')
 await t('R1: "approve release A<n>" is one pending approval, "spent release A<n>" closes it, and it is no allow decision', () => {
   assert.deepEqual(R.parseReleaseApproval('approve release A14 -- Q15'), { verb: 'approve', request: 'A14' })
@@ -166,4 +171,21 @@ await t('R1: "approve release A<n>" is one pending approval, "spent release A<n>
   assert.deepEqual(R.pendingReleaseApprovals(d('approve release A14', 'spent release A14 -- after release 0.1.23')), [])
   assert.deepEqual(R.pendingReleaseApprovals(d('approve release A14', 'spent release A14', 'approve release A14', 'approve release A15')), ['A14', 'A15'])
   assert.equal(R.allowedKinds(d('approve release A14')).size, 0, 'opens nothing by itself')
+})
+await t('a comment is not a command, and does not hide the line after it', () => {
+  assert.equal(kind('ls # then git push'), null); assert.equal(kind("# don't\ngit push"), 'push:deny'); assert.equal(kind('echo a#b; git push'), 'push:deny'); assert.equal(kind('echo "# x"; git push'), 'push:deny')
+  assert.equal(kind("# the `x` branch isn't pushed yet\ngit push"), 'push:deny'); assert.equal(kind('# afterwards run `git push` by hand\nls'), null); assert.equal(kind('echo `ls # list`; git push'), 'push:deny')
+})
+await t('a command run through timeout, env, nice and the like is still that command', () => {
+  for (const c of ['timeout 60 git push', 'timeout -k 5 60 git push', 'timeout --signal KILL 1m git push', 'env -u FOO git push', 'sudo -u me git push', 'nice -n 5 git push', 'stdbuf -oL git push', 'command git push', 'time git push']) assert.equal(kind(c), 'push:deny', c)
+  assert.equal(kind('timeout 60 git status'), null); assert.equal(kind('command -v git'), null)
+})
+await t('a copy with a redirect or -t is judged by where it copies to', () => {
+  for (const c of ['cp x ~/.local/bin/a 2>/dev/null', 'cp x ~/.local/bin/a > out.txt', 'mv x ~/.local/bin/a 2> err', 'cp -t ~/.local/bin x']) assert.equal(kind(c), 'install:deny', c)
+  assert.equal(kind('cp ~/.local/bin/a . 2>/dev/null'), null)
+})
+await t('PowerShell: a backslash is part of a path, a backtick the escape', () => {
+  const ps = (command) => { const r = R.checkRules('PowerShell', { command }, ctx()); return r ? r.kind + ':' + r.action : null }
+  assert.equal(ps('cd C:\\work\\; git push'), 'push:deny'); assert.equal(ps('Write-Output "a`"b"; git push'), 'push:deny'); assert.equal(ps('git `\n push'), 'push:deny')
+  assert.equal(ps('Remove-Item -Recurse -Force C:\\Users\\someone\\docs'), 'rm:ask'); assert.equal(ps('rm -r C:\\Users\\someone\\docs'), 'rm:ask'); assert.equal(ps('Get-ChildItem C:\\work'), null)
 })

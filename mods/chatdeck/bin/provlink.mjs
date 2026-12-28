@@ -10,7 +10,7 @@ const MAX_COMMITS = 200
 
 /** The commits of `range` (a rev range like base..HEAD, or one rev with single: true), oldest first, with their added-line fingerprints. */
 export function readCommits(repo, range, { single = false, since = null, max = MAX_COMMITS } = {}) {
-  const args = ['log', '--reverse', '--no-merges', '-U1', '-p', '--format=%x01%H%x02%at%x02%D', '-n', String(max)]
+  const args = ['-c', 'core.quotePath=false', 'log', '--reverse', '--no-merges', '-U1', '-p', '--format=%x01%H%x02%at%x02%D', '-n', String(max)]
   if (single) args.push('-1')
   if (since) args.push('--since=' + since)
   args.push(range)

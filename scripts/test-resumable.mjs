@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Tests for lib/resumable.js (T66): ended members are offered even when "team stop" ended them (marked stopped); short helpers and running members are not.
+// Tests for bin/resumable.mjs (T66): ended members are offered even when "team stop" ended them (marked stopped); short helpers and running members are not.
 import './lib-testenv.mjs' // T211: first, before any Chatdeck module reads the environment
 import assert from 'node:assert/strict'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-const { resumableOf } = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'mods', 'chatdeck', 'lib', 'resumable.js')).href)
+const { resumableOf } = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'mods', 'chatdeck', 'bin', 'resumable.mjs')).href)
 let n = 0
 const ok = (name, f) => { try { f(); n++; console.log('ok  ' + name) } catch (e) { console.error('FAIL ' + name + '\n' + (e.stack || e)); process.exitCode = 1 } }
 const start = (to, extra = {}) => ({ kind: 'start', to, address: 't-' + to, ...extra })

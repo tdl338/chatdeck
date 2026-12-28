@@ -131,6 +131,7 @@ const guardFiles = (dir) => { mkdirSync(join(dir, 'chatdeck-data'), { recursive:
 const relApp = join(tmp, 'relapp'); guardFiles(relApp); process.env.HERDR_APP_HOME = relApp
 const relRepo = mkRepo('rel'); sh(relRepo, 'switch', '-q', '-c', 'feat/ship'); write(relRepo, 'mods/chatdeck/bin/a.mjs', 'ship\n'); sh(relRepo, 'commit', '-qam', 'ship')
 const fake = (over = {}) => { const calls = []; const run = (cmd, args, o = {}) => { calls.push({ cmd, args, token: (o.env || {}).GH_TOKEN }); const key = cmd + ' ' + args.filter((a) => !a.startsWith('-c') && !/credential/.test(a)).join(' ')
+  if (cmd === 'gh' && args.includes('mergeCommit')) return { code: 0, out: 'a'.repeat(40), err: '' } // what GitHub says once the PR is merged
   for (const [re, r] of Object.entries(over)) if (new RegExp(re).test(key)) return r
   if (cmd === 'gh' && args[0] === 'auth') return { code: 0, out: 'ghp_' + 'T'.repeat(30), err: '' }
   if (cmd === 'git' && /\bpush\b/.test(key)) return { code: 0, out: '', err: '' }
@@ -178,6 +179,8 @@ await t('the ban comes back after every non-dry run, also an early stop; flags b
   const bad = team('install-dev', 'feat/badtest'); assert.equal(bad.status, 1); assert.match(bad.stdout, /tests fail/)
   const allowed = allowedOf(td); assert.equal(allowed.has('install'), false, 'the early stop did not leave allow install open')
   const rules = R.checkRules('Bash', { command: 'cp x ~/.config/herdr-app/mods/chatdeck/a' }, { cwd: '/w', worktree: '/w', home: '/Users/x', env: {}, tmp: '/private/tmp', allowed })
+  const had = readFileSync(join(td, 'decisions.json'), 'utf8'); writeFileSync(join(td, 'board.json'), JSON.stringify({ tasks: [{ id: 'T1', title: 'x', status: 'todo', history: [] }] })); writeFileSync(join(td, 'decisions.json'), JSON.stringify([{ id: 'D1', by: 'you', text: 'allow install until T1', at: new Date().toISOString() }]))
+  assert.equal(team('install-dev', 'feat/badtest').status, 1); assert.equal(allowedOf(td).has('install'), true, 'a permission until a task is not used up by one run'); writeFileSync(join(td, 'decisions.json'), had)
   assert.equal(rules.kind + ':' + rules.action, 'install:deny')
 })
 await t('release: an open PR is reused (gh JSON), a checks timeout is said to be a timeout', () => {
@@ -194,6 +197,10 @@ await t('T71: a denylisted word in the commit message, a changed file, its name 
     'a commit message': (r) => { write(r, 'mods/chatdeck/bin/a.mjs', 'x\n'); sh(r, 'add', '-A'); sh(r, 'commit', '-qm', 'built for Foo-Client'); write(r, 'mods/chatdeck/bin/b.mjs', 'y\n') },
     'an added line': (r) => write(r, 'mods/chatdeck/bin/a.mjs', '// made for foo-client\n'),
     'a file name': (r) => write(r, 'mods/chatdeck/bin/bar-person-notes.txt', 'n\n'),
+    'the name of a binary file': (r) => write(r, 'mods/chatdeck/bar-person.png', Buffer.from([0, 1, 2, 0, 255])),
+    'the name of an empty file': (r) => write(r, 'mods/chatdeck/foo-client.txt', ''),
+    'the new name of a file': (r) => sh(r, 'mv', 'mods/chatdeck/bin/a.mjs', 'mods/chatdeck/bin/foo-client.mjs'),
+    'a name git quotes': (r) => write(r, 'mods/chatdeck/é-foo-client.txt', 'n\n'),
     'the changelog': (r) => write(r, 'CHANGELOG.md', '# Changelog\n\n## Unreleased\n\n- a thing for Bar Person\n\n## 0.1.20 (2026-12-09)\n\n- old\n'),
   }
   for (const [what, fn] of Object.entries(cases)) {
@@ -317,6 +324,19 @@ await t('A34: install-dev refuses to drop installed work unless --replace', asyn
   assert.equal(I.droppedWork(repo, 'f'.repeat(40), 'feat/other'), null, 'an installed commit not in this repository is not checked')
   branchOf(repo, 'feat/third', () => write(repo, 'mods/chatdeck/bin/b.mjs', 'b-third\n'))
   const rep = I.installDev(repo, 'feat/third', home, { installed: instC, replace: true, base: 'main' }); assert.equal(rep.ok, true, JSON.stringify(rep.stopped || rep.steps))
+})
+await t('what was tested is what gets installed, also when the branch moves meanwhile', () => {
+  const r2 = mkRepo('moves'); branchOf(r2, 'feat/m', () => { write(r2, 'mods/chatdeck/bin/a.mjs', 'tested\n'); write(r2, 'scripts/test-move.mjs', "import { spawnSync } from 'node:child_process'\nconst g = (...a) => spawnSync('git', ['-C', process.env.MOVE_REPO, ...a], { encoding: 'utf8' }).stdout.trim()\nif (process.env.MOVE_REPO) g('update-ref', 'refs/heads/feat/m', g('rev-parse', 'later'))\n") })
+  sh(r2, 'switch', '-q', '-c', 'later', 'feat/m'); write(r2, 'mods/chatdeck/bin/a.mjs', 'untested\n'); sh(r2, 'commit', '-qam', 'later'); sh(r2, 'switch', '-q', 'main'); const was = sh(r2, 'rev-parse', 'feat/m'), h = mkHome(r2)
+  process.env.MOVE_REPO = r2; let r; try { r = I.installDev(r2, 'feat/m', h) } finally { delete process.env.MOVE_REPO }
+  assert.equal(r.ok, true, I.installText('feat/m', r)); assert.notEqual(sh(r2, 'rev-parse', 'feat/m'), was, 'it moved'); assert.equal(readFileSync(join(h, 'mods/chatdeck/bin/a.mjs'), 'utf8'), 'tested\n'); assert.equal(r.commit, was)
+})
+await t('the release guard reads every commit, and not through the person\'s own diff tool', () => {
+  const git = (r) => (...a) => { const x = spawnSync('git', ['-C', r, ...a], { encoding: 'utf8' }); return { code: x.status, out: x.stdout } }, guard = { patterns: [{ line: 2, re: /foo-client/i }], authors: ['t@t'] }, rel = { tag: 'v1', title: 't', notes: 'n' }
+  const r3 = mkRepo('each'); sh(r3, 'switch', '-q', '-c', 'f'); write(r3, 'note.txt', 'for foo-client\n'); sh(r3, 'add', '-A'); sh(r3, 'commit', '-qm', 'one'); assert.match(Rl.releaseGuard(git(r3), guard, rel), /an added line in file/)
+  sh(r3, 'config', 'diff.external', 'true'); assert.match(Rl.releaseGuard(git(r3), guard, rel), /an added line in file/); write(r3, 'x.txt', 'foo-client\n'); sh(r3, 'add', 'x.txt'); assert.ok(Rl.commitDenyHits(git(r3), guard.patterns).length); sh(r3, 'reset', '-q', '--hard')
+  sh(r3, 'rm', '-q', 'note.txt'); sh(r3, 'commit', '-qm', 'two'); assert.match(Rl.releaseGuard(git(r3), guard, rel), /an added line of commit [0-9a-f]{9}/)
+  const r4 = mkRepo('eachname'); sh(r4, 'switch', '-q', '-c', 'f'); write(r4, 'foo-client.txt', 'x\n'); sh(r4, 'add', '-A'); sh(r4, 'commit', '-qm', 'one'); sh(r4, 'mv', 'foo-client.txt', 'ok.txt'); sh(r4, 'commit', '-qm', 'two'); assert.match(Rl.releaseGuard(git(r4), guard, rel), /a file name in one of the commits/)
 })
 rmSync(tmp, { recursive: true, force: true })
 if (!process.exitCode) process.stdout.write('installdev: ' + passed + ' tests passed\n')

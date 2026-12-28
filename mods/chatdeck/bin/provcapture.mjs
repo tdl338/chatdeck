@@ -35,9 +35,10 @@ export function realFile(f) {
   try { return join(realpathSync(dirname(f)), basename(f)) } catch { return f }
 }
 /** The key a file is stored under: its path inside the worktree (the same in every worktree and the main checkout, so one question finds all of them); the real path where it is outside the repository. */
-export function fileKey(root, file) {
-  const f = realFile(file)
-  const r = root ? realFile(root) : null
+export function fileKey(root, file, win = process.platform === 'win32') {
+  const sl = (p) => (win ? p.replace(/\\/g, '/') : p) // git names files with /, on Windows too
+  const f = sl(realFile(file))
+  const r = root ? sl(realFile(root)) : null
   return r && f.startsWith(r + '/') ? f.slice(r.length + 1) : f
 }
 const clip = (s, n) => (s == null ? null : s.length > n ? s.slice(0, n) : s)
@@ -64,8 +65,9 @@ function snapshot(root, session) {
     const st = statSync(src); utimesSync(idx, st.atime, st.mtime)
   } } } catch {}
   const env = { GIT_INDEX_FILE: idx }
-  if (git(root, ['add', '-A', '--', '.'], env).code !== 0) return null
+  if (git(root, ['add', '-A', '--', '.'], env).code !== 0) { try { rmSync(idx, { force: true }) } catch {} return null }
   const w = git(root, ['write-tree'], env)
+  try { rmSync(idx, { force: true }) } catch {} // made anew each time: left there, every conversation would keep one
   return w.code === 0 ? w.out.trim() : null
 }
 
@@ -308,7 +310,7 @@ export async function processEvent(ev) {
     if (after) P.setBaseline(db, s.id, after, null)
     // Compared only when the baseline is recent and the command did not just move other people's code in.
     if (before && after && before !== after && Date.now() - Date.parse(ev.at) < LAG_MS && !TREE_MOVERS.test(command)) {
-      const d = git(s.root, ['diff-tree', '-r', '-p', '-U1', '--no-color', '--no-ext-diff', '--no-renames', before, after])
+      const d = git(s.root, ['-c', 'core.quotePath=false', 'diff-tree', '-r', '-p', '-U1', '--no-color', '--no-ext-diff', '--no-renames', before, after])
       if (d.code === 0) files = parseUnified(d.out).map((f) => ({ file: join(s.root, f.file), hunks: f.patches.flatMap((p) => hunksOfPatch(p.oldStart, p.newStart, p.lines)) }))
     }
   } else {

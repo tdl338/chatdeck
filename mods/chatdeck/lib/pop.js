@@ -1,12 +1,11 @@
 // Popups from the status bar: details and actions for one piece of it.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, props, closeOverlay, exec, run, spaces, agents, checking, terminals, hc } from "herdr";
-import { S, send, kv, btn, effortName, fmtTokens, BIN, CLAUDE, mono, span } from "./common.js";
+import { theme, props, closeOverlay, exec, run, spaces, agents, checking } from "herdr";
+import { S, send, kv, btn, effortName, fmtTokens, BIN, CLAUDE, mono, span, openPath } from "./common.js";
 import { loadStatus } from "./status.js";
-
-const LEVELS = ["low", "medium", "high", "xhigh", "max"];
-const MODELS = [["fable", "Fable", "most capable"], ["opus", "Opus", "strong, a step below Fable"], ["sonnet", "Sonnet", "faster"], ["haiku", "Haiku", "fastest, cheapest"]];
+import { setModel, setEffort } from "./tune.js";
+import { MODELS, LEVELS } from "../bin/models.mjs";
 
 export class Pop extends View {
   init(_p, cx) {
@@ -37,30 +36,22 @@ export class Pop extends View {
     });
   }
   close() { closeOverlay(this.p.overlay); }
-  act(text, msg, cx) { send(this.p.addr, text); this.done = msg; cx.notify(); }
-  // bin/setmodel.mjs sends /model, answers Claude Code's "Switch model?" prompt and updates a team member's
-  // model label. It runs on its own, so a busy agent still switches after this popup closes.
+  act(text, msg, cx) {
+    if (this.done === "Sending…") return; // a double click sends once
+    this.done = "Sending…"; cx.notify();
+    cx.spawn(async (cx) => { const r = await send(this.p.addr, text); this.done = r.ok ? msg : r.blocked ? "The agent is waiting on a question: answer it first." : "Not sent: " + r.why; cx.notify(); });
+  }
   changeModel(alias, name, cx) {
-    const a = this.p.addr;
-    if (!a) return;
-    const helper = ("model-" + a).replace(/[^a-z0-9_-]/gi, "-").slice(0, 32);
-    // A switch still waiting on a busy agent holds the helper's name: end it first, so the latest choice wins.
-    hc(["kill", helper]).catch(() => {}).then(() => hc(["run", "--bg", "--name", helper, "--no-parent", "--outlive-parent", "--no-notify", "--json", "--", "node", BIN() + "/setmodel.mjs", a, alias]))
-      .then((r) => { if (r.code !== 0) { this.done = "Couldn't switch: " + String(r.stderr || r.stdout).trim().split("\n")[0].slice(0, 120); cx.notify(); } })
-      .catch(() => {});
+    if (!this.p.addr) return;
+    setModel(this.p.addr, alias).then((why) => { if (why) { this.done = "Couldn't switch: " + why; cx.notify(); } });
     this.done = "Switching to " + name + ". If the agent is busy it switches when the turn ends.";
     cx.notify();
   }
-  // Claude Code's /effort runs even mid-turn. A team member's label follows, so Coordination shows the new level.
   changeEffort(level, cx) {
-    const a = this.p.addr;
     this.done = "Setting effort to " + effortName(level) + "…"; cx.notify();
     cx.spawn(async (cx) => {
-      const r = await send(a, "/effort " + level);
-      if (r.ok) {
-        if (terminals().some((x) => x.address === a && x.labels?.["chatdeck.effort"])) await hc(["label", a, "chatdeck.effort=" + level]).catch(() => {});
-        this.setEffort = level; this.done = "Effort set to " + effortName(level) + ".";
-      } else this.done = r.blocked ? "The agent is waiting on a question: answer it, then set the effort." : "Couldn't set the effort: " + r.why;
+      const r = await setEffort(this.p.addr, level);
+      if (r.ok) { this.setEffort = level; this.done = "Effort set to " + effortName(level) + "."; } else this.done = r.blocked ? "The agent is waiting on a question: answer it, then set the effort." : "Couldn't set the effort: " + r.why;
       cx.notify();
     });
   }
@@ -120,7 +111,7 @@ export class Pop extends View {
     } else if (k === "outputs") {
       body.push(head("Outputs trimmed", "this session"), kv(t, "Tool outputs trimmed", st.trimmed ?? 0), kv(t, "Characters kept out of context", (st.trimmedChars ?? 0).toLocaleString()));
       body.push(note("Full copies are saved in ~/.claude/frugal/output/" + (b?.session_id ?? "<session>") + "/."));
-      body.push(h_flex().child(btn(t, "open-out", "Open saved outputs", () => { exec("explorer", [(CLAUDE() + "/frugal/output/" + (b?.session_id ?? "")).replace(/\//g, "\\")]).catch(() => {}); this.close(); })));
+      body.push(h_flex().child(btn(t, "open-out", "Open saved outputs", () => { openPath(CLAUDE() + "/frugal/output/" + (b?.session_id ?? "")); this.close(); })));
     } else if (k === "model") {
       const cur = (b?.model?.id || "").toLowerCase();
       body.push(head("Model", "for this conversation"));
@@ -142,9 +133,10 @@ export class Pop extends View {
     } else if (k === "branch") {
       const a = agents().find((x) => x.address === this.p.addr);
       const sp = spaces().find((s) => s.id === a?.space);
-      body.push(head(sp?.branch ?? "branch", this.git?.cwd ?? sp?.folder));
+      const name = sp?.branch || b?.workspace?.git_branch; // a team member has no space: its session knows the branch, as in the bar
+      body.push(head(name ?? "branch", this.git?.cwd ?? sp?.folder));
       if (this.git) body.push(kv(t, "Ahead of upstream", this.git.ahead), kv(t, "Uncommitted files", this.git.dirty));
-      body.push(h_flex().gap(8).child(btn(t, "copyb", "Copy name", (_e, cx) => { cx.write_to_clipboard(sp?.branch ?? ""); this.done = "Copied."; cx.notify(); })).child(btn(t, "changes", "Open Changes", () => { run("pane.split", { direction: "right", mod: "changes" }); this.close(); })));
+      body.push(h_flex().gap(8).child(btn(t, "copyb", "Copy name", (_e, cx) => { if (name) cx.write_to_clipboard(name); this.done = name ? "Copied." : "No branch is known here."; cx.notify(); })).child(btn(t, "changes", "Open Changes", () => { run("pane.split", { direction: "right", mod: "changes" }); this.close(); })));
     } else if (k === "session" || k === "weekly") {
       const rl = b?.rate_limits || {};
       body.push(head("Usage limits", "your plan"));

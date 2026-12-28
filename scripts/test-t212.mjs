@@ -229,7 +229,7 @@ await t('MUTATIONS: remove one guard and its test fails (the endpoint, the strip
   const m3 = mutated('bin/team.mjs', '...stripKeys(ghPrefix(cwd, role)), ', '...ghPrefix(cwd, role), ')
   assert.ok(await fails(m3, async (m) => { assert.equal(startArgv(join(m.copy, 'bin', 'team.mjs'), 'mut3' + (m.tag ? 'c' : 'm')).slice(0, 5).join(' '), 'env -u CHATDECK_ANTHROPIC_KEY -u ANTHROPIC_API_KEY') }), 'mutation 3 (member launch) was not caught')
   // 4. the gate: the environment-dump check is removed -> printenv gets through
-  const m4 = mutated('bin/gaterules.mjs', "const d = envDumpIn(raw); if (d)", "const d = null; if (d)")
+  const m4 = mutated('bin/gaterules.mjs', "const d = envDumpIn(bareWords(raw)); if (d)", "const d = null; if (d)")
   assert.ok(await fails(m4, async (m) => { const { keyRule: k } = await import(pathToFileURL(m.file).href + '?m4' + m.tag); assert.ok(k('Bash', { command: 'printenv' })) }), 'mutation 4 (env dump) was not caught')
   // 5. the gate: the variable-name check is removed
   const m5 = mutated('bin/gaterules.mjs', "if (KEY_NAMES.test(text)) return", "if (false) return")

@@ -5,9 +5,9 @@
 //   wake-causes.jsonl   what started a turn: appended by team.mjs (a message, a report, a resume) and by the watchdog (each nudge).
 // The watchdog reads both when a member's turn ends and writes the wake line. A turn shorter than the watchdog's 20 s look is not seen.
 // `team usage --wakes [--since 7d]` reads them back (reportOf / formatReport), with the Jev override rate from the team log.
-import { appendFileSync, readFileSync, openSync, readSync, fstatSync, closeSync, mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { appendFileSync, readFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs'
 import { teamFile, now } from './teamkit.mjs'
+import { trimOld } from './logarchive.mjs'
 import { byRole } from './jev.mjs'
 import { usageCost } from './prices.mjs'
 
@@ -19,7 +19,7 @@ export const START_WINDOW_MS = 600000
 // Kinds of log entry by a member that count as progress for a nudged turn (task moves and checkpoints are 'task' entries); a commit counts too.
 const PROGRESS_KINDS = ['task']
 
-const addLine = (path, rec) => { try { mkdirSync(dirname(path), { recursive: true }); appendFileSync(path, JSON.stringify(rec) + '\n') } catch {} }
+const addLine = (path, rec) => { try { appendFileSync(path, JSON.stringify(rec) + '\n') } catch {} }
 const readLines = (path) => { try { return readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { return [] } }
 
 /** Record what is about to wake `to` (a member name). cause: 'report' | 'message' | 'nudge:<kind>' | 'resume' | 'limit carry-on' | 'other'. Never throws. */
@@ -29,6 +29,8 @@ export function noteCause(team, to, cause, from) {
 }
 export const readCauses = (team) => readLines(teamFile(team, CAUSES))
 export const readWakes = (team, sinceMs = 0) => readLines(teamFile(team, WAKES)).filter((w) => Date.parse(w.at) >= sinceMs)
+/** Both files only grow and are read whole: causes matter for minutes, wakes for the reports (--since, the replay). */
+export function trimWakes(team) { try { trimOld(teamFile(team, CAUSES), { days: 7, minBytes: 256 * 1024 }); trimOld(teamFile(team, WAKES), { days: 180, minBytes: 2 * 1024 * 1024 }) } catch {} }
 export const appendWake = (team, rec) => addLine(teamFile(team, WAKES), rec)
 
 /** The cause of the turn `member` started (noticed at `startMs`): the earliest unconsumed cause noted up to then and within CAUSE_WINDOW_MS
@@ -45,7 +47,7 @@ export function causeFor(causes, member, startMs, cursorMs = 0, win = CAUSE_WIND
 /** Tokens a transcript recorded between two times: each model response once (Claude Code writes one record per content block with the same
  *  message id and usage). in: new input tokens; out: output; cache: cache reads and writes. Reads at most the last 16 MB. */
 export function turnTokens(path, sinceMs, untilMs = Infinity) {
-  const z = { in: 0, out: 0, cacheRead: 0, cacheWrite: 0, calls: 0, model: null }
+  const z = { in: 0, out: 0, cacheRead: 0, cacheWrite: 0, calls: 0, model: null, usd: null }
   if (!path) return z
   let text = ''
   try {
@@ -58,10 +60,14 @@ export function turnTokens(path, sinceMs, untilMs = Infinity) {
     let e; try { e = JSON.parse(l) } catch { continue }
     if (e.type !== 'assistant' || !e.message || !e.message.usage || e.isSidechain) continue
     const at = Date.parse(e.timestamp || ''); if (!(at >= sinceMs && at <= untilMs)) continue
-    seen.set(e.message.id || e.uuid || l.length + ':' + at, e.message.usage)   // the last record of a response carries its final output count
+    seen.set(e.message.id || e.uuid || l.length + ':' + at, { u: e.message.usage, model: e.message.model })   // the last record of a response carries its final output count
     if (e.message.model && e.message.model !== '<synthetic>') z.model = e.message.model   // the model of the turn's last response
   }
-  for (const u of seen.values()) { z.in += u.input_tokens || 0; z.out += u.output_tokens || 0; z.cacheRead += u.cache_read_input_tokens || 0; z.cacheWrite += u.cache_creation_input_tokens || 0; z.calls++ }
+  // Priced request by request: a model's higher price above a size counts for each request's own size, not for the turn's sum.
+  for (const { u, model } of seen.values()) {
+    const h1 = (u.cache_creation && u.cache_creation.ephemeral_1h_input_tokens) || 0, d = model && model !== '<synthetic>' ? usageCost(model, { input: u.input_tokens, output: u.output_tokens, cacheRead: u.cache_read_input_tokens, cacheWrite5: Math.max(0, (u.cache_creation_input_tokens || 0) - h1), cacheWrite1h: h1 }) : null
+    if (d != null) z.usd = (z.usd || 0) + d
+    z.in += u.input_tokens || 0; z.out += u.output_tokens || 0; z.cacheRead += u.cache_read_input_tokens || 0; z.cacheWrite += u.cache_creation_input_tokens || 0; z.calls++ }
   return z
 }
 
@@ -79,7 +85,7 @@ export function progressOf({ log, member, sinceMs, untilMs, headBefore, headAfte
 /** Build the wake line at the end of a turn. */
 export function wakeRecord({ member, role, session, cause, startMs, endMs, tokens, progress, model, effort }) {
   return { at: new Date(endMs).toISOString(), member, role: role || null, session: session || null, cause: cause.cause, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(cause.from ? { from: cause.from } : {}), ...(cause.inferred ? { inferred: true } : {}), ...(cause.also ? { also: cause.also } : {}),
-    secs: Math.max(0, Math.round((endMs - startMs) / 1000)), tok: { in: tokens.in, out: tokens.out, cacheRead: tokens.cacheRead, cacheWrite: tokens.cacheWrite, calls: tokens.calls },
+    secs: Math.max(0, Math.round((endMs - startMs) / 1000)), tok: { in: tokens.in, out: tokens.out, cacheRead: tokens.cacheRead, cacheWrite: tokens.cacheWrite, calls: tokens.calls }, ...(tokens.usd != null ? { usd: Number(tokens.usd.toFixed(6)) } : {}),
     ...(progress ? { payoff: progress.progress ? 'progress' : 'noop', ...(progress.via.length ? { via: progress.via } : {}) } : {}) }
 }
 export const isNudge = (c) => /^nudge:/.test(c) || c === 'limit carry-on'
@@ -94,7 +100,8 @@ export function jevOverrides(log) {
 }
 
 /** Dollars at API list prices for one wake (null: no model recorded, or one the price table does not know). An estimate: a subscription is not billed per token. */
-export const wakeUsd = (w) => w.model ? usageCost(w.model, { input: w.tok.in, output: w.tok.out, cacheRead: w.tok.cacheRead, cacheWrite5: w.tok.cacheWrite }) : null
+// A line from before usd was kept: its average request, times how many there were.
+export const wakeUsd = (w) => { if (w.usd != null) return w.usd; const n = w.tok.calls || 1, d = w.model ? usageCost(w.model, { input: w.tok.in / n, output: w.tok.out / n, cacheRead: w.tok.cacheRead / n, cacheWrite5: w.tok.cacheWrite / n }) : null; return d == null ? null : d * n }
 const bump = (m, k, w) => { const r = m[k] || (m[k] = { wakes: 0, tokens: 0, out: 0, cache: 0, secs: 0, usd: 0, usdWakes: 0 }); const d = wakeUsd(w); if (d != null) { r.usd += d; r.usdWakes++ } r.wakes++; r.tokens += total(w); r.out += w.tok.out || 0; r.cache += (w.tok.cacheRead || 0) + (w.tok.cacheWrite || 0); r.secs += w.secs || 0 }
 /** Totals by cause and by member, wasted nudges, the Jev override rate. wakes: lines of wakes.jsonl (several teams allowed); log: team log entries. */
 export function reportOf(wakes, log = []) {

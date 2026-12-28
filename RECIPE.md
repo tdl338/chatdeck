@@ -26,11 +26,13 @@ The window has no system title bar (`titlebar: none`, traffic lights at 14,12 on
     - Top to bottom:
       - **Dashboard.** The first row, the same 40px header row as Coordination: a grid icon and "Dashboard". When something needs you, a `blocked` pill with `#1a1205` text shows the count; clicking the pill goes to the next one (its tooltip names it), clicking the rest of the row opens the Dashboard page. The folded strip shows the icon and the pill.
       - **Coordination.** An icon and title, a "+" for a new team, and "N need you" in `blocked` when team members are blocked. Its teams are listed under it.
-      - **Spaces.** A "Rearrange" / "Done" toggle and a "+".
+      - **Spaces.** A "Rearrange" / "Done" toggle, a broom (Clean up) and a "+".
         - Each space is a folding section: name, shortened folder and git branch in mono, a "+" to start a conversation there, and coloured dots for agents not shown.
         - **Live conversation rows, 44px:** a status dot, the conversation's name, then "claude · <status>" and an age ("1m", "2h", "2d"). They also show an unread count, and "· Draft" in italic `#c9a96e` when there's unsent text.
         - **Ended conversations:** listed after the live ones with a hollow dot and their age. The first 5 show, then "Show N more", then "Archived (N)".
-        - "No agents yet" when a space is empty.
+        - "No agents yet" when a space is empty, "Everything here is hidden" when all of it is.
+      - **Hidden (N)**, last in the list and only when something is hidden: the hidden spaces (each unfolds to its conversations), teams and conversations. What needs you is shown in its normal place meanwhile.
+      - **Commands,** above Settings, opens Herdr's command palette and shows its key.
       - **Settings,** pinned at the bottom under a padded 1px separator (opens Herdr's settings). The folded strip shows a gear.
   - **Work column.**
     - **Top bar, 44px.**
@@ -83,6 +85,7 @@ The window has no system title bar (`titlebar: none`, traffic lights at 14,12 on
     - Resume (ended chats only)
     - Rename…
     - a separator
+    - Hide ("Hide · 2 agents keep running"), or Show in sidebar for something hidden; also for spaces and teams
     - Archive, or Archive… for a running chat
     - Delete… in `blocked`
   - Archiving or deleting a running chat asks first, closes its tab (ending the agent) and then archives it, or moves its log to `chatdeck-data/trash`.
@@ -131,10 +134,12 @@ The window has no system title bar (`titlebar: none`, traffic lights at 14,12 on
   - `rail` (lib/rail.js)
   - `chat` (lib/chat.js); also `digest`, the floating card
   - `status` (lib/status.js)
-  - `coord` (lib/coord.js)
-  - overlays: `search` (lib/search.js), `pop` (status popups, lib/pop.js) and `rowmenu` (lib/rowmenu.js)
+  - the list that opens on "/" in a message box: lib/slash.js for `chat` and `coord` alike, with bin/slash.mjs (what matches) and bin/slashio.mjs (asks Claude Code what there is).
+  - `coord` (lib/coord.js); its graph and Night View (lib/nightview.js) draw with the same parts, lib/map.js; where they go is worked out in bin/teammap.mjs, which the phone page's team map (phone/universe.js) uses too; Night View and the phone page (phone/, bin/phone.mjs; its window is lib/phone.js, specs/phone-page.md) share their words and colours, bin/looks.mjs
+  - overlays: `search` (lib/search.js), `pop` (status popups, lib/pop.js), `rowmenu` (lib/rowmenu.js), `copy` (the Copy menu, lib/copy.js), `setup` (the quick start, lib/setup.js with bin/setup.mjs), `awake` (keeping the computer awake, lib/awake.js) and `night` (the Night Shift window, lib/night.js with bin/nightdesk.mjs) and `nightview` (Night View, lib/nightview.js with bin/nightview.mjs, specs/night-view.md) and `skills` (the Skills window, lib/skills.js with bin/skills.mjs, specs/skills-window.md)
+  - Night Shift (specs/night-shift.md): `bin/nightshift.mjs` runs a shift, started by the window or from a terminal; `nightmorning` keeps or sets aside its work; `nightguard`, `nightrepo`, `nightlead`, `nightstate`, `nightdocs`, `nightsample` and `nightdemo` beside it
 
-  Parts share state through `setShared` keys prefixed `chatdeck.`: current address, mode, view per conversation, unread, queue, archived, names and so on. Its `mod.json` is `place: none`, with palette entries for search, the three views and the sidebar toggle.
+  Parts share state through `setShared` keys prefixed `chatdeck.`: current address, mode, view per conversation, unread, queue, archived, hidden, names and so on. Its `mod.json` is `place: none`, with palette entries for search, the three views and the sidebar toggle.
 - **`chatdeck-toast`** is the notification toast.
 
 **`herdr` functions:**

@@ -1,6 +1,7 @@
 // Jev client shared by the Chatdeck scripts (same API and rules as the Frugal plugin).
 export const JEV_URL = 'https://api.typesafe.ai/v1/systemone'
-export const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
+import { LEVELS } from './models.mjs'
+export { LEVELS }
 // Mechanical work: the steps are known and only have to be carried out. Smaller model, lowest effort. Ambiguous work (unclear cause, a design choice, a spec that
 // has to be interpreted) is the opposite: the larger model. When unsure which it is, the smaller model for mechanical work and the larger for ambiguous.
 export const MECHANICAL_WORK = 'running a named script or command, re-running tests, changelog or version edits, installing or verifying, renames, formatting'
@@ -107,7 +108,15 @@ export function readScore(a) {
 export const LARGE_CONTEXT_KB = 4096, LARGE_CONTEXT_TURNS = 80, LARGE_CONTEXT_TOKENS = 150000
 export const largeContext = (c) => Boolean(c) && ((c.tokens != null ? c.tokens >= LARGE_CONTEXT_TOKENS : c.kb >= LARGE_CONTEXT_KB) || (c.turns != null && c.turns >= LARGE_CONTEXT_TURNS))
 /** How many of these files (repo-relative paths) the task text names, by path or by file name. */
-export function taskOverlap(files, text) { const t = String(text || '').replace(/\\/g, '/'); return files.filter((f) => t.includes(f) || t.includes(f.split('/').pop())).length }
+export function taskOverlap(files, text) {
+  // "@lib/log.js" is how a file is mentioned to Claude Code; a.js/b.js and a.js+b.js are two files.
+  const t = String(text || '').replace(/\\/g, '/').replace(/(^|[\s(,"'`])@(?=[\w./])/g, '$1').replace(/(^|\s)\.{3}\//g, '$1').replace(/(\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|swift|css|scss|html|vue|svelte|md|json|ya?ml)[/+]|\.(?:cc?|cpp|h|hpp|kt|php|cs|sh|toml|txt)\/(?=[\w-]+\.(?:cc?|cpp|h|hpp|kt|php|cs|sh|toml|txt)\b)|\.[a-z]{1,4}\+)(?=[\w-]+\.[a-z]{1,4}\b)/gi, (m) => m.slice(0, -1) + ' ')
+  return files.filter((f) => { // the name as a word of its own (not log.mjs in changelog.mjs), and a path written before it must be this file's
+    const name = f.split('/').pop().replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+    for (const m of t.matchAll(new RegExp('(?<![\\p{L}\\p{N}_./@~+-])((?:[\\p{L}\\p{N}_.@~+-]*/)*)' + name + '(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}_])', 'gu'))) { const said = m[0].replace(/^(?:\.{0,2}\/)+/, ''); if (said === f || f.endsWith('/' + said) || said.endsWith('/' + f)) return true }
+    return t.includes(f) && f.includes('/') && new RegExp('(?<![\\p{L}\\p{N}_.-])' + f.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&') + '(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}_])', 'u').test(t) // a folder name with other signs in it
+  }).length
+}
 
 /** B10 (d): closed members whose files the new task names, best first. ended: endedOf(); filesOf(name) -> repo-relative files or null; kbOf(name) -> context KB or null.
  * Score = files named, less a resume cost: a member whose conversation is large and stale is slower and dearer to bring back (B10 b). Only live-resumable ones (a session id, not resumed yet). */

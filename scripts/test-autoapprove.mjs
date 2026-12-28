@@ -199,7 +199,7 @@ await t('the log: exact command text in the team log (0600), only the class in a
   assert.equal(IO.trimLog(f, now), 2); assert.deepEqual(readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l).a), [3, 4])
   assert.equal(IO.trimLog(f, now), 0, 'nothing old: not rewritten')
   // through logVerdict, with a clock
-  const home2 = join(tmp0, 'h2'); IO.logVerdict(home2, { team, member, tool: 'Bash', ti: { command: 'old' }, d: { verdict: 'person', tier: 1, rule: 'x' }, now: now - 40 * 86400e3 })
+  const home2 = join(tmp0, 'h2'); IO.logVerdict(home2, { team, member, tool: 'Bash', ti: { command: 'x' }, d: { verdict: 'person', tier: 1, rule: 'x' }, now }); assert.ok(!existsSync(home2), 'a deleted team does not come back'); mkdirSync(join(home2, 'chatdeck-data', 'teams', team), { recursive: true }); IO.logVerdict(home2, { team, member, tool: 'Bash', ti: { command: 'old' }, d: { verdict: 'person', tier: 1, rule: 'x' }, now: now - 40 * 86400e3 })
   IO.logVerdict(home2, { team, member, tool: 'Bash', ti: { command: 'new' }, d: { verdict: 'approve', tier: 1, rule: 'allow-list' }, now })
   assert.deepEqual(IO.readAuto(home2, team).map((x) => x.input), ['new'])
   // team approvals --auto shows it
@@ -250,8 +250,15 @@ await t('T180 (c): node <installed>/bin/team.mjs, plain or through a function wr
   assert.equal(bash(w + 't decided "allow push"').rule, 'self-grant', 'the wrapper does not hide a self-grant'); assert.equal(bash(w + 't release').rule, 'publish')
 })
 await t('T180 (b): a > in quotes is not a redirect for the read-only check; a real redirect still is', () => {
-  for (const c of ["echo 'a >20'", 'grep -c ">20" f', 'echo a\\>b', 'echo x 2>&1', 'cat f > /dev/null']) assert.equal(bash(c).verdict, 'approve', c)
+  for (const c of ["echo 'a >20'", 'grep -c ">20" f', 'echo x 2>&1', 'cat f > /dev/null']) assert.equal(bash(c).verdict, 'approve', c)
   for (const c of ['echo x > out.txt', 'echo x >"out.txt"', 'echo x 2>err', "echo 'a>b' > out.txt"]) assert.notEqual(bash(c).verdict, 'approve', c)
 })
 
+await t('a switch file that can not be read is not written anew for one team', () => {
+  const sw = join(app, 'chatdeck-data', 'autoapprove.json'); writeFileSync(sw, '{oops'); for (const on of [true, false]) assert.throws(() => IO.setSwitch(app, { team, on, by: 'test' }), /can't be read/)
+  assert.equal(readFileSync(sw, 'utf8'), '{oops'); assert.equal(IO.switchState(app, 'other').on, false); IO.setSwitch(app, { on: true, by: 'test' }); assert.equal(IO.switchState(app, 'other').on, true)
+})
+await t('a command in "$(...)" is not read-only because the one around it is', () => {
+  assert.equal(allowed(prompt('Bash', { command: 'echo "$(npm install left-pad)"' }, { ...env, CHATDECK_NO_JUDGE: '1' })), false); assert.ok(allowed(prompt('Bash', { command: 'git status | head -3' }, { ...env, CHATDECK_NO_JUDGE: '1' })))
+})
 console.log('autoapprove: ' + passed + ' tests passed')

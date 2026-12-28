@@ -4,16 +4,17 @@
 // Developer mode only (team dev on): with it off this prints {"error":...} and exits 1. Read-only: the actions of the modal call heal.mjs.
 // Counts, ids and paths only. The Jev key, the helper's token and the content of any conversation are never read into the answer.
 // The mod cannot import this (it runs in Herdr, not node), so it is a command; the pure functions are exported for scripts/test-devinfo.mjs.
-import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync, existsSync, statSync, realpathSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { developerOn } from './devmode.mjs'
 import { KNOWN_RECORDS, KNOWN_BLOCKS, KNOWN_TOOLS } from './known.mjs'
 import { readLogSince } from './logarchive.mjs'
 import { entries as unhandledEntries, summarize, logFile as unhandledFile } from './unhandled.mjs'
 import { KINDS, allowedKinds } from './gaterules.mjs'
+import { decisionsOf } from './decisions.mjs'
 import { statsOf, jevOn, reworkWarnings } from './jev.mjs'
 import { approvalsOf } from './stats.mjs'
 
@@ -112,7 +113,7 @@ async function stats(team) {
 // ---- 6. gate and decisions
 export function gateInfo(team) {
   const decisions = readJson(join(data(), 'teams', team, 'decisions.json'), [])
-  const allowed = allowedKinds(Array.isArray(decisions) ? decisions : [])
+  const allowed = allowedKinds(decisionsOf(team))
   return { team, kinds: KINDS.map((k) => ({ kind: k, state: k === 'rm' ? (allowed.has(k) ? 'allowed' : 'asks you') : allowed.has(k) ? 'allowed' : 'refused' })), decisions: (Array.isArray(decisions) ? decisions : []).slice(-12).reverse().map((d) => ({ id: d.id, at: d.at, text: String(d.text || '').split('\n')[0].slice(0, 120) })), approvals: approvalsInfo(team) }
 }
 // Permission prompts and gate outcomes of the last 7 days (bin/approvals.mjs): counts and normalised classes only. Suggestions only; nothing is added to any rule here.
@@ -162,4 +163,4 @@ async function main(argv) {
   process.stdout.write(JSON.stringify(r).replace(/[\u0080-￿]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) + '\n')
   if (r.error) process.exitCode = 1
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2))
+if (process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) } catch { return false } })()) main(process.argv.slice(2))

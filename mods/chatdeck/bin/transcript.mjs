@@ -10,8 +10,11 @@
 // With --cache it keeps what it worked out in that folder and, next time, reads only what the log gained
 // since (the log is only ever added to). With --have <size>, the size the caller's copy was made at, it
 // prints { same: true } when nothing was added.
+// With --full <item id|all> nothing is cut and no cache is used: { full: true, items } holds that item (a step with its input as given),
+// or with "all" every message of the conversation. For copying.
 import { openSync, readSync, closeSync, fstatSync, readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, statSync, unlinkSync, realpathSync } from 'node:fs'
 import { unhandled } from './unhandled.mjs'
+import { isCompaction } from './usage.mjs'
 import { KNOWN_RECORDS, KNOWN_BLOCKS } from './known.mjs'
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
@@ -24,11 +27,12 @@ try {
 const [path, ...rest] = args
 const opt = (k) => { const i = rest.indexOf(k); return i >= 0 ? rest[i + 1] : undefined }
 const turnsWanted = Number(opt('--turns')) || 40
-const cacheDir = opt('--cache') || null
+const full = opt('--full') || null
+const cacheDir = full ? null : opt('--cache') || null
 const have = opt('--have') != null ? Number(opt('--have')) : null
 if (!path) return JSON.stringify({ error: 'no path' })
 
-const clip = (s, n) => (s.length > n ? s.slice(0, n) + '…' : s)
+const clip = (s, n) => (!full && s.length > n ? s.slice(0, n) + '…' : s)
 const lines = (s) => (s ? String(s).split('\n').length : 0)
 const textOf = (content) => {
   if (typeof content === 'string') return content
@@ -129,7 +133,7 @@ function feed(o) {
   if (o.timestamp) m.updated = o.timestamp
   if (o.type === 'ai-title' && o.aiTitle) m.title = o.aiTitle
   if (o.type === 'ai-title' && o.title) m.title = o.title
-  if (o.type === 'system' && (o.subtype === 'compact_boundary' || /compact/i.test(o.subtype || ''))) { m.compactions++; const cm = o.compactMetadata || {}; add({ k: 'compact', id: o.uuid, ts: o.timestamp, trigger: cm.trigger || null, pre: cm.preTokens || null, post: cm.postTokens || null, summary: null }); return }
+  if (isCompaction(o)) { m.compactions++; const cm = o.compactMetadata || {}; add({ k: 'compact', id: o.uuid, ts: o.timestamp, trigger: cm.trigger || null, pre: cm.preTokens || null, post: cm.postTokens || null, summary: null }); return }
   if (o.type === 'file-history-snapshot') { add({ k: 'checkpoint', ts: o.timestamp || m.updated, id: o.messageId || o.snapshot?.messageId || null }); return }
   if (o.isSidechain) return
   // A message that arrived while the agent was working: Claude Code hands it over between tool calls.
@@ -177,6 +181,7 @@ function feed(o) {
         if (SKIP.has(c.name)) continue
         const d = describe(c.name, c.input)
         const t = { k: 'tool', id: c.id, ts: o.timestamp, name: c.name, ...d, detail: clip(detailOf(c.name, c.input), 2500), result: null, error: false }
+        if (full) t.input = c.input
         byTool.set(c.id, t)
         add(t)
       }
@@ -197,7 +202,7 @@ for (let pos = st.offset; pos < size;) {
   const buf = carry.length ? Buffer.concat([carry, got]) : got
   const nl = buf.lastIndexOf(10)
   if (nl < 0) { carry = buf; continue }
-  for (const line of buf.toString('utf8', 0, nl).split('\n')) { if (!line) continue; try { feed(JSON.parse(line)) } catch {} }
+  for (const line of buf.toString('utf8', 0, nl).split('\n')) { if (!line || (full && full !== 'all' && !line.includes(full))) continue; try { feed(JSON.parse(line)) } catch {} }
   st.offset += nl + 1
   carry = buf.subarray(nl + 1)
 }
@@ -220,6 +225,7 @@ if (cacheFile && (st.offset !== start || st.size !== size)) {
   } catch {}
 }
 closeSync(fd); fd = undefined
+if (full) return JSON.stringify({ full: true, items: st.items.filter((it) => (full === 'all' ? it.k === 'user' || it.k === 'text' : it.id === full)) })
 
 // Print the last N turns. Stay well under the 8 MiB a mod can read back: drop the oldest until it fits.
 const firstKept = cutAt(st.items, turnsWanted)

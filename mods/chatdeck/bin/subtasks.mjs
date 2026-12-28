@@ -73,7 +73,7 @@ export function childLine(t) {
 }
 
 /** Commits a child left (its done commit, or the commits recorded at done). */
-export const childCommits = (t) => [...new Set([...(t.commits || []), ...(t.done && t.done.commit ? [t.done.commit] : [])].filter(Boolean))]
+export const childCommits = (t) => [...new Set([...(t.commits || []), ...(t.done && t.done.commit ? [...(t.done.others || []), t.done.commit] : [])].filter(Boolean))]
 
 /** `team task tree`: the task and its children (and their helper parts), indented, with status, owner and the step a child came from. */
 export function treeText(tasks, id) {

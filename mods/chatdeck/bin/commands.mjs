@@ -36,10 +36,6 @@ export function merge(user) {
 }
 /** Ours are typed as /cd-<id> so they never collide with Claude Code's own slash commands. */
 export const slashName = (c) => '/cd-' + c.id
-export function filterCmds(list, q) {
-  const s = String(q || '').toLowerCase().replace(/^\/(cd-?)?/, '')
-  return s ? list.filter((c) => c.id.includes(s) || c.name.toLowerCase().includes(s)) : list
-}
 export const fill = (text, vars = {}) => String(text).replace(/\{(\w+)\}/g, (m, k) => (vars[k] != null && vars[k] !== '' ? String(vars[k]) : m))
 export const placeholders = (text) => [...new Set([...String(text).matchAll(/\{(\w+)\}/g)].map((m) => m[1]))]
 /** A team command's argv with the placeholders filled, and what is still missing. */
@@ -48,4 +44,22 @@ export function resolveArgv(c, vars) {
   return { argv, missing }
 }
 /** The exact line shown in the confirm dialog (words with spaces quoted). */
-export const commandLine = (argv) => argv.map((a) => (/[\s"']/.test(a) ? JSON.stringify(a) : a)).join(' ')
+export const commandLine = (argv) => argv.map((a) => (a === '' || /[\s"']/.test(a) ? '"' + a.replace(/\\(?=\\|"|$)|"/g, '\\$&') + '"' : a)).join(' ')
+/** The words of a typed line, the way back from commandLine: "..." and '...' hold spaces, \" and \\ inside "..." are a quote and a backslash (any other backslash, as in C:\dir, is itself). null when a quote is not closed. */
+export function splitLine(line) {
+  const out = []; let word = null, q = ''
+  const s = String(line)
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (q) {
+      if (c === q) q = ''
+      else if (q === '"' && c === '\\' && (s[i + 1] === '"' || s[i + 1] === '\\')) word += s[++i]
+      else word += c
+    } else if (c === '"' || c === "'") { q = c; word ??= '' }
+    else if (/\s/.test(c)) { if (word !== null) out.push(word); word = null }
+    else word = (word ?? '') + c
+  }
+  if (q) return null
+  if (word !== null) out.push(word)
+  return out
+}

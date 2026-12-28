@@ -31,7 +31,7 @@ await t('permissionsText: allowed, standing, closed, asks', () => {
 await t('allow and forbid: every decision is in decisions.json, the log has one line per change of state', () => {
   decided('allow install (the person said: go ahead)')
   assert.equal(logLines().length, 1); assert.match(logLines()[0].text, /permissions: install allowed/)
-  decided('allow install'); decided('allow install, again')
+  decided('allow install'); decided('allow install -- again')
   assert.equal(logLines().length, 1, 'a repeat changes nothing, so nothing is logged'); assert.equal(decisions().length, 3, 'but it is recorded')
   decided('forbid install -- after install-dev feat/x'); assert.equal(logLines().length, 2); assert.match(logLines()[1].text, /permissions: install closed/)
   decided('forbid install'); decided('forbid install and rm'); assert.equal(logLines().length, 2, 'forbid of what is already closed: no line')

@@ -127,7 +127,7 @@ await t('T220: the Graph labels a parent-owner -> child-owner edge with the chil
     { id: 'T9', title: 'Parent', status: 'doing', owner: 'dev', history: [], updated: now },
     { id: 'T10', title: 'Docs', status: 'doing', owner: 'ops', parent: 'T9', root: 'T9', step: 2, history: [], updated: now },
     { id: 'T11', title: 'Done kid', status: 'done', owner: 'qa', parent: 'T9', root: 'T9', history: [], updated: now }] },
-    pair: null, cardMenu: null, edgeCounts: () => [], statusText: () => 'idle', memberInfo: () => ({}), memberTip: () => '', longRun: () => null, resumable: () => [], stoppedNames: () => new Set(), teamId: () => 'tm', waitingOn: () => [] })
+    pair: null, cardMenu: null, log: [], statusText: () => 'idle', memberInfo: () => ({}), memberTip: () => '', longRun: () => null, resumable: () => [], stoppedNames: () => new Set(), teamId: () => 'tm', waitingOn: () => [] })
   const ms = [{ name: 'lead', role: 'lead', address: 't1', status: 'idle', model: 'opus', effort: 'high' }, ...['dev', 'ops', 'qa'].map((n, i) => ({ name: n, role: 'implementer', address: 't' + (i + 2), parent: 't1', status: 'idle', model: 'sonnet', effort: 'medium' }))]
   const { out, bad } = texts(c.graph(theme, ms))
   assert.equal(bad.length, 0, 'non-view child')

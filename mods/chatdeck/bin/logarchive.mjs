@@ -3,14 +3,14 @@
 // - Kept in the log whatever their age, so the readers that look for "the latest" still find it: per member the last two start/resume entries and the
 //   last stop, and the entry with the highest task number.
 // - Readers that need history (stats, digest --since, team log --all) use readLogSince/readLogAll, which add the archive files when the window reaches back past the log.
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, renameSync, rmSync, openSync, closeSync, existsSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, renameSync, rmSync, openSync, closeSync, readSync, fstatSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 const sleep = (ms) => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } catch {} }
 const LOCK_STALE_MS = 15000, LOCK_WAIT_MS = 5000
-/** Runs fn with the team's log lock held. A lock older than 15 s is a dead holder's and is taken over; after 5 s of waiting fn runs anyway (an append is never refused). */
-export function withLogLock(dir, fn) {
-  mkdirSync(dir, { recursive: true })
+/** Runs fn with the team's log lock held. A lock older than 15 s is a dead holder's and is taken over; after 5 s of waiting fn runs anyway (an append is never refused). make: false when a folder that is gone must stay gone. */
+export function withLogLock(dir, fn, { make = true } = {}) {
+  if (make) mkdirSync(dir, { recursive: true })
   const lock = join(dir, 'log.lock'), t0 = Date.now()
   let held = false
   for (;;) {
@@ -23,7 +23,32 @@ export function withLogLock(dir, fn) {
   }
   try { return fn() } finally { if (held) rmSync(lock, { force: true }) }
 }
-export function appendLogLine(dir, entry) { withLogLock(dir, () => appendFileSync(join(dir, 'log.jsonl'), JSON.stringify(entry) + '\n')) }
+// A team that was deleted has no log any more: the entry is dropped, and the folder does not come back.
+export function appendLogLine(dir, entry) {
+  if (!existsSync(dir)) return
+  try { withLogLock(dir, () => { const f = join(dir, 'log.jsonl'); appendFileSync(f, (cutShort(f) ? '\n' : '') + JSON.stringify(entry) + '\n') }, { make: false }) } catch (e) { if (existsSync(dir)) throw e }
+}
+/**
+ * Drops the lines older than days from a file that only grows (one JSON entry per line, its time in t or at), once it is over minBytes. A line without a time stays, a damaged one goes.
+ * Other programs append without a lock: what they added while this ran is taken along. Returns how many lines went.
+ */
+export function trimOld(file, { days, minBytes = 1024 * 1024, nowMs = Date.now() }) {
+  let size; try { size = statSync(file).size } catch { return 0 }
+  if (size < minBytes) return 0
+  const buf = readFileSync(file), end = buf.lastIndexOf(10) + 1, cut = nowMs - days * 24 * 3600 * 1000
+  const lines = buf.subarray(0, end).toString('utf8').split('\n').filter(Boolean)
+  const kept = lines.filter((l) => { try { const e = JSON.parse(l); return !(Date.parse(e.t || e.at) < cut) } catch { return false } })
+  if (kept.length === lines.length) return 0
+  const tmp = file + '.' + process.pid + '.tmp', mode = statSync(file).mode & 0o777
+  writeFileSync(tmp, kept.length ? kept.join('\n') + '\n' : '', { mode })
+  appendFileSync(tmp, readFileSync(file).subarray(end)); renameSync(tmp, file)
+  return lines.length - kept.length
+}
+// The last line was never finished (a power loss, a full disk): the next entry starts on a line of its own, so only that one is lost.
+function cutShort(f) {
+  let fd; try { fd = openSync(f, 'r') } catch { return false }
+  try { const n = fstatSync(fd).size, b = Buffer.alloc(1); return n > 0 && readSync(fd, b, 0, 1, n - 1) === 1 && b[0] !== 10 } catch { return false } finally { closeSync(fd) }
+}
 
 const parse = (text) => text.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean)
 const readFile = (f) => { try { return readFileSync(f, 'utf8') } catch { return '' } }
@@ -53,6 +78,7 @@ export function archiveLog(dir, { days = 30, keep = 2000, force = false, nowMs =
     try { const m = JSON.parse(readFileSync(mark, 'utf8')); if (nowMs - m.at < 24 * 3600 * 1000) return { skipped: 'done today' } } catch {}
   }
   return withLogLock(dir, () => {
+    if (!existsSync(file)) return { skipped: 'no log' }
     const text = readFileSync(file, 'utf8'), end = text.lastIndexOf('\n') + 1, rest = text.slice(end) // a half-written last line stays as it is
     const items = text.slice(0, end).split('\n').filter(Boolean).map((l) => { try { return { l, e: JSON.parse(l) } } catch { return { l, e: null } } })
     const cut = new Date(nowMs - days * 24 * 3600 * 1000).toISOString(), pin = new Set(), starts = new Map(), stops = new Map()
@@ -75,5 +101,5 @@ export function archiveLog(dir, { days = 30, keep = 2000, force = false, nowMs =
     }
     const m = join(dir, 'log-trim.json'); writeFileSync(m, JSON.stringify({ at: nowMs, moved: n, cutoff: cut }))
     return { moved: n, kept: kept.length }
-  })
+  }, { make: false })
 }

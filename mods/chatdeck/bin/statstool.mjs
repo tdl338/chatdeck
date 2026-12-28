@@ -17,10 +17,10 @@
 // minute, and only when the log, the board, the markers or a transcript changed; the parsed transcripts stay in memory and in the cache
 // that stats.mjs keeps. Nothing is sent anywhere; the status holds counts, money and times, no text of any conversation.
 // Developer mode only, like self-heal (`team dev on`). CHATDECK_STATS_DIR moves the status file (tests);
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, statSync, appendFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, statSync, appendFileSync, realpathSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { developerOn } from './devmode.mjs'
 import { rollingWindows, addMarker, THIN_TASKS, OPUS_BASELINE, teamIds, viewOf, mergeViews, metricsOf, gitFor } from './stats.mjs'
 
@@ -147,12 +147,14 @@ export function compute(now = Date.now(), more = moreOn()) {
 const writeJson = (f, o) => { mkdirSync(dirname(f), { recursive: true, mode: 0o700 }); const tmp = f + '.tmp'; writeFileSync(tmp, JSON.stringify(o), { mode: 0o600 }); renameSync(tmp, f) }
 const statusFile = () => join(dir(), 'status.json')
 const stamp = (f) => { try { const s = statSync(f); return s.size + ':' + Math.round(s.mtimeMs) } catch { return '-' } }
-/** What the numbers depend on, as one string: every team's log, board and markers, the pick, and each transcript read last time (sizes and times only). */
-export function fingerprint(list) {
-  const ids = teamIds()
-  const per = ids.flatMap((id) => [stamp(join(dataDir(), 'teams', id, 'log.jsonl')), stamp(join(dataDir(), 'teams', id, 'board.json')), stamp(join(dataDir(), 'stats', id, 'markers.json'))])
-  return [...per, stamp(selFile()), ...list.map((c) => stamp(typeof c === 'string' ? c : c.path))].join('|')
+const pathOf = (c) => (typeof c === 'string' ? c : c.path)
+/** The state of everything the numbers depend on, taken before they are worked out: what changes meanwhile (a click on "More") then still counts as a change. */
+export function stampNow(list) {
+  const own = teamIds().flatMap((id) => [stamp(join(dataDir(), 'teams', id, 'log.jsonl')), stamp(join(dataDir(), 'teams', id, 'board.json')), stamp(join(dataDir(), 'stats', id, 'markers.json'))])
+  return { own: [...own, stamp(selFile())], files: new Map(list.map((c) => [pathOf(c), stamp(pathOf(c))])) }
 }
+/** What the numbers depend on, as one string: every team's log, board and markers, the pick, and each transcript read last time (sizes and times only). */
+export function fingerprint(list, was = stampNow(list)) { return [...was.own, ...list.map((c) => was.files.get(pathOf(c)) || stamp(pathOf(c)))].join('|') }
 function heartbeat() { const s = readJson(statusFile(), null); if (!s) return false; s.at = nowS(); s.code = CODE; writeJson(statusFile(), s); return true }
 
 function human(o, rows) {
@@ -176,7 +178,7 @@ async function main(argv) {
       try {
         const since = Date.now() - last
         if (shouldRecompute({ have, fileThere: existsSync(statusFile()), since, changed: since >= RECOMPUTE_MS && fingerprint(list) !== fp })) {
-          const r = compute(); list = r.list; writeJson(statusFile(), r.out); fp = fingerprint(list); last = Date.now(); have = true
+          const was = stampNow(list), r = compute(); list = r.list; writeJson(statusFile(), r.out); fp = fingerprint(list, was); last = Date.now(); have = true
         } else heartbeat()
       } catch (e) { try { appendFileSync(join(dir(), 'stats.log'), new Date().toISOString() + ' ' + (e.stack || e) + '\n', { mode: 0o600 }) } catch {} }
       await new Promise((r) => setTimeout(r, 5000))
@@ -188,7 +190,7 @@ async function main(argv) {
     process.stdout.write(on ? 'Showing the details.\n' : 'Showing the short view.\n'); return
   }
   if (cmd === 'mark') {
-    const label = rest.join(' ').trim() || 'mark ' + new Date().toISOString().slice(0, 16).replace('T', ' '), now = Date.now()
+    const label = rest.join(' ').trim() || 'mark ' + new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' '), now = Date.now() // the time here, as on the clock
     const targets = teamIds(); for (const id of targets) addMarker(id, label, now)
     const r = compute(); writeJson(statusFile(), r.out)
     process.stdout.write('Marked "' + label + '" now on all ' + targets.length + ' teams.\n'); return
@@ -196,4 +198,4 @@ async function main(argv) {
   if (cmd === 'status' || cmd === undefined) { const r = compute(); process.stdout.write((rest.includes('--json') ? JSON.stringify(r.out, null, 2) : human(r.out, r.rows)) + '\n'); return }
   process.stdout.write('statstool.mjs daemon | status [--json] | refresh | view [more|less] | mark [label]\n'); process.exitCode = 1
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2))
+if (process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) } catch { return false } })()) main(process.argv.slice(2))

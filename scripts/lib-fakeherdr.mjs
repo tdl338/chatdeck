@@ -4,7 +4,8 @@
 //   w.team(...args) runs team.mjs as the person; w.as('t2', ...args) as the terminal t2.
 // The fake hc keeps its terminals in <home>/herdr-state.json: `run` makes a new terminal (labels and cwd from the flags, the
 // program's argv kept in `argv`), `kill` removes it (so `get` then answers nothing, the case that matters for resume), `ls`/`get`
-// answer from the state, everything else is logged and answered {}. Every call is appended to <home>/hc-calls.log.
+// answer from the state, a command named in FAKE_HC_FAIL (send,run) fails as Herdr does for a terminal waiting on a prompt, with FAKE_HC_ENDS what `run` starts ends at once, everything else is logged and answered {}. Every call is appended to <home>/hc-calls.log.
+import './lib-nowindows.mjs' // first: on Windows nothing after this runs
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, realpathSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
@@ -20,6 +21,7 @@ const S = () => { try { return JSON.parse(fs.readFileSync(st, 'utf8')) } catch {
 const W = (s) => fs.writeFileSync(st, JSON.stringify(s))
 const say = (o) => process.stdout.write(JSON.stringify(o) + '\\n')
 const cmd = a[0], s = S()
+if ((process.env.FAKE_HC_FAIL || '').split(',').includes(cmd)) { process.stderr.write('the terminal is waiting on a prompt\\n'); process.exit(1) }
 if (cmd === 'ls') say({ terminals: s.terminals.map((t) => ({ address: t.address, name: t.name, state: t.state, status: t.status, cwd: t.cwd })) })
 else if (cmd === 'get') { const t = s.terminals.find((x) => x.address === a[1]); if (t) say({ terminal: t, ...t }); else { process.stderr.write('no such terminal\\n'); process.exit(1) } }
 else if (cmd === 'kill') { s.terminals = s.terminals.filter((x) => x.address !== a[1]); W(s); say({}) }
@@ -28,7 +30,7 @@ else if (cmd === 'run') {
   const labels = {}; let cwd = null, name = null, i = 1
   for (; i < a.length && a[i] !== '--'; i++) { if (a[i] === '--label') { const [k, ...v] = a[++i].split('='); labels[k] = v.join('=') } else if (a[i] === '--cwd') cwd = a[++i]; else if (a[i] === '--name') name = a[++i] }
   const argv = a.slice(i + 1); s.n++; const address = 't' + s.n
-  s.terminals.push({ address, name, state: 'live', status: 'idle', labels, cwd, argv }); W(s); say({ address, terminal: { address } })
+  s.terminals.push({ address, name, state: process.env.FAKE_HC_ENDS ? 'finished' : 'live', status: 'idle', labels, cwd, argv }); W(s); say({ address, terminal: { address } })
 } else say({})
 `
 /** For tests that do not need a whole world but spawn code that may call hc: puts the fake hc first on PATH of THIS process (and so of

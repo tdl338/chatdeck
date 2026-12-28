@@ -25,6 +25,7 @@ t('causeFor: earliest unconsumed cause in the window; none means the person', ()
   assert.equal(W.causeFor(cs, 'a', T0 + W.CAUSE_WINDOW_MS + 20000).cause, 'person', 'a stale cause (an FYI that landed mid-turn) is not what started this turn')
 })
 t('noteCause and appendWake write jsonl under the team folder; readWakes filters by time', () => {
+  W.noteCause('tm', 'a', 'resume', 'you'); assert.deepEqual(W.readCauses('tm'), [], 'a deleted team does not come back'); mkdirSync(join(home, 'chatdeck-data', 'teams', 'tm'), { recursive: true })
   W.noteCause('tm', 'a', 'resume', 'you'); W.appendWake('tm', { at: iso(T0), member: 'a', cause: 'resume', secs: 1, tok: { in: 1, out: 1, cacheRead: 0, cacheWrite: 0, calls: 1 } })
   assert.equal(W.readCauses('tm')[0].cause, 'resume'); assert.equal(W.readWakes('tm', T0 - 1).length, 1); assert.equal(W.readWakes('tm', T0 + 1).length, 0)
   W.noteCause('', 'a', 'x'); W.noteCause('tm', '', 'x')  // ignored, no throw
@@ -34,8 +35,8 @@ t('turnTokens counts each response once (the last record of a message id), insid
   const f = join(home, 'tr.jsonl')
   writeFileSync(f, [rec('m0', T0 - 99999, { input_tokens: 999, output_tokens: 999 }), rec('m1', T0 + 1000, { input_tokens: 5, output_tokens: 1, cache_read_input_tokens: 100 }), rec('m1', T0 + 1001, { input_tokens: 5, output_tokens: 40, cache_read_input_tokens: 100 }),
     rec('m2', T0 + 2000, { input_tokens: 2, output_tokens: 10, cache_creation_input_tokens: 300 }), rec('m3', T0 + 3000, { input_tokens: 77, output_tokens: 77 }, { isSidechain: true }), 'not json', rec('m4', T0 + 99999, { input_tokens: 1000 })].join('\n'))
-  assert.deepEqual(W.turnTokens(f, T0, T0 + 10000), { in: 7, out: 50, cacheRead: 100, cacheWrite: 300, calls: 2, model: null })
-  assert.deepEqual(W.turnTokens(join(home, 'missing'), T0), { in: 0, out: 0, cacheRead: 0, cacheWrite: 0, calls: 0, model: null })
+  assert.deepEqual(W.turnTokens(f, T0, T0 + 10000), { in: 7, out: 50, cacheRead: 100, cacheWrite: 300, calls: 2, model: null, usd: null })
+  assert.deepEqual(W.turnTokens(join(home, 'missing'), T0), { in: 0, out: 0, cacheRead: 0, cacheWrite: 0, calls: 0, model: null, usd: null })
   const f2 = join(home, 'tr2.jsonl'); writeFileSync(f2, [JSON.stringify({ type: 'assistant', timestamp: iso(T0 + 1000), message: { id: 'a', model: 'claude-sonnet-5-5', usage: { input_tokens: 1 } } }), JSON.stringify({ type: 'assistant', timestamp: iso(T0 + 2000), message: { id: 'b', model: '<synthetic>', usage: { input_tokens: 1 } } })].join('\n'))
   assert.equal(W.turnTokens(f2, T0, T0 + 5000).model, 'claude-sonnet-5-5', 'the turn\'s model is the last real one')
   assert.equal(W.turnTokens(null, T0).calls, 0)

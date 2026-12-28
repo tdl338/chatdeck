@@ -22,7 +22,7 @@ await t('hard keeps: a task in doing/review/blocked, an owed request, a question
   assert.deepEqual(C.hardKeeps(ctx()), [])
   for (const st of ['doing', 'review', 'blocked']) assert.match(C.hardKeeps(ctx({ tasks: [task({ id: 'T1', status: st, owner: 'dev' })] }))[0], new RegExp('T1 in ' + st))
   assert.deepEqual(C.hardKeeps(ctx({ tasks: [task({ id: 'T1', status: 'done', owner: 'dev' })] })), [])
-  assert.match(C.hardKeeps(ctx({ reqs: [{ id: 'R2', to: 'dev', from: 'lead' }] }))[0], /owes an answer to R2/); assert.deepEqual(C.hardKeeps(ctx({ reqs: [{ id: 'R2', to: 'lead', from: 'dev' }] })), [])
+  assert.match(C.hardKeeps(ctx({ reqs: [{ id: 'R2', to: 'dev', from: 'lead' }] }))[0], /owes an answer to R2/); assert.match(C.hardKeeps(ctx({ reqs: [{ id: 'R2', to: 'lead', from: 'dev' }] }))[0], /waits for an answer to R2/, 'closed, its request would go too'); assert.deepEqual(C.hardKeeps(ctx({ reqs: [{ id: 'R2', to: 'lead', from: 'ops' }, { id: 'R3', to: 'lead', from: 'dev', xteam: 'other' }] })), [])
   assert.match(C.hardKeeps(ctx({ questions: [{ id: 'Q1', from: 'dev' }] }))[0], /open question to the person \(Q1\)/)
   assert.match(C.hardKeeps(ctx({ keeps: { dev: { why: 'review pending', until: null } } }))[0], /kept by the lead: review pending/)
 })

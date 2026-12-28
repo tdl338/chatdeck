@@ -5,7 +5,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, spaces, openOverlay, checking, agents, settings } from "herdr";
 import { toolList, hasToolsRow, openHub } from "./tools.js";
-import { S, onScreen, currentAddress, bridge, frugal, effortName, fmtTokens, isCoord, span, isPast, latestLimits, liveLimits } from "./common.js";
+import { S, onScreen, currentAddress, bridge, frugal, effortName, fmtTokens, isCoord, span, isPast, latestLimits, liveLimits, meterBar } from "./common.js";
 
 export async function loadStatus(addr, cx = null) {
   let b = await bridge(addr);
@@ -91,7 +91,7 @@ export function statusBar(t, addr, data, opts = {}) {
       })
       .when(Boolean(s.label), (x) => x.child(div().text_color(t.dim).child(s.label)))
       .child(div().text_color(s.color ? C[s.color] ?? t.foreground : t.foreground).child(s.text))
-      .when(s.bar != null, (x) => x.child(div().w(44).h(4).rounded(2).bg(t.raised).overflow_hidden().child(div().h_full().w(Math.round(0.44 * Math.min(100, s.bar))).bg(t.working))));
+      .when(s.bar != null, (x) => x.child(meterBar(44, 4, s.bar, t.raised, t.working)));
     return el;
   };
   const sep = () => div().w(1).h(12).bg(t.border);

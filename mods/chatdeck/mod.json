@@ -9,6 +9,16 @@
       "words": "find conversations"
     },
     {
+      "title": "Copy code, replies or terminal text",
+      "command": "chatdeck.copy",
+      "words": "clipboard"
+    },
+    {
+      "title": "Set up Chatdeck",
+      "command": "chatdeck.setup",
+      "words": "install keys status bar start"
+    },
+    {
       "title": "Chat view",
       "command": "chatdeck.view-chat",
       "words": "conversation"
@@ -29,6 +39,31 @@
       "title": "Tools hub",
       "command": "chatdeck.hub",
       "words": "memory tools"
+    },
+    {
+      "title": "Night Shift",
+      "command": "chatdeck.night",
+      "words": "overnight unattended briefing morning"
+    },
+    {
+      "title": "Reset Lists",
+      "command": "chatdeck.reset-lists",
+      "words": "usage limit tasks later tonight night shift"
+    },
+    {
+      "title": "Night View",
+      "command": "chatdeck.night-view",
+      "words": "night shift agents at work dim watch"
+    },
+    {
+      "title": "Skills",
+      "command": "chatdeck.skills",
+      "words": "plugins skills add-ons install remove"
+    },
+    {
+      "title": "Phone page",
+      "command": "chatdeck.phone",
+      "words": "mobile tailscale pin status"
     },
     {
       "title": "Dashboard",

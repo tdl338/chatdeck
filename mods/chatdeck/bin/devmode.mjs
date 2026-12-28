@@ -1,7 +1,8 @@
 // Developer mode: the parts of Chatdeck that are for people who work on Chatdeck itself (self-heal, the System area of the sidebar, the
 // Chatdeck team) are off unless this is on. Everyone else never sees them.
 //   on:  "developer": true in chatdeck-data/config.json (team dev on), or CHATDECK_DEVELOPER=1 in the environment (it wins; =0 forces off)
-// No imports from Chatdeck: the mod reads the same file (lib/common.js devOn), team.mjs, heal.mjs and the tests use this.
+// Imports only safefile.mjs: the mod reads the same file (lib/common.js devOn), team.mjs, heal.mjs and the tests use this.
+import { changeFile } from './safefile.mjs'
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
@@ -15,11 +16,6 @@ export function developerOn() {
   return readConfig().developer === true
 }
 export function setDeveloper(on) {
-  const c = readConfig(), f = configFile()
-  c.developer = Boolean(on)
-  mkdirSync(dirname(f), { recursive: true, mode: 0o700 })
-  const t = f + '.' + process.pid + '.tmp'
-  writeFileSync(t, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 })
-  renameSync(t, f)
-  return c.developer
+  changeFile(configFile(), {}, (c) => { c.developer = Boolean(on) })
+  return Boolean(on)
 }

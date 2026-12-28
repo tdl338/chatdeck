@@ -28,12 +28,13 @@
 // at most max_per_day sessions in 24 h; a cool-down after a failed one; memory not low (the guard's level); the item has attempts left.
 // Developer mode only (bin/devmode.mjs, `team dev on`): every command here refuses without it and the daemon stops when it goes off.
 // CHATDECK_HEAL_DIR moves the files (tests); CHATDECK_HEAL_QUIET=1 silences notifications.
-import { hcSpawn } from './hcguard.mjs'
+import { hcSpawn, terminalNow } from './hcguard.mjs'
+import { changeFile, withLock } from './safefile.mjs'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, statSync, rmSync, appendFileSync, mkdtempSync, openSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, statSync, rmSync, appendFileSync, mkdtempSync, openSync, realpathSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { developerOn } from './devmode.mjs'
 import { handledNow } from './known.mjs'
@@ -97,9 +98,7 @@ function setConfig(k, raw) {
   try { v = JSON.parse(raw) } catch {}
   if (typeof DEFAULTS[k] === 'boolean' && typeof v === 'string') { const w = v.trim().toLowerCase(); if (['on', 'yes', 'true'].includes(w)) v = true; else if (['off', 'no', 'false'].includes(w)) v = false }
   if (!(typeof v === typeof DEFAULTS[k] || (DEFAULTS[k] === null && typeof v === 'string'))) throw new Error(k + ' needs a ' + (DEFAULTS[k] === null ? 'text' : typeof DEFAULTS[k]))
-  const c = readJson(join(dir(), 'config.json'), {})
-  c[k] = v
-  writeJson(join(dir(), 'config.json'), c)
+  changeFile(join(dir(), 'config.json'), {}, (c) => { c[k] = v }, { ascii: true })
 }
 const stateFile = () => join(dir(), 'state.json')
 const loadState = () => { const s = readJson(stateFile(), {}); return { items: s.items && typeof s.items === 'object' ? s.items : {}, notified: s.notified && typeof s.notified === 'object' ? s.notified : {} } }
@@ -107,6 +106,19 @@ const saveState = (s) => {
   const keys = Object.keys(s.notified); if (keys.length > 300) for (const k of keys.slice(0, keys.length - 300)) delete s.notified[k]
   writeJson(stateFile(), s)
 }
+// A pass can take minutes (tests, an install). What somebody dismissed or reopened meanwhile stays as they left it: only what this pass changed is saved over it.
+const lockState = (fn) => { mkdirSync(dir(), { recursive: true, mode: 0o700 }); return withLock(stateFile() + '.lock', fn) }
+const mergeState = (st, was) => lockState(() => {
+  const cur = loadState().items
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  for (const [id, it] of Object.entries(cur)) {
+    const b = was[id], mine = st.items[id]; if (same(it, b)) continue
+    if (!b || !mine) { st.items[id] = it; continue }
+    for (const k of new Set([...Object.keys(it), ...Object.keys(b)])) if (!['count', 'last'].includes(k) && !same(it[k], b[k])) { if (k in it) mine[k] = it[k]; else delete mine[k] } // by field: a new sighting there must not undo what this pass did
+    if ((it.count || 0) > (mine.count || 0)) { mine.count = it.count; mine.last = it.last }
+  }
+  saveState(st)
+})
 const runsDir = () => join(dir(), 'runs')
 export function listRuns() {
   try {
@@ -119,7 +131,9 @@ export const itemId = (kind, key) => kind + '|' + key
 // ---- git
 const git = (repo, args, o = {}) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', timeout: 30000, ...o })
 function findRepo(cfg) {
-  const cands = [cfg.repo, process.env.CHATDECK_REPO, resolve(HERE, '..', '..', '..'), join(homedir(), 'Projects', 'chatdeck')].filter(Boolean)
+  // The one that is set, or none: in another repository every fix would look as if its branch were gone.
+  if (cfg.repo) return existsSync(join(cfg.repo, '.git')) && git(cfg.repo, ['rev-parse', '--git-dir']).status === 0 ? cfg.repo : null
+  const cands = [process.env.CHATDECK_REPO, resolve(HERE, '..', '..', '..'), join(homedir(), 'Projects', 'chatdeck')].filter(Boolean)
   for (const c of cands) { try { if (existsSync(join(c, '.git')) && git(c, ['rev-parse', '--git-dir']).status === 0 && existsSync(join(c, 'mods', 'chatdeck'))) return c } catch {} }
   return null
 }
@@ -133,6 +147,10 @@ export function repoInfo(cfg) {
   const has = (f) => git(repo, ['cat-file', '-e', base + ':mods/chatdeck/bin/' + f]).status === 0
   return { repo, base, baseOk: has('heal.mjs') && has('unhandled.mjs') }
 }
+/** The same folder, however it is written (a link, a slash at the end). */
+const sameDir = (a, b) => { const r = (p) => { try { return realpathSync(p) } catch { return String(p || '').replace(/[\\/]+$/, '') } }; return r(a) === r(b) }
+/** The branch is known to be gone: its own repository says so. Any other answer is not that. */
+const branchGone = (repo, name) => Boolean(repo && name) && git(repo, ['rev-parse', '--git-dir']).status === 0 && git(repo, ['show-ref', '--verify', '--quiet', 'refs/heads/' + name]).status === 1
 const tierCache = new Map() // branch tip -> tier (a tip never changes its diff)
 function tierOf(repo, base, name) {
   const tip = git(repo, ['rev-parse', name]).stdout.trim(), key = base + '|' + tip
@@ -141,7 +159,7 @@ function tierOf(repo, base, name) {
 }
 function listBranches(repo, base) {
   const r = git(repo, ['for-each-ref', '--format=%(refname:short)%09%(committerdate:unix)%09%(subject)', 'refs/heads/heal/'])
-  if (r.status !== 0) return []
+  if (r.status !== 0) return null // not known: no branch counts as gone
   return r.stdout.split('\n').filter(Boolean).filter((l) => l.split('\t')[0] !== AUTO_BRANCH).map((l) => {
     const [name, t, ...s] = l.split('\t')
     const ahead = Number(git(repo, ['rev-list', '--count', base + '..' + name]).stdout.trim()) || 0
@@ -227,13 +245,13 @@ export const driver = {
   },
   // live: the terminal is running; status: working, idle, done or blocked (an agent waiting for you)
   status(address) {
-    const r = hcOut(['get', address, '--json']); let j = null
-    try { j = JSON.parse(r.out) } catch {}
-    if (!j) return { live: false, status: null }
+    const j = terminalNow(address)
+    if (!j) return { live: false, status: null, ...(j === undefined ? { unknown: true } : {}) } // unknown: Herdr gave no answer
     const st = typeof j.status === 'string' ? j.status : j.status && j.status.state
     return { live: j.state === 'live', status: st || null, session: (j.labels || {})['chatdeck.session'] || null }
   },
-  stop(address) { hcOut(['kill', address]); hcOut(['rm', address]) },
+  // false: it still runs, or nobody can say
+  stop(address) { hcOut(['kill', address]); let j = terminalNow(address); for (let i = 0; i < 20 && j && j.state === 'live'; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); j = terminalNow(address) } if (j === undefined || (j && j.state === 'live')) return false; hcOut(['rm', address]); return true },
 }
 let drv = driver
 export const setDriver = (d) => { drv = d || driver }
@@ -342,11 +360,12 @@ function runTests(wt) {
   return { tests: n === 0 ? 'n/a' : failed.length ? 'fail' : 'pass', failed, ran: n }
 }
 // (detached) run the tests for a finished fix and record what it made: commits, files, tests, summary, and the branch tip they were run on.
+const countOf = (at, range) => { const r = git(at, ['rev-list', '--count', range]); return r.status === 0 ? Number(r.stdout.trim()) || 0 : null } // null: git could not say
 function verify(id) {
   const rf = join(runsDir(), id + '.json'), run = readJson(rf, null)
   if (!run || !existsSync(run.wt || '')) return
   const g = (a) => git(run.wt, a)
-  const commits = Number(g(['rev-list', '--count', run.base + '..HEAD']).stdout.trim()) || 0
+  const n = countOf(run.wt, run.base + '..HEAD'), commits = n === null ? 1 : n // the base is gone: what is there is tested, not taken for nothing
   const files = commits ? g(['diff', '--name-only', run.base + '..HEAD']).stdout.split('\n').filter(Boolean) : []
   const head = g(['rev-parse', 'HEAD']).stdout.trim()
   let summary = ''
@@ -388,19 +407,20 @@ function memFree() {
 const SHORT = { 'transcript-record': 'record', 'transcript-block': 'block', 'tool-unknown': 'tool', 'agent-status': 'state', 'dialog-unreadable': 'prompt', 'toast-dialog-unreadable': 'prompt' }
 let gitCache = { t: 0, key: '', branches: [], info: null }
 export function cycle({ act = true, now = Date.now(), refresh = false, start = act } = {}) {
-  const cfg = loadConfig(), st = loadState(), closed = [] // closed: what this pass cleaned up (heal.mjs doctor prints it)
-  if (!gitCache.info || refresh || now - gitCache.t > 30000) { const info = repoInfo(cfg); gitCache = { t: now, info, branches: info.repo ? listBranches(info.repo, info.base) : [] } }
+  const cfg = loadConfig(), st = loadState(), was = structuredClone(st.items), closed = [] // closed: what this pass cleaned up (heal.mjs doctor prints it)
+  if (!gitCache.info || refresh || now - gitCache.t > 30000) { const info = repoInfo(cfg); const bl = info.repo ? listBranches(info.repo, info.base) : []; gitCache = { t: now, info, branches: bl || [], known: Boolean(info.repo) && bl !== null } }
   const info = gitCache.info
   // runs: follow each fix session (a member of the system team) through its first turn and on while it stays open for review
   const runs = listRuns()
   const tip = (r) => git(r.repo, ['rev-parse', '-q', '--verify', 'refs/heads/' + r.branch]).stdout.trim()
   if (act) for (const r of runs) {
     if (!r.address || r.closed || !['running', 'done'].includes(r.state)) continue
-    const sx = drv.status(r.address), idleNow = sx.live && (sx.status === 'idle' || sx.status === 'done')
+    const sx = drv.status(r.address); if (sx.unknown) continue // Herdr gave no answer: look again next time
+    const idleNow = sx.live && (sx.status === 'idle' || sx.status === 'done')
     if (r.state === 'running') {
       r.blocked = sx.live && sx.status === 'blocked'
       if (sx.live && sx.status === 'working') r.sawWorking = true
-      const commits = () => Number(git(r.wt, ['rev-list', '--count', r.base + '..HEAD']).stdout.trim()) || 0
+      const commits = () => { const n = countOf(r.wt, r.base + '..HEAD'); return n === null && existsSync(r.wt || '') ? 1 : n || 0 } // can't be counted (the base was deleted): kept, never thrown away as empty
       if (!sx.live) { if (commits() > 0) { r.state = 'done'; r.closed = true; r.finished = nowS(); writeRun(r); spawnVerify(r) } else { r.state = 'failed'; r.finished = nowS(); r.summary = 'The session ended before finishing.' } }
       else if (idleNow && (r.sawWorking || nowS() - r.started > 120)) {
         r.finished = nowS()
@@ -412,6 +432,10 @@ export function cycle({ act = true, now = Date.now(), refresh = false, start = a
   }
   const openRun = (r) => !r.closed && (r.state === 'running' || r.state === 'done')
   const running = runs.find((r) => r.state === 'running')
+  const stopRun = (r) => { if (!r.address || r.closed) return true; if (drv.stop(r.address) === false) return false; r.closed = true; writeRun(r); return true }
+  const dropTree = (r) => { if (!existsSync(r.wt || '')) return true; const ok = git(r.repo, ['worktree', 'remove', '--force', r.wt]).status === 0; gitCache.t = 0; return ok }
+  const dropRun = (r) => { if (stopRun(r) && existsSync(r.wt || '') && dropTree(r)) git(r.repo, ['branch', '-D', r.branch]) } // never the folder from under a session that still runs
+  if (act) for (const r of runs) if (['failed', 'noop'].includes(r.state) && st.notified['run:' + r.id] && (existsSync(r.wt || '') || (r.address && !r.closed)) && !(nowS() - (r.dropAt || 0) < 600)) { r.dropAt = nowS(); writeRun(r); dropRun(r) } // what could not be ended or removed last time
   // items from the log
   const rows = summarize(logEntries()), fresh0 = syncItems(st, rows, cfg)
   // an open item whose thing the code now handles is closed ("handled in <version>"); seen again after that, it stays open (the code does not handle it after all)
@@ -443,17 +467,16 @@ export function cycle({ act = true, now = Date.now(), refresh = false, start = a
     st.notified['run:' + r.id] = nowS()
     notify(cfg, r.state === 'done' ? 'Branch ' + r.branch + ' is ready to review' + (r.tests === 'fail' ? ' (tests failing)' : '') + '. Talk to it under System.' : r.state === 'noop' ? r.key + ': no change needed.' : r.key + ': the fix attempt failed.')
     if (r.state !== 'done') { // nothing to keep: no session, no branch, no worktree
-      if (r.address && !r.closed) { drv.stop(r.address); r.closed = true; writeRun(r) }
-      if (existsSync(r.wt || '')) { git(r.repo, ['worktree', 'remove', '--force', r.wt]); git(r.repo, ['branch', '-D', r.branch]); gitCache.t = 0 }
+      dropRun(r)
     }
   }
   // branches: one that is gone or merged means its item is handled
   const names = new Set(gitCache.branches.map((b) => b.name))
-  for (const it of Object.values(st.items)) if (it.status === 'review' && it.branch && info.repo && (!names.has(it.branch) || gitCache.branches.find((b) => b.name === it.branch && b.merged && runs.some((r) => r.branch === it.branch && r.commits > 0)))) { it.status = 'merged'; it.since = nowS(); if (act) closed.push('item ' + it.kind + ' ' + it.key + ': its branch ' + it.branch + (names.has(it.branch) ? ' landed' : ' is gone')) }
+  for (const it of Object.values(st.items)) if (it.status === 'review' && it.branch && info.repo && gitCache.known && ((!names.has(it.branch) && branchGone((runs.find((r) => r.branch === it.branch) || {}).repo || info.repo, it.branch)) || gitCache.branches.find((b) => b.name === it.branch && b.merged && runs.some((r) => r.branch === it.branch && r.commits > 0)))) { it.status = 'merged'; it.since = nowS(); if (act) closed.push('item ' + it.kind + ' ' + it.key + ': its branch ' + it.branch + (names.has(it.branch) ? ' landed' : ' is gone')) }
   if (act) for (const r of runs) { // the branch was merged or deleted (or its item dismissed): its session and worktree are no longer needed
     if (r.state !== 'done' || !openRun(r) && !existsSync(r.wt || '')) continue
     const its = (r.items || [r.item]).map((id) => st.items[id]).filter(Boolean)
-    if (its.length && its.every((it) => it.status === 'merged' || it.status === 'dismissed')) { if (r.address && !r.closed) drv.stop(r.address); r.closed = true; writeRun(r); closed.push('session of ' + r.branch + ' stopped'); if (existsSync(r.wt || '')) { git(r.repo, ['worktree', 'remove', '--force', r.wt]); gitCache.t = 0; closed.push('worktree of ' + r.branch + ' removed') } }
+    if (its.length && its.every((it) => it.status === 'merged' || it.status === 'dismissed')) { if (!stopRun(r)) continue; r.closed = true; writeRun(r); closed.push('session of ' + r.branch + ' stopped'); if (existsSync(r.wt || '') && dropTree(r)) closed.push('worktree of ' + r.branch + ' removed') }
   }
   // Tiers: a LOW branch whose tests pass goes into the local heal/auto and its items are handled; with tier_install on it is also installed (team install-dev).
   if (act && info.repo && cfg.tier_merge) for (const b of gitCache.branches) {
@@ -501,7 +524,7 @@ export function cycle({ act = true, now = Date.now(), refresh = false, start = a
     } catch (e) { why = String(e.message || e).slice(0, 160); for (const b of dec.batch) st.items[b.id].attempts++ }
   }
   if (act && fresh.length) notify(cfg, fresh.length === 1 ? 'Chatdeck met something it does not handle: ' + fresh[0].kind + ' ' + String(fresh[0].key).slice(0, 50) : 'Chatdeck met ' + fresh.length + ' things it does not handle (see the Self-heal card).')
-  if (act) saveState(st)
+  if (act) mergeState(st, was)
 
   // ---- what the card shows
   const bs = gitCache.branches.map((b) => {
@@ -581,10 +604,10 @@ async function main(argv) {
     say({ team: SYSTEM_TEAM }); return
   }
   if (cmd === 'status' || cmd === undefined) { const r = cycle({ act: false, refresh: true }); say(rest.includes('--json') ? r.out : human(r)); return }
-  if (cmd === 'pause' || cmd === 'resume') { setConfig('auto', cmd === 'resume' ? 'true' : 'false'); say(cmd === 'resume' ? 'Auto-heal is on.' : 'Auto-heal is paused.'); return }
+  if (cmd === 'pause' || cmd === 'resume') { try { setConfig('auto', cmd === 'resume' ? 'true' : 'false') } catch (e) { say(String(e.message || e)); process.exitCode = 1; return } say(cmd === 'resume' ? 'Auto-heal is on.' : 'Auto-heal is paused.'); return }
   if (cmd === 'set') { const [k, v] = String(rest[0] || '').split(/=(.*)/s); try { setConfig(k, v) } catch (e) { say(String(e.message || e)); process.exitCode = 1; return } say('Set ' + k + '.'); return }
   if (cmd === 'dismiss' || cmd === 'reopen') {
-    const st = loadState(); syncItems(st, summarize(logEntries()), loadConfig()); const all = rest.includes('--all'), text = rest.filter((x) => x !== '--all').join(' ')
+    const st = loadState(), was = structuredClone(st.items); syncItems(st, summarize(logEntries()), loadConfig()); const all = rest.includes('--all'), text = rest.filter((x) => x !== '--all').join(' ')
     if (!all && !text) { say('Say which item (part of its kind or key), or --all.'); process.exitCode = 1; return }
     const ids = all ? Object.keys(st.items) : matchItems(st, text)
     let n = 0
@@ -593,17 +616,17 @@ async function main(argv) {
       if (cmd === 'dismiss' && it.status === 'open') { it.status = 'dismissed'; it.since = nowS(); n++ }
       if (cmd === 'reopen' && it.status !== 'open' && it.status !== 'healing') { it.status = 'open'; it.attempts = 0; it.since = nowS(); it.run = null; n++ }
     }
-    saveState(st); say(n + ' item' + (n === 1 ? '' : 's') + (cmd === 'dismiss' ? ' dismissed.' : ' reopened.')); return
+    mergeState(st, was); say(n + ' item' + (n === 1 ? '' : 's') + (cmd === 'dismiss' ? ' dismissed.' : ' reopened.')); return
   }
   if (cmd === 'now') {
-    const c = cycle({ act: false, refresh: true }), st = loadState(); syncItems(st, summarize(logEntries()), c.cfg)
+    const c = cycle({ act: false, refresh: true }), st = loadState(), was = structuredClone(st.items); syncItems(st, summarize(logEntries()), c.cfg)
     const text = rest.join(' '), items = c.items.filter((i) => !text || i.id.toLowerCase().includes(text.toLowerCase()))
     const d = decide(c.cfg, items, c.runs, { branches: gitCache.branches, auto: true, running: c.out.running, live: c.out.live_sessions, free: null, baseOk: c.info.baseOk, repoOk: Boolean(c.info.repo), base: c.info.base, now: Date.now() }, true)
     if (!d.pick) { say(d.why); process.exitCode = 1; return }
     try {
       const run = startRun(c.cfg, c.info, d.batch, false)
       for (const b of d.batch) bindRun(st, b.id, run)
-      saveState(st); say('Fixing ' + run.key + ' on branch ' + run.branch + '. It is under System in the sidebar.')
+      mergeState(st, was); say('Fixing ' + run.key + ' on branch ' + run.branch + '. It is under System in the sidebar.')
     } catch (e) { say(String(e.message || e)); process.exitCode = 1 }
     return
   }
@@ -616,14 +639,15 @@ async function main(argv) {
     const c = cycle({ act: true, start: false, refresh: true }); say(c.closed.length ? 'Closed:\n' + c.closed.map((x) => '  ' + x).join('\n') : 'Nothing to close.'); return
   }
   if (cmd === 'clean') {
-    const c = cycle({ act: false, refresh: true }); let n = 0
+    const c = cycle({ act: false, refresh: true }); let n = 0; const left = []
+    if (!gitCache.known) { say('git could not list the branches, so nothing was removed.'); process.exitCode = 1; return }
     for (const r of c.runs) {
       if (r.state === 'running' || !r.wt || !existsSync(r.wt)) continue
       const b = gitCache.branches.find((x) => x.name === r.branch)
-      if (!b || (b.merged && b.ahead === 0)) { git(r.repo, ['worktree', 'remove', '--force', r.wt]); n++ }
+      if (b ? sameDir(r.repo, gitCache.info.repo) && b.merged && b.ahead === 0 : branchGone(r.repo, r.branch)) { if (!r.closed && r.address && drv.stop(r.address) === false) left.push(r.branch + ' (its session still runs)'); else if (git(r.repo, ['worktree', 'remove', '--force', r.wt]).status === 0) { if (r.address && !r.closed) { r.closed = true; writeRun(r) } n++ } else left.push(r.branch) }
     }
-    say('Removed ' + n + ' worktree' + (n === 1 ? '' : 's') + '.'); return
+    say('Removed ' + n + ' worktree' + (n === 1 ? '' : 's') + '.' + (left.length ? ' Not removed: ' + left.join(', ') + '.' : '')); return
   }
   say('heal.mjs daemon | status [--json] | now [text] | pause | resume | dismiss <text>|--all | reopen <text> | set key=value | doctor | clean'); process.exitCode = 1
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2))
+if (process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url) } catch { return false } })()) main(process.argv.slice(2))
