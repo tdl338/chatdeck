@@ -4,6 +4,8 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 
 ## Unreleased
 
+- **Team members start on Windows.** Their start command went through `env`, which Herdr can't find on Windows ("cannot start env"). There a small node wrapper now drops the API key variables and sets the member's own instead.
+
 ## 0.1.24 (2026-12-19)
 
 Everything installed since 0.1.23: the team board, questions, the watchdog and the Dashboard work listed below. Company branding is removed from Artifact pages and the skill set; Artifact publishing now needs only the "left out:" line.
