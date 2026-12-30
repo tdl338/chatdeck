@@ -19,7 +19,7 @@ let shown = 'live', hook = null
 const live = (name) => ({ name, address: 't-live-' + name, state: 'live', status: 'idle', labels: { team: 'live', 'chatdeck.name': name, role: name === 'lead' ? 'lead' : 'implementer' } })
 ui.host.set({
   appHome: () => app, home: () => app, shared: { get 'chatdeck.team'() { return shown }, 'chatdeck.mode': 'coord' }, checking: () => false,
-  terminals: () => [live('lead')], readTextFile: async (p) => { if (hook && p.endsWith('board.json')) { const h = hook; hook = null; h() } return readFile(p, 'utf8') }, exec: async () => ({ code: 1, stdout: '', stderr: '' }), helperJob: async () => '{}',
+  terminals: () => [live('lead')], readTextFile: async (p) => { if (hook && p.endsWith('aw/projects.json')) { const h = hook; hook = null; h() } return readFile(p, 'utf8') }, exec: async () => ({ code: 1, stdout: '', stderr: '' }), helperJob: async () => '{}',
 })
 const { Coord } = await ui.load('coord.js')
 const pending = []

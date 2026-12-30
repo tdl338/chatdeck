@@ -5,10 +5,11 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, spaces, openOverlay, checking, agents, settings } from "herdr";
 import { toolList, hasToolsRow, openHub } from "./tools.js";
-import { S, onScreen, currentAddress, bridge, frugal, effortName, fmtTokens, isCoord, span, isPast, latestLimits, liveLimits } from "./common.js";
+import { S, onScreen, currentAddress, bridge, frugal, effortName, fmtTokens, isCoord, span, isPast, latestLimits, liveLimits, isPiTerm } from "./common.js";
 
 export async function loadStatus(addr, cx = null) {
   let b = await bridge(addr);
+  if (isPiTerm(addr)) return { b, f: null }; // Claude's usage limits and Frugal don't apply to pi
   // Usage limits are the account's, not one session's: always the newest any session reported, without windows
   // that have reset since. A conversation idle for days would otherwise show its own old numbers (or 0%).
   const l = liveLimits((await latestLimits(cx))?.rate_limits)
@@ -50,6 +51,8 @@ export function statusPieces(addr, data) {
   if (b?.model?.display_name) left.push({ id: "model", keep: 9, text: b.model.display_name, color: "model" });
   const ctx = b?.context_window?.used_percentage;
   if (ctx != null) left.push({ id: "context", keep: 8, label: "ctx", text: Math.round(ctx) + "%", bar: ctx });
+  const cost = isPiTerm(addr) ? b?.cost?.total_cost_usd : null;
+  if (cost != null) right.push({ id: "cost", keep: 7, label: "cost", text: "$" + cost.toFixed(cost < 1 ? 3 : 2) });
   const comp = addr ? S("compactions", {})[addr] : null;
   if (comp != null) left.push({ id: "compact", keep: 2, text: "↻ " + comp, color: "muted" });
   const branch = sp?.branch || b?.workspace?.git_branch;
@@ -83,6 +86,7 @@ export function statusBar(t, addr, data, opts = {}) {
       .on_mouse_down("left", (ev) => { at = ev.bounds ? { x: ev.bounds.x, y: ev.bounds.y } : ev.position ? { x: ev.position.x - 20, y: ev.position.y - 12 } : null; })
       .on_click(() => {
         if (s.id === "tools") { openHub(); return; }
+        if (isPiTerm(addr)) return; // the popups drive Claude Code's /model, /effort and /compact
         const z = Number(settings().zoom) || 1;
         const height = HEIGHT[s.id] ?? 320;
         const spec = { mod: "chatdeck", props: { part: "pop", kind: s.id, addr }, kind: "popup", width: 340, height };

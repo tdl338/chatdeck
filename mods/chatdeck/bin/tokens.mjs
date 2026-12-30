@@ -36,7 +36,11 @@ export const KEY_VARS = ['CHATDECK_ANTHROPIC_KEY', 'ANTHROPIC_API_KEY']
 export const countKey = (env = process.env) => env.CHATDECK_ANTHROPIC_KEY || env.ANTHROPIC_API_KEY || ''
 export const countingOn = (env = process.env) => Boolean(countKey(env)) && !/^(0|off|false|no)$/i.test(env.CHATDECK_COUNT_TOKENS || '')
 /** The words that go in front of a member's program so it starts without the keys: env -u A -u B [its own env words] program. */
-export const stripKeys = (prefix = []) => ['env', ...KEY_VARS.flatMap((k) => ['-u', k]), ...(prefix[0] === 'env' ? prefix.slice(1) : prefix)]
+// Windows has no env(1) on hc's PATH ("cannot start env"): there a small node wrapper does the same (leading NAME= drops a variable, NAME=value sets one, then the program). Its code has no quotes or shell characters so it survives PowerShell.
+const WIN_WRAP = 'const e=Object.assign({},process.env);let a=process.argv.slice(1);const q=String.fromCharCode(61);while(a.length&&a[0].indexOf(q)>0&&/^[A-Za-z_]/.test(a[0])){const i=a[0].indexOf(q);const v=a[0].slice(i+1);if(v)e[a[0].slice(0,i)]=v;else delete e[a[0].slice(0,i)];a.shift()}const r=require(String.fromCharCode(99,104,105,108,100,95,112,114,111,99,101,115,115)).spawnSync(a[0],a.slice(1),{stdio:String.fromCharCode(105,110,104,101,114,105,116),env:e});process.exit(r.status==null?1:r.status)'
+export const stripKeys = (prefix = [], platform = process.platform) => platform === 'win32'
+  ? ['node', '-e', WIN_WRAP, ...KEY_VARS.map((k) => k + '='), ...(prefix[0] === 'env' ? prefix.slice(1) : prefix)]
+  : ['env', ...KEY_VARS.flatMap((k) => ['-u', k]), ...(prefix[0] === 'env' ? prefix.slice(1) : prefix)]
 const hashOf = (text) => createHash('sha256').update(text).digest('hex').slice(0, 24)
 
 function readCache(file) { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return {} } }

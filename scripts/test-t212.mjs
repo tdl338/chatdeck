@@ -169,10 +169,15 @@ await t('helper job "count": counts with the helper process\'s own key, answers 
   } finally { globalThis.fetch = realFetch; for (const k of Object.keys(process.env)) if (!(k in keep)) delete process.env[k]; Object.assign(process.env, keep) }
 })
 await t('stripKeys: members and the lead start without both key variables, keeping other env words', () => {
-  assert.deepEqual(stripKeys([]), ['env', '-u', 'CHATDECK_ANTHROPIC_KEY', '-u', 'ANTHROPIC_API_KEY'])
-  assert.deepEqual(stripKeys(['env', 'GH_TOKEN=x']), ['env', '-u', 'CHATDECK_ANTHROPIC_KEY', '-u', 'ANTHROPIC_API_KEY', 'GH_TOKEN=x'])
-  const r = spawnSync(stripKeys([])[0], [...stripKeys([]).slice(1), process.execPath, '-e', 'process.stdout.write(JSON.stringify([process.env.CHATDECK_ANTHROPIC_KEY||null, process.env.ANTHROPIC_API_KEY||null, process.env.KEEP]))'], { encoding: 'utf8', env: { ...process.env, CHATDECK_ANTHROPIC_KEY: 'a', ANTHROPIC_API_KEY: 'b', KEEP: 'yes' } })
-  assert.deepEqual(JSON.parse(r.stdout), [null, null, 'yes'])
+  assert.deepEqual(stripKeys([], 'linux'), ['env', '-u', 'CHATDECK_ANTHROPIC_KEY', '-u', 'ANTHROPIC_API_KEY'])
+  assert.deepEqual(stripKeys(['env', 'GH_TOKEN=x'], 'linux'), ['env', '-u', 'CHATDECK_ANTHROPIC_KEY', '-u', 'ANTHROPIC_API_KEY', 'GH_TOKEN=x'])
+  const win = stripKeys(['env', 'GH_TOKEN=x'], 'win32'); assert.deepEqual([win[0], win[1], ...win.slice(3)], ['node', '-e', 'CHATDECK_ANTHROPIC_KEY=', 'ANTHROPIC_API_KEY=', 'GH_TOKEN=x'], 'no env(1) on Windows')
+  // The Windows form is node, so it runs on every system; the env form only where there is an env.
+  for (const p of process.platform === 'win32' ? ['win32'] : ['win32', process.platform]) {
+    const a = stripKeys(['env', 'GH_TOKEN=x'], p)
+    const r = spawnSync(a[0], [...a.slice(1), process.execPath, '-e', 'process.stdout.write(JSON.stringify([process.env.CHATDECK_ANTHROPIC_KEY||null, process.env.ANTHROPIC_API_KEY||null, process.env.KEEP, process.env.GH_TOKEN]))'], { encoding: 'utf8', env: { ...process.env, CHATDECK_ANTHROPIC_KEY: 'a', ANTHROPIC_API_KEY: 'b', KEEP: 'yes' } })
+    assert.deepEqual(JSON.parse(r.stdout), [null, null, 'yes', 'x'], p)
+  }
 })
 await t('gate keyRule: refuses naming the variables, api.anthropic.com, environment dumps and hc run/exec; lets ordinary commands through', () => {
   const no = ['echo $ANTHROPIC_API_KEY', 'grep -r chatdeck_anthropic_key .', 'curl -s https://api.anthropic.com/v1/messages', 'node -e "fetch(\'https://api.anthropic.com\')"', 'printenv', 'env', 'env | grep SECRET', 'FOO=1 env -i', '/usr/bin/env', 'export -p', 'declare -x', 'set', 'ps eww -p 1', 'ps auxe', 'ps -E', 'cat /proc/1/environ', 'launchctl getenv FOO', 'hc run -- sh -c id', 'hc exec printenv', 'sudo env', 'bash -c "printenv"', 'lldb -p 9', 'compgen -e']

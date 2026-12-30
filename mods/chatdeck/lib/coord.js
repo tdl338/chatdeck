@@ -10,7 +10,7 @@ import { artifactsFold, readTeamArtifacts } from "./artifacts.js";
 import { waitingRows } from "./waiting.js";
 import { theme, terminals, spaces, exec, readTextFile, checking, hc, run, settings, pickFolder } from "herdr";
 import { deadlineLeft, unlockText } from "./deadline.js";
-import { S, setS, selOf, setSelOf, patchS, teamLog, listTeams, isCoord, onScreen, helperJob, currentConvo, BIN, DATA, watchStale, statusColor, statusWord, dot, btn, iconBtn, ICON, send, mono, hhmm, railFolded, span, openConvo, ago } from "./common.js";
+import { S, setS, selOf, setSelOf, patchS, teamLog, readTail, readJsonWhole, listTeams, isCoord, onScreen, helperJob, currentConvo, BIN, DATA, watchStale, statusColor, statusWord, dot, btn, iconBtn, ICON, send, mono, hhmm, railFolded, span, openConvo, ago } from "./common.js";
 
 // Narrower than this (logical px) and Coordination shows one thing at a time: the team, a member's chat, or the log.
 const NARROW = 720;
@@ -92,7 +92,7 @@ export class Coord extends View {
 
   // What was read for another team is not shown for this one: emptied when the shown team changes, until the read for it lands.
   forgetData() {
-    this.log = []; this.board = { tasks: [] }; this.requests = []; this.questions = []; this.holds = []; this.heldReports = []; this.closing = []; this.kits = {}; this.ctxOf = {}; this.digest = null; this.changed = null; this.resumeModal = null; this.billing = ""; this.billEdit = false;
+    this.log = []; this.board = { tasks: [] }; this.boardReadErr = null; this.requests = []; this.questions = []; this.holds = []; this.heldReports = []; this.closing = []; this.kits = {}; this.ctxOf = {}; this.digest = null; this.changed = null; this.resumeModal = null; this.billing = ""; this.billEdit = false;
   }
 
   load(cx) {
@@ -106,8 +106,11 @@ export class Coord extends View {
         const id = this.teamId(), d = {};   // what this read learned about team `id`: kept only if that team is still the one shown when it ends (T82)
         if (id) {
           d.log = await teamLog(id);
-          const rj = async (f, d) => { const s = await readTextFile(DATA() + "/teams/" + id + "/" + f).catch(() => null); try { return s ? JSON.parse(s) : d; } catch { return d; } };
-          d.board = await rj("board.json", { tasks: [] });
+          const rj = async (f, d) => (await readJsonWhole(DATA() + "/teams/" + id + "/" + f, d)).value;
+          // A board that can't be read says so and keeps the tasks last read: an empty board would look like no tasks.
+          const bd = await readJsonWhole(DATA() + "/teams/" + id + "/board.json", { tasks: [] });
+          d.board = bd.error && this.dataTeam === id ? this.board : bd.value;
+          d.boardReadErr = bd.error ? "The board's file (board.json) " + bd.error + ", so what's shown here may be missing tasks or out of date." : null;
           // What each task changed, from the code history (the helper reads its sqlite file: Herdr has none). Every other
           // refresh; the answer is a handful of lines per task, shown in the card's tooltip.
           this.changeTick = (this.changeTick || 0) + 1;
@@ -133,7 +136,7 @@ export class Coord extends View {
           // R6: the team's opt-in to resuming members by itself (team.json auto_resume; `team autoresume on|off`).
           { const tj = await readTextFile(DATA() + "/teams/" + id + "/team.json").catch(() => null); try { d.autoResume = JSON.parse(tj)?.auto_resume === true; } catch { d.autoResume = false; } }
           // T167: what auto-approval decided in the last day (teams/<id>/auto-approvals.jsonl, bin/autoapproveio.mjs) and whether it is on (autoapprove.json; missing: on; unreadable: off).
-          { const al = await readTextFile(DATA() + "/teams/" + id + "/auto-approvals.jsonl").catch(() => ""); const since = new Date(Date.now() - 86400000).toISOString();
+          { const al = await readTail(DATA() + "/teams/" + id + "/auto-approvals.jsonl"); const since = new Date(Date.now() - 86400000).toISOString();
             d.autoLog = String(al || "").split("\n").slice(-400).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((x) => x && x.t >= since);
             const sw = await readTextFile(DATA() + "/autoapprove.json").catch(() => null);
             try { const j = sw == null ? null : JSON.parse(sw); d.autoOn = !j ? sw == null : !(j.global === "off" || j.teams?.[id] === "off"); } catch { d.autoOn = false; } }
@@ -340,6 +343,7 @@ export class Coord extends View {
         .child(h_flex().flex_wrap().gap(4).children([[null, "Anyone"], ...names.map((n) => [n, n])].map(([v, label]) =>
           btn(t, "tf-" + (v ?? "any"), label, (_e, cx) => { this.taskFor = v; cx.notify(); }, this.taskFor === v ? "primary" : "plain"))))
         .child(btn(t, "tk-add", "Add task", (_e, cx) => this.addTask(cx), "primary")))
+      .when(Boolean(this.boardReadErr), (e) => e.child(div().px(14).pt(6).text_size(12).text_color(t.blocked).child(this.boardReadErr)))
       .when(Boolean(this.boardErr), (e) => e.child(div().px(14).pt(6).text_size(12).text_color(t.blocked).child(this.boardErr)))
       .when(Boolean(this.taskOpen && tasks.find((x) => x.id === this.taskOpen)), (e) => e.child(this.taskDetails(tasks.find((x) => x.id === this.taskOpen), t)))
       .child(h_flex().id("board-cols").flex_1().min_h(0).gap(10).py(12).px(14).items_start()

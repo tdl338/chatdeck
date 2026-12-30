@@ -13,6 +13,7 @@
 import { openSync, readSync, closeSync, fstatSync, readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, statSync, unlinkSync, realpathSync } from 'node:fs'
 import { unhandled } from './unhandled.mjs'
 import { KNOWN_RECORDS, KNOWN_BLOCKS } from './known.mjs'
+import { isPiLog, readPiTranscript } from './pi-transcript.mjs'
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,6 +28,7 @@ const turnsWanted = Number(opt('--turns')) || 40
 const cacheDir = opt('--cache') || null
 const have = opt('--have') != null ? Number(opt('--have')) : null
 if (!path) return JSON.stringify({ error: 'no path' })
+if (isPiLog(path)) return readPiTranscript(path, turnsWanted, have)
 
 const clip = (s, n) => (s.length > n ? s.slice(0, n) + '…' : s)
 const lines = (s) => (s ? String(s).split('\n').length : 0)

@@ -2,9 +2,9 @@
 // folding sections with their agents (newest update first), unread counts and drafts.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, TextView } from "gpui-base";
-import { spaces, terminals, theme, run, exec, checking, settings, openOverlay, readTextFile, writeTextFile, setAgentOrder, pickFolder } from "herdr";
+import { spaces, terminals, theme, run, exec, checking, settings, openOverlay, readTextFile, writeTextFile, setAgentOrder, pickFolder, knownAgents } from "herdr";
 import { openDev } from "./dev.js";
-import { S, setS, setSelOf, patchS, teamLog, listTeams, onScreen, helperJob, convos, currentAddress, openConvo, openCoord, openDash, isDash, statusColor, statusWord, dot, ago, iconBtn, ICON, viewOf, railFolded, toggleRail, setRailFolded, BIN, DATA, watchStale, readJson, isCoord, CLAUDE, encodeCwd, transcriptPath, isPast, openPast, btn } from "./common.js";
+import { S, setS, setSelOf, patchS, teamLog, listTeams, onScreen, helperJob, convos, currentAddress, openConvo, openCoord, openDash, isDash, statusColor, statusWord, dot, ago, iconBtn, ICON, viewOf, railFolded, toggleRail, setRailFolded, BIN, DATA, watchStale, readJson, isCoord, CLAUDE, encodeCwd, transcriptPath, isPast, openPast, btn, piArgv } from "./common.js";
 
 const ROW = 44;
 // The sidebar runs the window's full height under the 37 px header: that's how the other parts learn the height.
@@ -18,6 +18,9 @@ export class Rail extends View {
     this.last = {};
     this.drag = null;
     if (checking()) return;
+    // The π button only shows where pi is installed.
+    this.hasPi = false;
+    cx.spawn(async (cx) => { try { this.hasPi = (await knownAgents()).some((a) => a.installed && (a.key === "pi" || a.run?.[0] === "pi")); cx.notify(); } catch {} });
     this.hist = [];
     this.histOpen = {};
     this.loadTeams(cx);
@@ -366,6 +369,7 @@ export class Rail extends View {
             .child(div().truncate().text_size(13.5).font_semibold().text_color(t.foreground).child(s.name))
             .child(div().truncate().text_size(11).font_family("JetBrains Mono").text_color(t.dim).child([s.machine, s.folder?.replace(/\\/g, "/").replace(/^.*\/(?=[^/]+\/[^/]+$)/, "…/"), s.branch].filter(Boolean).join(" · "))))
           .child(h_flex().gap(3).children(mine.map((c) => dot(statusColor(t, c.status), 7)))))
+        .when(Boolean(this.hasPi) && !s.machine, (e) => e.child(iconBtn(t, "newpi-" + s.id, "π", "New pi conversation in " + s.name, () => run("tab.new", { space: s.id, name: "pi", argv: piArgv() }))))
         .child(iconBtn(t, "new-" + s.id, ICON("plus"), "New agent in " + s.name, () => run("tab.new", { space: s.id, argv: ["claude"] })));
       const rows = isOpen && !arranging ? mine.map((c) => {
         const sel = c.address === cur;
