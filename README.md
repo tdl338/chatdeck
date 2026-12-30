@@ -49,6 +49,10 @@ To install by hand:
    The bridge prints nothing, so the status moves to Chatdeck's bar. Set `CHATDECK_STATUSLINE_TEXT=1` to keep a short line in the terminal too.
 6. Run `herdr-app check ~/.config/herdr-app/mods/chatdeck`, then switch to the layout with **ctrl-shift-l** (or `herdr-app do layout.switch --name chatdeck`).
 
+## pi
+
+If [pi](https://github.com/earendil-works/pi) is installed, a π button beside each space's + starts a pi conversation that the chat view can read (it loads `pi/chatdeck-bridge.ts` with `-e`; a pi started any other way shows only its terminal). pi conversations are not part of search, past conversations or teams. pi runs commands without asking first.
+
 ## Running without Jev
 
 Jev is an optional judge that Coordination teams use to pick each member's model and effort and to route messages. Chatdeck uses it only when `TYPESAFE_API_KEY` is set. To turn it off while a key is set, set `CHATDECK_JEV=off` before starting Herdr.

@@ -3,7 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, props, closeOverlay, run, terminals, spaces, checking, exec } from "herdr";
-import { S, setS, BIN, DATA, openCoord, btn, ICON, openConvo, openPast, resumePast, archivePast, deletePast, transcriptPath, convos, bridge, readJson } from "./common.js";
+import { S, setS, BIN, DATA, openCoord, btn, ICON, openConvo, openPast, resumePast, archivePast, deletePast, transcriptPath, convos, bridge, readJson, isPiTerm, piArgv } from "./common.js";
 
 export class RowMenu extends View {
   init(_p, cx) {
@@ -114,6 +114,8 @@ export class RowMenu extends View {
     }
     return box
       .child(this.item(t, "sp-new", "plus", "New conversation", () => { run("tab.new", { space: p.space, argv: ["claude"] }); this.close(); }))
+      .child(this.item(t, "sp-pi", "plus", "New pi conversation", () => { run("tab.new", { space: p.space, name: "pi", argv: piArgv() }); this.close(); }))
+      .child(this.item(t, "sp-pi-resume", "rewind", "Resume a pi conversation…", () => { run("tab.new", { space: p.space, name: "pi", argv: piArgv(["-r"]) }); this.close(); }))
       .child(this.item(t, "sp-rename", "edit", "Rename…", (cx) => { this.renaming = true; this.nameIn.set_value(this.currentName()); this.nameIn.focus?.(); cx.notify(); }))
       .child(this.billingItem(t, "sp-bill"))
       .child(div().h(1).mx(6).my(2).bg(t.border))
@@ -171,8 +173,9 @@ export class RowMenu extends View {
       .child(this.item(t, "rm-rename", "edit", "Rename…", (cx) => { this.renaming = true; this.nameIn.set_value(this.currentName()); this.nameIn.focus?.(); cx.notify(); }))
       .when(Boolean(this.session), (e) => e.child(this.billingItem(t, "rm-bill")))
       .child(div().h(1).mx(6).my(2).bg(t.border))
-      .child(archived ? this.item(t, "rm-unarch", "unarchive", "Unarchive", (cx) => this.act("unarchive", cx))
-        : this.item(t, "rm-arch", "archive", live ? "Archive…" : "Archive", (cx) => { if (live) { this.ask = "archive"; cx.notify(); } else this.act("archive", cx); }))
-      .child(this.item(t, "rm-del", "trash", "Delete…", (cx) => { this.ask = "delete"; cx.notify(); }, true));
+      .when(live && isPiTerm(p.addr), (e) => e.child(this.item(t, "rm-close", "close", "Close", () => { const tab = convos().find((c) => c.address === p.addr)?.tab; if (tab) run("tab.close", { id: tab }); this.close(); })))
+      .when(!(live && isPiTerm(p.addr)), (e) => e.child(archived ? this.item(t, "rm-unarch", "unarchive", "Unarchive", (cx) => this.act("unarchive", cx))
+        : this.item(t, "rm-arch", "archive", live ? "Archive…" : "Archive", (cx) => { if (live) { this.ask = "archive"; cx.notify(); } else this.act("archive", cx); })))
+      .when(!(live && isPiTerm(p.addr)), (e) => e.child(this.item(t, "rm-del", "trash", "Delete…", (cx) => { this.ask = "delete"; cx.notify(); }, true)));
   }
 }

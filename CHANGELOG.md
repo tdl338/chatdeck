@@ -5,6 +5,7 @@ Each version is a tagged release on GitHub (`v0.1.0`); Chatdeck suggests a newer
 ## Unreleased
 
 - **Team members start on Windows.** Their start command went through `env`, which Herdr can't find on Windows ("cannot start env"). There a small node wrapper now drops the API key variables and sets the member's own instead.
+- **pi conversations in the chat.** Where [pi](https://github.com/earendil-works/pi) is installed, a π button beside each space's + (and "New pi conversation" in its menu) starts it, and the chat view draws it: messages, tool steps, Stop, and model, context and cost in the status bar. "Resume a pi conversation…" opens pi's own picker. pi conversations are left out of the sidebar's past list, search, teams and everything else that reads Claude Code's logs; Archive and Delete are not offered for them.
 
 ## 0.1.24 (2026-12-19)
 

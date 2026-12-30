@@ -54,7 +54,8 @@ export function convos() {
     const a = ag.get(p.terminal);
     const tm = terms.get(p.terminal);
     const fg = (tm?.foreground?.name || "").toLowerCase();
-    const isAgent = !!a || p.program?.agent || /claude|codex|aider|gemini/.test(fg);
+    const isPi = isPiInfo(tm, a, p);
+    const isAgent = isPi || !!a || p.program?.agent || /claude|codex|aider|gemini/.test(fg);
     if (!isAgent) continue;
     const where = tabs.get(p.tab);
     if (!where) continue;
@@ -65,7 +66,7 @@ export function convos() {
     noteStatus(word);
     const status = word === "error" ? "blocked" : ["working", "blocked", "done", "idle"].includes(word) ? word : "idle";
     const isClaude = (a?.app || p.app || "").startsWith("claude") || prog?.key === "claude" || fg.includes("claude");
-    out.push({ address: p.terminal, app: isClaude ? "claude" : (prog?.key || "agent"), appName: prog?.name ?? "Agent", status, space: where.s.id, tab: p.tab, task,
+    out.push({ address: p.terminal, app: isClaude ? "claude" : isPi ? "pi" : (prog?.key || "agent"), appName: isPi ? "pi" : prog?.name ?? "Agent", isPi, status, space: where.s.id, tab: p.tab, task,
       changed: where.t.changed_at ?? tm?.status_ms ?? 0, seq: a?.seq ?? 0, isClaude });
   }
   return out;
@@ -255,7 +256,26 @@ export function liveLimits(rl) {
   for (const [k, w] of Object.entries(rl)) if (w && (!w.resets_at || w.resets_at > now)) out[k] = w;
   return Object.keys(out).length ? out : null;
 }
-export async function bridge(addr) { return addr ? await readJson(DATA() + "/sessions/" + addr + ".json") : null; }
+// pi's bridge (pi/chatdeck-bridge.ts) writes to a folder of its own, so nothing that reads Claude Code's sessions finds pi conversations.
+export async function bridge(addr) { return addr ? await readJson(DATA() + (isPiTerm(addr) ? "/pi-sessions/" : "/sessions/") + addr + ".json") : null; }
+// ---------- pi ----------
+function isPiInfo(tm, a, p) {
+  if (String(a?.app || p?.app || tm?.agent || tm?.app || tm?.report?.app || tm?.status?.app || "") === "pi") return true;
+  if ((a?.program ?? p?.program)?.key === "pi") return true;
+  return [tm?.foreground?.name, ...(tm?.foreground?.argv || []), ...(tm?.argv || [])].some((s) => /(^|[\\/])pi(\.cmd|\.exe)?$|pi-coding-agent/i.test(String(s ?? "")));
+}
+export function isPiTerm(addr) {
+  if (!addr || isPast(addr)) return false;
+  const c = convos().find((x) => x.address === addr);
+  if (c) return c.isPi;
+  const tm = terminals().find((x) => x.address === addr);
+  return tm ? isPiInfo(tm) : false;
+}
+// How to start pi with Chatdeck's add-on, so its chat can be read. On Windows PowerShell won't run pi.ps1: pi.cmd does.
+export function piArgv(extra = []) {
+  const win = /^[A-Za-z]:/.test(home());
+  return [win ? "pi.cmd" : "pi", "-e", BIN().replace(/\/bin$/, "/pi/chatdeck-bridge.ts"), ...extra];
+}
 export const encodeCwd = (cwd) => (cwd || "").replace(/[^A-Za-z0-9]/g, "-");
 // Whether a terminal runs Claude Code, with a pane or not (team members have none).
 export function isClaudeTerm(addr) {

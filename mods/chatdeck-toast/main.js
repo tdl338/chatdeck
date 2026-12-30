@@ -28,7 +28,7 @@ export default class ChatdeckToast extends View {
       if (!this.dialog) {
         this.dialog = rawDialog(text); // never just the title: show the terminal's own text
         // and note it for fixing (the log is chatdeck-data/logs/unhandled.jsonl, read with "team unhandled")
-        try { if (looksLikeDialog(text)) exec("node", [appHome().replace(/\\/g, "/") + "/mods/chatdeck/bin/team.mjs", "unhandled", "add", "toast-dialog-unreadable", this.dialog ? String(this.dialog.question).slice(0, 120) : "(empty screen)", JSON.stringify({ lines: text.split("\n").length })]).catch(() => {}); } catch {}
+        try { if (looksLikeDialog(text) && agents().find((x) => x.address === this.addr)?.app !== "pi") exec("node", [appHome().replace(/\\/g, "/") + "/mods/chatdeck/bin/team.mjs", "unhandled", "add", "toast-dialog-unreadable", this.dialog ? String(this.dialog.question).slice(0, 120) : "(empty screen)", JSON.stringify({ lines: text.split("\n").length })]).catch(() => {}); } catch {}
       }
       cx.notify();
     });

@@ -6,7 +6,7 @@ import { theme, props, agents, spaces, terminals, hc, run, checking, pickFiles, 
 import { loadCmds, cmdMenu, cmdRows, cmdModalView } from "./cmds.js";
 import { artifactsFold, readArtifacts, readTeamArtifacts } from "./artifacts.js";
 import { filterCmds, merge as mergeCmds } from "../bin/commands.mjs";
-import { useCx, sendMessage, sendingOf, clearSending, inTranscript, lastSentOf, overlaps, isPast, pastOf, resumePast, parseSuggestion, parseActivity, parseRelay } from "./common.js";
+import { useCx, sendMessage, sendingOf, clearSending, inTranscript, lastSentOf, overlaps, isPast, pastOf, resumePast, parseSuggestion, parseActivity, parseRelay, isPiTerm } from "./common.js";
 import { S, setS, patchS, currentAddress, convos, isCoord, viewOf, transcriptPath, transcript, bridge, verdicts, send, keysTo, interrupt, screen, parseDialog, rawDialog, looksLikeDialog, recordDialogMiss, noteStatus, answerDialog, noteDialog, resolvedElsewhere, setView, openConvo,
   statusColor, statusWord, btn, iconBtn, ICON, effortName, mono, hhmm, isClaudeTerm, nameOf, digestFloats, dot, onScreen } from "./common.js";
 
@@ -47,6 +47,10 @@ const SLASH = [
   ["/rewind", "Pick a point in this chat to go back to"], ["/compact", "Summarize the chat to free up context"], ["/model", "Switch the model for this conversation"],
   ["/frugal stats", "Frugal's numbers for this session"], ["/frugal off", "Pause Frugal for this session"], ["/clear", "Start a fresh conversation here"],
   ["/cost", "What this session has cost"], ["/review", "Review the current changes"], ["/init", "Write a CLAUDE.md for this project"],
+];
+const PI_SLASH = [
+  ["/compact", "Summarize the chat to free up context"], ["/model", "Switch the model (pick it in the terminal)"], ["/new", "Start a fresh conversation here"],
+  ["/tree", "Go back to an earlier point (in the terminal)"], ["/resume", "Open a past pi conversation (in the terminal)"],
 ];
 const GEN = String(Math.random()).slice(2, 10);
 // The chat draws its latest turns; "Show earlier" adds more. Each one drawn costs render time, and Herdr stops a
@@ -209,7 +213,7 @@ export class Chat extends View {
         const text = await screen(addr);
         let d = parseDialog(text);
         // A prompt the parser can't read still shows the terminal's text (never just "waiting for you"), and is saved once for fixing the parser.
-        if (!d) { d = rawDialog(text); const k = addr + ":" + (d ? d.question : ""); if (d && looksLikeDialog(text) && this.missKey !== k) { this.missKey = k; recordDialogMiss(addr, text, d.question); } }
+        if (!d) { d = rawDialog(text); const k = addr + ":" + (d ? d.question : ""); if (d && !isPiTerm(addr) && looksLikeDialog(text) && this.missKey !== k) { this.missKey = k; recordDialogMiss(addr, text, d.question); } }
         this.readingScreen = false;
         noteDialog(addr, d);
         if (addr === this.addr && JSON.stringify(d) !== JSON.stringify(this.dialog)) { this.dialog = d; cx.notify(); }
@@ -234,7 +238,7 @@ export class Chat extends View {
         if (path && !this.float) this.watchLog(cx, path);
         if (d?.session) this.verdicts = await verdicts(d.session);
         // T189 (A35): what this session published, in the fold on top of the chat (in Coordination the team's list is drawn there instead).
-        if (!this.p.addr && !this.float && path && (this.arts?.addr !== addr || this.arts.upd !== d?.updated)) {
+        if (!this.p.addr && !this.float && path && !isPiTerm(addr) && (this.arts?.addr !== addr || this.arts.upd !== d?.updated)) {
           // A team's lead shows the team's list here too (where the person talks to it in full screen); any other session its own.
           const lb = terminals().find((x) => x.address === addr)?.labels || {};
           const team = lb.role === "lead" && lb.team ? lb.team : null;
@@ -542,7 +546,8 @@ export class Chat extends View {
       .when(Boolean(from), (e) => e.child(div().max_w_full().truncate().text_size(11).text_color(t.dim).child("from " + from)))
       .child(div().max_w_full().min_w(0).overflow_hidden().rounded_tl(14).rounded_tr(14).rounded_bl(14).rounded_br(4).bg(t.raised).py(10).px(14).text_size(14).line_height(1.5).text_color(t.foreground).child(this.plainText("ubt-" + it.id, text)))
       .child(h_flex().flex_wrap().justify_end().gap(6).items_center().min_h(28)
-        .when(showActs, (e) => e.child(h_flex().p(2).gap(0).rounded(8).border(1).border_color(t.border).bg(t.surface)
+        .when(showActs && isPiTerm(this.addr), (e) => e.child(act("cp-", "copy", "Copy", (_e, cx) => { cx.write_to_clipboard(it.text); })))
+        .when(showActs && !isPiTerm(this.addr), (e) => e.child(h_flex().p(2).gap(0).rounded(8).border(1).border_color(t.border).bg(t.surface)
           .child(act("rw-", "rewind", "Rewind", (_e, cx) => { this.rewindFor = { id: it.id, item: it }; cx.notify(); }))
           .child(act("ed-", "edit", "Edit", (_e, cx) => this.rewind(it, "chat", () => { this.input.set_value(it.text); this.input.focus(); }, cx)))
           .child(act("fk-", "fork", "Fork", () => this.fork(it), "Fork: a new tab that continues this whole conversation from its latest point"))
@@ -643,8 +648,9 @@ export class Chat extends View {
       .child(btn(t, "resume", "Resume", () => resumePast(past), "primary"));
     const val = this.input.value();
     const sug = !val && this.suggest && this.suggest.length < 400 ? this.suggest : null;
-    const slash = val.startsWith("/") && !val.includes(" ") ? SLASH.filter(([c]) => c.startsWith(val)) : [];
-    const ours = val.startsWith("/cd") && !val.includes(" ") ? filterCmds(this.cmds || mergeCmds([]), val) : []; // our own: /cd-<id>, never Claude Code's
+    const pi = isPiTerm(this.addr);
+    const slash = val.startsWith("/") && !val.includes(" ") ? (pi ? PI_SLASH : SLASH).filter(([c]) => c.startsWith(val)) : [];
+    const ours = !pi && val.startsWith("/cd") && !val.includes(" ") ? filterCmds(this.cmds || mergeCmds([]), val) : []; // our own: /cd-<id>, never Claude Code's
     const st = this.status();
     const busy = st === "working" || st === "blocked";
     return v_flex().relative().w_full()
@@ -669,7 +675,7 @@ export class Chat extends View {
         .when(this.chips.length > 0, (e) => e.child(h_flex().flex_wrap().gap(6).children(this.chips.map((c) => h_flex().id("chip-" + c).h(24).px(8).gap(6).items_center().rounded(6).bg(t.raised).font_family(mono).text_size(12).text_color(t.muted)
           .child(c.replace(/\\/g, "/").split("/").pop()).child(div().id("chipx-" + c).text_color(t.dim).cursor_pointer().on_click((_e, cx) => { this.chips = this.chips.filter((x) => x !== c); cx.notify(); }).child("✕"))))))
         .child(h_flex().gap(8).items_end()
-          .child(iconBtn(t, "cmds", ICON("terminal"), "Commands", (_e, cx) => { this.cmdMenu = !this.cmdMenu; if (this.cmdMenu && !this.cmds) loadCmds(this, cx); cx.notify(); }))
+          .when(!pi, (e) => e.child(iconBtn(t, "cmds", ICON("terminal"), "Commands", (_e, cx) => { this.cmdMenu = !this.cmdMenu; if (this.cmdMenu && !this.cmds) loadCmds(this, cx); cx.notify(); })))
           .child(iconBtn(t, "attach", ICON("attach"), "Attach files", (_e, cx) => cx.spawn(async (cx) => { const f = await pickFiles({ multiple: true }).catch(() => null); if (f) this.chips.push(...f.filter((x) => !this.chips.includes(x))); cx.notify(); })))
           // One line sits centered beside the buttons; more lines grow upward and the buttons stay at the bottom.
           .child(v_flex().flex_1().min_w(0).min_h(28).justify_center().text_size(14).child(Textarea.new(this.input)))
@@ -691,7 +697,7 @@ export class Chat extends View {
     const pad = this.p.compact || (this.w || 800) < 520 ? 14 : 28;
     if (!addr) return v_flex().size_full().items_center().justify_center().gap(10).bg(t.surface).rounded(12).border(1).border_color(t.border)
       .child(div().text_size(15).text_color(t.foreground).child("No conversations yet")).child(div().text_size(12.5).text_color(t.dim).child("Start an agent with + next to a space in the sidebar."));
-    if (cv && !cv.isClaude) return v_flex().size_full().items_center().justify_center().gap(10).bg(t.surface).rounded(12).border(1).border_color(t.border)
+    if (cv && !cv.isClaude && !cv.isPi) return v_flex().size_full().items_center().justify_center().gap(10).bg(t.surface).rounded(12).border(1).border_color(t.border)
       .child(div().text_size(15).text_color(t.foreground).child(cv.appName + " doesn't keep a log the chat can read"))
       .child(btn(t, "to-term", "Show its terminal", () => setView(addr, "terminal"), "primary"));
     const all = this.turns();
@@ -704,7 +710,8 @@ export class Chat extends View {
     // The empty and loading states sit well below the top, centered, rather than against the edge.
     if (!this.data) body.push(div().pt(56).w_full().text_center().text_size(13).text_color(t.dim).child("Loading the conversation…"));
     else if (this.data.none || this.data.error) body.push(div().pt(56).w_full().text_center().text_size(13).line_height(1.5).text_color(t.dim).child(this.data.error ? "Couldn't read the session log: " + this.data.error
-      : !isClaudeTerm(addr) ? nameOf(addr) + " isn't running Claude Code, so there's no chat to show. What you send below still goes to its terminal."
+      : isPiTerm(addr) && !this.path ? "To see this chat, start pi from Chatdeck (New pi conversation). What you send below still goes to its terminal."
+      : !isClaudeTerm(addr) && !isPiTerm(addr) ? nameOf(addr) + " isn't running Claude Code, so there's no chat to show. What you send below still goes to its terminal."
       : "No messages yet. Say what you want done below."));
     if (more) body.push(h_flex().id("earlier").self_center().h(28).px(12).gap(6).items_center().rounded(14).border(1).border_color(t.border).cursor_pointer()
       .text_size(12).text_color(t.muted).hover((h) => h.bg(t.hover))
