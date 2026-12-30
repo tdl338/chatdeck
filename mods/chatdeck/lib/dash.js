@@ -4,8 +4,8 @@
 // It reads its data only while it is on screen, every few seconds, and keeps it on itself (not in shared state).
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, props, terminals, spaces, run, readTextFile, closeOverlay } from "herdr";
-import { setS, setSelOf, leaveHub, DATA, BEAT_STALE_MS, readJson, ICON, btn, dot, statusColor, listTeams, latestLimits, liveLimits, onScreen, isDash, openCoord } from "./common.js";
+import { theme, props, terminals, spaces, run, closeOverlay } from "herdr";
+import { setS, setSelOf, leaveHub, DATA, BEAT_STALE_MS, readJson, readJsonWhole, ICON, btn, dot, statusColor, listTeams, latestLimits, liveLimits, onScreen, isDash, openCoord } from "./common.js";
 import { toolList, stateColor, openHub } from "./tools.js";
 
 const READ_MS = 5000;
@@ -24,7 +24,6 @@ export function askPrompt(question, rows, cells, data, now = new Date()) {
   out.push("", "Each team's files are in " + data + "/teams/<id>/ (board.json, questions.json, log.jsonl). The `team` command reads them too (team board, team ls). Answer the question; don't change anything unless asked.");
   return out.join("\n");
 }
-const readJsonFile = async (path, d) => { try { const s = await readTextFile(path); return s ? JSON.parse(s) : d; } catch { return d; } };
 
 // What one team waits on you for, from its own files: open questions, and tasks waiting for your review.
 export function teamNeeds(questions, board) {
@@ -44,14 +43,14 @@ export function mapRows(teams, members, filter = null, q = "") {
     const n = tm.needs ?? { questions: 0, review: [] };
     const blocked = mem.filter((m) => m.status === "blocked").length;
     const needsYou = blocked + n.questions + n.review.length;
-    if (!mem.length && !needsYou) continue;
+    if (!mem.length && !needsYou && !tm.unread) continue;
     if (filter === "needs" && !needsYou) continue;
     if (filter === "idle") { mem = mem.filter((m) => m.status === "idle" || m.status === "done"); if (!mem.length) continue; }
     if (needle && !String(tm.name || tm.id).toLowerCase().includes(needle)) {
       mem = mem.filter((m) => m.name.toLowerCase().includes(needle));
       if (!mem.length) continue;
     }
-    rows.push({ id: tm.id, name: tm.name || tm.id, system: Boolean(tm.system), members: mem, live: mem.length, blocked, questions: n.questions, review: n.review, needsYou });
+    rows.push({ id: tm.id, name: tm.name || tm.id, system: Boolean(tm.system), members: mem, live: mem.length, blocked, questions: n.questions, review: n.review, needsYou, unread: tm.unread ?? null });
   }
   return rows.sort((a, b) => b.needsYou - a.needsYou || a.name.localeCompare(b.name));
 }
@@ -116,7 +115,9 @@ export class Dash extends View {
         const list = await listTeams();
         for (const tm of list) {
           const dir = DATA() + "/teams/" + tm.id + "/";
-          tm.needs = teamNeeds(await readJsonFile(dir + "questions.json", []), await readJsonFile(dir + "board.json", { tasks: [] }));
+          const qs = await readJsonWhole(dir + "questions.json", []), bd = await readJsonWhole(dir + "board.json", { tasks: [] });
+          tm.needs = teamNeeds(qs.value, bd.value);
+          tm.unread = [qs.error && "questions.json " + qs.error, bd.error && "board.json " + bd.error].filter(Boolean).join("; ") || null;
         }
         this.teams = list;
         this.limits = liveLimits((await latestLimits(cx))?.rate_limits);
@@ -164,7 +165,8 @@ export class Dash extends View {
     const teamBox = (r) => h_flex().id("dm-" + r.id).flex_none().w(170).h(40).px(12).gap(8).items_center().rounded(10).border(1).border_color(r.needsYou ? t.blocked : t.border).bg(t.surface).cursor_pointer().hover((h) => h.bg(t.hover))
       .on_click(() => openCoord(r.id))
       .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground).child(r.name))
-      .child(div().flex_none().text_size(11).text_color(t.dim).child(r.live + " live"));
+      .when(Boolean(r.unread), (e) => e.tooltip("What this team waits on you for may be incomplete: " + r.unread))
+      .child(div().flex_none().text_size(11).text_color(r.unread ? t.blocked : t.dim).child(r.unread ? "can't read" : r.live + " live"));
     const chip = (r, m) => h_flex().id("dc-" + m.addr).flex_none().h(24).px(9).gap(5).items_center().rounded(12).bg(t.raised).cursor_pointer().hover((h) => h.bg(t.hover))
       .when(m.status === "idle" || m.status === "done", (e) => e.opacity(0.6))
       .on_click(() => { setSelOf(r.id, m.addr); openCoord(r.id); })

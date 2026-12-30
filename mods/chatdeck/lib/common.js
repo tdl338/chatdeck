@@ -671,6 +671,32 @@ export async function readTail(path, maxBytes = 768 * 1024) {
   } catch { return null; }
 }
 
+// A JSON file of any size, whole (readTextFile stops at 1 MiB, and a big team's board.json is more: cut off, it doesn't
+// parse). { value } is what it holds, or d when there is no such file or it is empty; { value: d, error } when the file is
+// there but can't be read, so the caller can say so instead of showing nothing. Read again once before that: it may have
+// been caught while it was written. A file that hasn't changed isn't parsed again: don't change the value.
+const jsonFiles = new Map();
+export async function readJsonWhole(path, d) {
+  let error = null;
+  for (let i = 0; i < 2; i++) {
+    let text;
+    try { text = await fs.readFile(path, "utf8"); }
+    catch {
+      const at = path.lastIndexOf("/");
+      let names = [];
+      try { names = await fs.readdir(path.slice(0, at)); } catch {}
+      if (!names.includes(path.slice(at + 1))) { jsonFiles.delete(path); return { value: d }; }
+      error = "can't be opened"; continue;
+    }
+    if (!text) return { value: d };
+    const had = jsonFiles.get(path);
+    if (had && had.text === text) return { value: had.value };
+    try { const value = JSON.parse(text); jsonFiles.set(path, { text, value }); return { value }; }
+    catch { error = "isn't valid JSON"; }
+  }
+  return { value: d, error };
+}
+
 // Whether anyone can see the window: polling that only feeds the screen waits while it's hidden or minimized.
 export const onScreen = () => window()?.visible !== false;
 
